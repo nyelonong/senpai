@@ -1001,7 +1001,11 @@ fn rex_shows_the_real_page_with_terminal_browser() {
     let expected = strings(&["split", "-s", "session:test", "-b", "block:agent", "--split=right", "--focus=false",
                                  "--label", "senpai", "--shell=none", "--json", "--", "/bin/sh", "-c"]);
     assert_eq!(calls[0][..expected.len()], expected[..]);
-    assert_eq!(calls[0][calls[0].len() - 3..], [String::from("sh"), program.to_string_lossy().into_owned(), url.clone()]);
+    assert_eq!(calls[0][calls[0].len() - 3..calls[0].len() - 1], [String::from("sh"), program.to_string_lossy().into_owned()]);
+    let opened = calls[0].last().unwrap();
+    let (host, rest) = opened.strip_prefix("http://r").and_then(|o| o.split_once(".localhost:")).unwrap();
+    assert!(host.len() == 16 && host.bytes().all(|b| b.is_ascii_hexdigit()), "{opened}");
+    assert_eq!(Some(rest), url.strip_prefix("http://127.0.0.1:"));
     assert_eq!(calls[1], strings(&["block", "ls", "-s", "session:test", "--json"]));
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     assert_eq!(process.finish().0, EXIT_OK);

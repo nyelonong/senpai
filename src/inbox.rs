@@ -533,14 +533,25 @@ fn terminal_browser() -> Option<PathBuf> {
 /// Starts terminal-browser (`$1`) on the page (`$2`) once Rex shows the pane.
 /// Until then Rex reports 24x80 cells of a placeholder 8x16 pixels.
 /// terminal-browser takes the later change to the real cell size for a
-/// terminal font zoom, zooms the page to match, and Chromium keeps that zoom
-/// for every later page on 127.0.0.1.
+/// terminal font zoom and zooms the page to match.
 const OPEN_WHEN_SHOWN: &str =
     r#"while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 0.2; done; exec "$1" open "$2" --no-merge"#;
+
+/// Moves a loopback page to a host of its own under `.localhost`, which
+/// Chromium resolves to loopback. terminal-browser follows every change of
+/// the terminal's cell size with a page zoom, and Chromium keeps the zoom
+/// per host, so on a shared host one review's zoom opens every later one.
+fn private_host(url: &str, label: &str) -> String {
+    match url.strip_prefix("http://127.0.0.1:") {
+        Some(rest) => format!("http://r{label}.localhost:{rest}"),
+        None => url.to_string(),
+    }
+}
 
 /// Opens `url` with terminal-browser in a Rex split beside the agent's pane.
 fn open_rex_page(program: &std::path::Path, url: &str) -> std::result::Result<Shown, String> {
     let (session, block) = rex_target().ok_or("REX_SESSION and REX_BLOCK are not set")?;
+    let url = private_host(url, &os::uuid4_hex()[..16]);
     let mut command = Command::new("rex");
     command
         .args(["split", "-s", &session, "-b", &block, "--split=right", "--focus=false", "--label", "senpai"])
@@ -1459,4 +1470,15 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
     }
     print_json(out);
     crate::EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::private_host;
+
+    #[test]
+    fn private_host_moves_only_the_loopback_page() {
+        assert_eq!(private_host("http://127.0.0.1:9/tok/", "ab12"), "http://rab12.localhost:9/tok/");
+        assert_eq!(private_host("https://example.com/x", "ab12"), "https://example.com/x");
+    }
 }
