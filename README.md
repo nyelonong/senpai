@@ -130,8 +130,8 @@ relaunching; recovery does not replace `verify`/`verify-doc` or `consume`.
 ### Guided tab (HTML)
 
 **Diff** remains the default. **Guided** shows an overview, before/after cards,
-optional flow labels, and explained chapters, each optionally split into
-per-function steps, beside the same real diffs. Comments,
+optional flow labels, a diagram, UI screenshots, and explained chapters beside
+the same real diffs. Comments,
 drafts, layout controls and approval checks are shared. Chapter checkboxes track
 reading only, for this page session; they are not approval.
 
@@ -200,7 +200,7 @@ Guide format (replace the fingerprint and repository root):
   range holds it, so one hunk can be split between steps; context lines follow
   the nearest changed line. Changed lines outside every step, and chapter files
   no step names, show as **Other lines**. 1–64 steps.
-- Only `flow` and chapter `steps` are optional. Guide version is integer `1`; total serialized size is
+- `flow`, `diagram`, `ui`, and chapter `steps` are optional. Guide version is integer `1`; total serialized size is
   at most 48 KiB. Text fields allow 8,000 characters, titles/flow labels 200;
   at most 128 chapters and 1–20 flow labels per side. Each chapter has at least one file.
 - File references use canonical repository roots and current diff paths (rename
@@ -215,6 +215,47 @@ Guide format (replace the fingerprint and repository root):
   an inline `guide` object. Guide-bearing reviews require the bundled `html` backend;
   other backends fail explicitly rather than silently ignoring it.
 - Document reviews are unchanged.
+
+#### Optional diagram and UI comparison
+
+A guide can include one Mermaid `diagram`. Use the simplest visual that answers
+an actual review question; existing `flow` labels are enough for small linear changes.
+`source` is at most 8 KiB and starts with the corresponding Mermaid type, without
+configuration directives. The isolated local renderer falls back to the real diff
+if it cannot draw the diagram. Supported pairings:
+
+| `kind` | Mermaid type |
+| --- | --- |
+| `flowchart`, `data-flow`, `components`, `swimlane`, `trust-boundary` | `flowchart` or `graph` |
+| `sequence`, `concurrency` | `sequenceDiagram` |
+| `state-machine` | `stateDiagram` or `stateDiagram-v2` |
+| `erd` | `erDiagram` |
+| `rollout` | `timeline` |
+
+Example `diagram` field (only flowcharts accept optional `traces`):
+
+```json
+{
+  "kind": "flowchart",
+  "title": "Which imports are blocked?",
+  "source": "flowchart LR\n select[Select CSV] --> validate{Rows valid?}\n validate -->|No| block[Show row error]",
+  "traces": [{"label": "Invalid row", "nodes": ["select", "validate", "block"]}]
+}
+```
+
+For a user-visible UI change, add a guide field such as
+`"ui": {"scenario": "Open the CSV preview with an invalid second row"}`. Pass
+`--ui-screenshots /absolute/private/directory` with `--guide` to both `preflight`
+and `review`. Create the directory with `mktemp -d` outside the reviewed inputs,
+and place matching local `before.png` and `after.png` in it. If no baseline can
+run, add `before_unavailable` with a reason and supply only `after.png`. Screenshots
+must be static PNGs of at most 2 MiB each, up to 4096 px per side and 8 million
+pixels, with equal dimensions for a pair. Use the same test data, viewport and
+interaction. The client checks the format and bounds; the browser decodes the images.
+
+Only the current local review page can load the captured attachments. Their bytes
+stay out of the request and recovery records, and neither a screenshot nor a diagram
+changes what the approval covers. They are guidance, not proof of the behavior.
 
 ### 第2話 · Verify and commit
 

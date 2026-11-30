@@ -32,7 +32,8 @@ agent that runs `senpai review`, whether that is you or a delegated helper.
 The bundled HTML page opens **Diff** by default and offers **Guided** beside it.
 Write a concise guide for every diff review except a single small file; it is a
 best-effort enhancement, not a prerequisite for human review. Include inspected before/after
-behavior, optional flow labels and whole-file chapters ordered by logic and risk.
+behavior and whole-file chapters ordered by logic and risk. A small UI change with
+before/after screenshots is still worth a guide.
 Give a chapter `steps` when it changes more than one function: one step per
 function or region, `{"title", "note", "repository", "path", "lines": [start, end]}`,
 with a title of at most 80 characters, a one-line note, one of the chapter's files
@@ -41,6 +42,47 @@ shows under the first step whose range holds it; changed lines outside every
 range show as "Other lines", so cover each function's whole range.
 Keep chapter summaries to two sentences; the page shows only their first lines
 in the flow. The real complete diff remains authoritative.
+
+### Pick a diagram only if it explains the change
+
+Start with the most important review question the diff alone makes hard to
+answer. Default to no diagram or one diagram. Use existing `flow` labels for a
+short linear path; do not duplicate that path in a diagram. Show the changed
+behavior and only the unchanged context needed to read it.
+
+| Question | `diagram.kind` | First line of `source` |
+| --- | --- | --- |
+| Which branch or failure path changed? | `flowchart` | `flowchart LR` |
+| Who calls whom, in what order? | `sequence` | `sequenceDiagram` |
+| Which transitions are valid? | `state-machine` | `stateDiagram-v2` |
+| What data relationships changed? | `erd` | `erDiagram` |
+| What must happen before the next rollout phase? | `rollout` | `timeline` |
+| What data moves, and where does it end up? | `data-flow` | `flowchart LR` |
+| Which components depend on one another now? | `components` | `flowchart LR` |
+| Who owns each step or handoff? | `swimlane` | `flowchart LR` with a subgraph per owner |
+| Where do data or requests cross an access boundary? | `trust-boundary` | `flowchart LR` with a subgraph for the boundary |
+| What overlaps or races, and what wins? | `concurrency` | `sequenceDiagram` with `par` |
+
+Write `diagram` as `{"kind":"flowchart","title":"Which path blocks invalid imports?","source":"flowchart LR\n select[Select CSV] --> validate{Rows valid?}\n validate -->|No| block[Show row error]"}`.
+Use the supported Mermaid syntax without config blocks, HTML, or links. A flowchart
+can add `"traces":[{"label":"Invalid row","nodes":["select","validate","block"]}]`
+only if the interactive path helps; list actual node IDs in order. The renderer
+provides Play and Step. For a small schema delta use a sentence and the SQL diff;
+if a migration needs an ERD or rollout timeline, name the original migration file
+in the relevant chapter rather than restating DDL or inventing a rollout plan.
+
+### Capture visible UI changes
+
+When a change affects what the user sees, supply one before/after pair for the
+most useful scenario. Capture locally with the same viewport, fixture data and
+interaction. Use synthetic or redacted data; do not open a live app with private
+data or send images to a model or external image host. Use a private directory
+(`mktemp -d`) outside the reviewed inputs, with `before.png` and `after.png`.
+Add `"ui":{"scenario":"Open the import preview with a missing amount on row 2"}`
+to the guide and pass `--ui-screenshots ABS_DIR` with `--guide` to both `preflight`
+and `review`. If the baseline cannot run, capture only `after.png` and add
+`"before_unavailable":"<why>"`. If neither capture is possible, omit `ui` and
+report why. Never synthesize a before screenshot or put PNG bytes in the guide.
 
 Write the guide yourself from the diff you have already inspected. Store guide JSON privately
 outside reviewed repositories and the client recovery directory. Obtain the exact
@@ -51,8 +93,8 @@ opens no reviewer, changes no ledger and never establishes approval.
 
 If the guide fails preflight, correct it once from the reported error and preflight
 again. If it still fails, skip the guide: run without `--guide` with the
-same criterion and scope, require plain preflight to pass, and report briefly that
-the guide was skipped and why. Repository, scope, permission or other non-guide
+same criterion and scope, omitting `--ui-screenshots` too. Require plain preflight
+to pass and report why the guide was skipped. Repository, scope, permission or other non-guide
 failures remain blockers. Pass `--guide PATH` or an inline guide, never both. The
 actual review repeats strict validation; a failure after the canonical review is
 invoked follows the gate's normal stop/recovery rules, not a guide fallback.

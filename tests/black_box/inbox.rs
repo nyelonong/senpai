@@ -19,6 +19,8 @@ use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("review_is_decided_through_the_inbox", review_is_decided_through_the_inbox),
+    ("screenshots_are_frozen_and_scoped_in_either_html_mode", screenshots_are_frozen_and_scoped_in_either_html_mode),
+    ("screenshot_preflight_rejects_invalid_inputs_without_opening_review", screenshot_preflight_rejects_invalid_inputs_without_opening_review),
     ("two_reviews_are_decided_independently", two_reviews_are_decided_independently),
     ("document_review_through_the_inbox", document_review_through_the_inbox),
     ("closing_the_page_keeps_the_review_waiting", closing_the_page_keeps_the_review_waiting),
@@ -397,6 +399,103 @@ fn approve() -> Value {
 }
 
 // -- reviews -----------------------------------------------------------------
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\x90wS\xde\0\0\0\x0cIDATx\x9cc\x60\xe7\xe0\x04\0\x002\0\x19\x8f\xe4\x1d\x06\0\0\0\0IEND\xaeB\x60\x82";
+
+fn screenshot_inputs(case: &Case, root: &Path) -> (PathBuf, PathBuf, Value) {
+    let images = case.temp().join("screens");
+    std::fs::DirBuilder::new().mode(0o700).create(&images).expect("private screenshot directory");
+    for name in ["before.png", "after.png"] {
+        std::fs::write(images.join(name), PNG).expect("write PNG");
+    }
+    let preflight = case.run_bounded(&binary(), &["preflight", "--criterion", "ship it", "--repo", root.to_str().unwrap()], 30);
+    assert_eq!(0, preflight.code, "{}", preflight.stderr);
+    let guide = case.temp().join("guide.json");
+    let value = json!({"version": 1, "fingerprint": preflight.json()["fingerprint"], "summary": "Show a result", "before": "Before", "after": "After", "chapters": [], "ui": {"scenario": "Open the import preview"}});
+    write(&guide, &value.to_string());
+    (images, guide, value)
+}
+
+fn screenshots_are_frozen_and_scoped_in_either_html_mode() {
+    for inbox in [false, true] {
+        let mut case = Case::new();
+        case.set(INBOX_ENV, if inbox { "1" } else { "0" });
+        let root = case.repo("visual");
+        let (images, guide, mut value) = screenshot_inputs(&case, &root);
+        if inbox {
+            value["ui"]["before_unavailable"] = json!("The screen is new");
+            write(&guide, &value.to_string());
+            std::fs::remove_file(images.join("before.png")).unwrap();
+        }
+        let recovery = case.temp().join("recovery");
+        let url_file = recovery.join("browser-url.txt");
+        let args = ["review", "--criterion", "ship it", "--repo", root.to_str().unwrap(), "--guide", guide.to_str().unwrap(),
+            "--ui-screenshots", images.to_str().unwrap(), "--recovery-dir", recovery.to_str().unwrap()];
+        let mut process = case.start(&args, None);
+        let url = wait_for(10.0, "the review URL", || {
+            if !process.running() { panic!("{}", process.communicate().stderr); }
+            std::fs::read_to_string(&url_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        });
+        let (address, _) = split_url(&url);
+        let page = get(&url);
+        assert!(page.header("Content-Security-Policy").unwrap().contains("img-src 'self'"));
+        let payload = get_json(&format!("{url}api/review"));
+        assert_eq!(value["ui"], payload["guide"]["ui"]);
+        assert!(payload.get("screenshots").is_none());
+        std::fs::write(images.join("after.png"), b"replaced").unwrap();
+        let after = get(&format!("{url}api/screenshots/after.png"));
+        assert_eq!(200, after.status);
+        assert_eq!(Some("image/png"), after.header("content-type"));
+        assert_eq!(Some("no-store"), after.header("cache-control"));
+        assert_eq!(Some("nosniff"), after.header("x-content-type-options"));
+        assert_eq!(PNG, after.body);
+        assert_eq!(404, get(&format!("http://{address}/wrong-token/api/screenshots/after.png")).status);
+        assert_eq!(404, get(&format!("{url}api/screenshots/other.png")).status);
+        let before = get(&format!("{url}api/screenshots/before.png"));
+        assert_eq!(if inbox { 404 } else { 200 }, before.status);
+        if !inbox { assert_eq!(PNG, before.body); }
+        assert_eq!(204, post_status(&format!("{url}api/decision"), &approve()));
+        let (code, result, stderr) = process.finish();
+        assert_eq!(0, code, "{stderr}");
+        assert_eq!(result.unwrap()["decision"], "approve");
+        let status = case.run_bounded(&binary(), &["status", "--repo", root.to_str().unwrap()], 30);
+        assert_eq!(0, status.code, "{}", status.stderr);
+        assert_eq!(value["fingerprint"], status.json()["fingerprint"]);
+        for name in ["request.json", "process.json", "result.json"] {
+            assert!(!read(&recovery.join(name)).contains("89504e470d0a1a0a"), "PNG bytes in {name}");
+        }
+    }
+}
+
+fn screenshot_preflight_rejects_invalid_inputs_without_opening_review() {
+    use std::os::unix::fs::symlink;
+
+    let case = Case::new();
+    let root = case.repo("visual");
+    let (images, guide, _) = screenshot_inputs(&case, &root);
+    let args = ["preflight", "--criterion", "ship it", "--repo", root.to_str().unwrap(), "--guide", guide.to_str().unwrap(),
+        "--ui-screenshots", images.to_str().unwrap()];
+    let preflight = || case.run_bounded(&binary(), &args, 30);
+    assert_eq!(0, preflight().code);
+    let after = images.join("after.png");
+    let wider = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0\x7b\x40\xe8\xdd\0\0\0\x0dIDATx\x9cc\xe0\xe2\xe6\x01\x22\0\0\xea\0\x43\xc3\xcd\xbc\x98\0\0\0\0IEND\xae\x42\x60\x82";
+    std::fs::write(&after, wider).unwrap();
+    let mismatch = preflight();
+    assert_eq!(2, mismatch.code);
+    assert!(mismatch.stderr.contains("matching dimensions"), "{}", mismatch.stderr);
+    let mut corrupt = PNG.to_vec();
+    corrupt[45] ^= 1;
+    std::fs::write(&after, corrupt).unwrap();
+    let malformed = preflight();
+    assert_eq!(2, malformed.code);
+    assert!(malformed.stderr.contains("must be a static PNG"), "{}", malformed.stderr);
+    std::fs::remove_file(&after).unwrap();
+    symlink(images.join("before.png"), &after).unwrap();
+    assert_eq!(2, preflight().code, "a file symlink is not a captured image");
+    let no_directory = case.run_bounded(&binary(), &args[..args.len() - 2], 30);
+    assert_eq!(2, no_directory.code);
+    assert!(!case.home.join("senpai.sock").exists());
+}
 
 fn review_is_decided_through_the_inbox() {
     let case = Case::new();

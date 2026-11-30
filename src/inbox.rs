@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::diag;
 use crate::error::{os_error, Error, Result};
 use crate::html::{self, Prepared, Session};
+use crate::screenshots::Screenshots;
 use crate::json::{self, Object, Value};
 use crate::os;
 use crate::pystr::{py_strip, PyStr};
@@ -668,7 +669,7 @@ fn exit_when_done(watch_parent: bool) -> crate::reviewer::SignalGuard {
 /// The page limits apply as on a one-off page: past `lifetime`, or past `idle`
 /// without the page ever being opened, the review is cancelled.
 pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f64) -> Result<ReviewResult> {
-    let message = Object::new()
+    let mut message = Object::new()
         .with("op", "submit")
         .with("mode", prepared.mode)
         .with("review_id", &prepared.review_id)
@@ -679,6 +680,9 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
         .with("browser", surface(browser) == Surface::Browser)
         .with("lifetime", Value::Float(lifetime))
         .with("idle", Value::Float(idle));
+    if let Some(screenshots) = &prepared.screenshots {
+        message.insert("screenshots", screenshots.to_wire());
+    }
     let _stop = exit_when_done(true);
     let (mut reader, reply) = exchange(message)?;
     let url = text_field(&reply, "url").map(|u| u.display()).unwrap_or_default();
@@ -1004,6 +1008,14 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_pystr).cloned().collect())
                 .unwrap_or_default();
+            let ui = payload.get("guide").and_then(|guide| guide.get("ui"));
+            let screenshots = match Screenshots::from_wire(message.get("screenshots"), if mode == "diff" { ui } else { None }) {
+                Ok(screenshots) => screenshots,
+                Err(error) => {
+                    let _ = reply(&mut writer, Object::new().with("error", error.message()));
+                    return;
+                }
+            };
             let prepared = Prepared {
                 title: title.clone(),
                 places: places.clone(),
@@ -1011,6 +1023,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 document: text_field(&message, "document"),
                 payload: payload.clone(),
                 mode,
+                screenshots,
             };
             let session = Arc::new(Session::new(&prepared, os::token_urlsafe(24), None));
             let item_url = format!("{}{}/", service.url.trim_end_matches(&format!("{}/", service.token)), session.token());
@@ -1145,8 +1158,9 @@ fn parse_answer_value(value: &Value, service: &Service) -> std::result::Result<(
     Ok((ask, Value::Object(Object::new().with("option", option).with("text", text))))
 }
 
-fn serve_http(service: &Arc<Service>, mut request: tiny_http::Request) {
+fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     let (path, _) = html::split_target(request.url());
+    let Some(mut request) = html::diagram_asset(request, &path) else { return };
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let Some(first) = parts.first().copied() else {
         return html::fail(request, 404, "not found");

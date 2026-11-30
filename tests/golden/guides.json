@@ -498,7 +498,7 @@
     "unknown": "field"
    }
   ],
-  "error": "guide needs version, fingerprint, summary, before, after and chapters; only flow is optional"
+  "error": "guide needs version, fingerprint, summary, before, after and chapters; only flow, diagram and ui are optional"
  },
  {
   "function": "normalize_guide",

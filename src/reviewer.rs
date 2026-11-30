@@ -213,6 +213,7 @@ pub struct Launch<'a> {
     pub timeout: Option<u64>,
     pub timed_out: &'a str,
     pub url_file: Option<Vec<u8>>,
+    pub screenshot_dir: Option<&'a str>,
 }
 
 /// Runs the reviewer in its own session, relays its stderr live, and kills
@@ -222,6 +223,12 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
     let mut command_line = argv.clone();
     command_line.push(launch.flag.into());
     command_line.push(launch.request_json.into());
+    if let Some(directory) = launch.screenshot_dir {
+        if launch.launcher != HTML_REVIEWER || launch.flag != "--review" {
+            return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
+        }
+        command_line.extend(["--ui-screenshots".into(), directory.into()]);
+    }
     let mut command = Command::new(&command_line[0]);
     command
         .args(&command_line[1..])

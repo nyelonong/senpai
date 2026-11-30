@@ -24,6 +24,7 @@ use crate::os;
 use crate::pystr::{py_repr, py_splitlines, py_strip, PyStr};
 use crate::request::{parse_request_json, DocumentRequest, Repository, ReviewRequest, PROTOCOL_VERSION};
 use crate::result::{is_annotation, is_document_annotation, validate_decision_semantics, ReviewResult};
+use crate::screenshots::Screenshots;
 use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
 
 pub const PRODUCER: &str = "html_review.py";
@@ -42,6 +43,9 @@ const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
+const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
+const GUIDE_DIAGRAM: &str = include_str!("../assets/guide-diagram.html");
 
 const FONTS: [(&str, &[u8]); 5] = [
     ("jetbrains-mono-400.woff2", include_bytes!("../assets/fonts/jetbrains-mono-400.woff2")),
@@ -60,7 +64,7 @@ const VENDOR: [(&str, &[u8]); 5] = [
     ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js")),
     ("markdown-it-footnote.min.js", include_bytes!("../assets/vendor/markdown-it-footnote.min.js")),
     ("highlight.min.js", include_bytes!("../assets/vendor/highlight.min.js")),
-    ("mermaid.min.js", include_bytes!("../assets/vendor/mermaid.min.js")),
+    ("mermaid.min.js", MERMAID),
 ];
 
 // ---------------------------------------------------------------------------
@@ -475,7 +479,7 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
     result.insert("chapters", Value::Array(chapters));
     match guide {
         Some(guide) => {
-            for key in ["summary", "before", "after", "flow"] {
+            for key in ["summary", "before", "after", "flow", "diagram", "ui"] {
                 if let Some(value) = guide.get(key) {
                     result.insert(key, value.clone());
                 }
@@ -701,6 +705,7 @@ pub(crate) struct Prepared {
     pub(crate) document: Option<PyStr>,
     pub(crate) payload: Value,
     pub(crate) mode: &'static str,
+    pub(crate) screenshots: Option<Screenshots>,
 }
 
 pub fn render_page(token: &str, mode: &str, page: u64) -> Vec<u8> {
@@ -713,6 +718,7 @@ pub fn render_page(token: &str, mode: &str, page: u64) -> Vec<u8> {
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
         .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
     PAGE_TEMPLATE
+        .replace("__HTML_DOCUMENT_DIAGRAMS__", if diff { "" } else { r#"<script src="vendor/mermaid.min.js"></script>"# })
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .into_bytes()
@@ -728,6 +734,7 @@ pub(crate) struct Session {
     review_id: PyStr,
     document: Option<PyStr>,
     payload_json: Vec<u8>,
+    screenshots: Option<Screenshots>,
     index: Index,
     token: String,
     mode: &'static str,
@@ -751,6 +758,7 @@ impl Session {
             review_id: prepared.review_id.clone(),
             document: prepared.document.clone(),
             payload_json: json::dumps(&prepared.payload, json::COMPACT).into_bytes(),
+            screenshots: prepared.screenshots.clone(),
             index,
             token,
             mode: prepared.mode,
@@ -880,8 +888,12 @@ pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn respond(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str) {
+    respond_with_policy(request, status, body, content_type, CONTENT_SECURITY_POLICY);
+}
+
+fn respond_with_policy(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str, policy: &str) {
     let mut headers = vec![
-        ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
+        ("Content-Security-Policy", policy),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
         ("Cache-Control", "no-store"),
@@ -950,6 +962,23 @@ fn query_value(query: &str, key: &str) -> Option<String> {
     })
 }
 
+pub(crate) fn diagram_asset(request: tiny_http::Request, path: &str) -> Option<tiny_http::Request> {
+    if !matches!(path, "/senpai-diagram/" | "/senpai-diagram/mermaid.js") {
+        return Some(request);
+    }
+    if request.method() != &tiny_http::Method::Get {
+        fail(request, 405, "diagram assets need GET");
+    } else if path == "/senpai-diagram/" {
+        let nonce = os::token_urlsafe(24);
+        let body = GUIDE_DIAGRAM.replace("__SENPAI_DIAGRAM_NONCE__", &nonce).into_bytes();
+        let policy = format!("{DIAGRAM_POLICY}; script-src 'nonce-{nonce}'");
+        respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
+    } else {
+        respond(request, 200, MERMAID.to_vec(), "text/javascript; charset=utf-8");
+    }
+    None
+}
+
 fn route(session: &Session, path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let first = parts.first()?;
@@ -965,21 +994,35 @@ fn route(session: &Session, path: &str) -> Option<String> {
         ["api", "doc"] => "doc".into(),
         ["api", "doc-decision"] => "doc-decision".into(),
         ["api", "closing"] => "closing".into(),
+        ["api", "screenshots", "before.png" | "after.png"] => "screenshot".into(),
         ["font", name] if FONTS.iter().any(|(n, _)| n == name) => "font".into(),
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
         _ => return None,
     })
 }
 
-pub(crate) fn handle(session: &Arc<Session>, mut request: tiny_http::Request) {
+pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request) {
     let (path, query) = split_target(request.url());
+    let Some(mut request) = diagram_asset(request, &path) else { return };
     let route = route(session, &path);
     let last = path.rsplit('/').next().unwrap_or("").to_string();
     match request.method() {
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
                 let page = session.next_page();
-                respond(request, 200, render_page(&session.token, session.mode, page), "text/html; charset=utf-8");
+                let body = render_page(&session.token, session.mode, page);
+                if session.mode == "diff" {
+                    let policy = format!("{CONTENT_SECURITY_POLICY}; frame-src 'self'; img-src 'self'");
+                    respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
+                } else {
+                    respond(request, 200, body, "text/html; charset=utf-8");
+                }
+            }
+            Some("screenshot") => {
+                match session.screenshots.as_ref().and_then(|images| images.get(&last)) {
+                    Some(bytes) => respond(request, 200, bytes.to_vec(), "image/png"),
+                    None => fail(request, 404, "not found"),
+                }
             }
             Some("review" | "doc") => {
                 respond(request, 200, session.payload_json.clone(), "application/json; charset=utf-8");
@@ -999,6 +1042,7 @@ pub(crate) fn handle(session: &Arc<Session>, mut request: tiny_http::Request) {
             }
         },
         tiny_http::Method::Post => match route.as_deref() {
+            Some("screenshot") => fail(request, 405, "screenshot needs GET"),
             Some(other @ ("page" | "review" | "doc" | "font" | "vendor")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
@@ -1196,6 +1240,7 @@ fn usage() -> String {
 pub fn main(argv: &[PyStr]) -> i32 {
     let mut review: Option<PyStr> = None;
     let mut review_doc: Option<PyStr> = None;
+    let mut screenshot_dir: Option<PyStr> = None;
     let mut index = 0;
     while index < argv.len() {
         let token = argv[index].display();
@@ -1211,6 +1256,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
             }
             "--review" => &mut review,
             "--review-doc" => &mut review_doc,
+            "--ui-screenshots" => &mut screenshot_dir,
             _ => {
                 eprintln!("{}{PRODUCER}: error: unrecognized arguments: {token}", usage());
                 return crate::EXIT_ERROR;
@@ -1236,7 +1282,12 @@ pub fn main(argv: &[PyStr]) -> i32 {
     let idle = positive_seconds(IDLE_ENV, IDLE_SECONDS);
     let browser = env_flag_enabled(NO_BROWSER_ENV);
     let prepared = (|| -> Result<Prepared> {
+        let directory = screenshot_dir.as_ref().map(|path| path.as_str()
+            .ok_or_else(|| Error::Usage("--ui-screenshots must name an absolute UTF-8 path".into()))).transpose()?;
         if let Some(text) = &review_doc {
+            if directory.is_some() {
+                return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
+            }
             let request = parse_document_request(&read_request_text(text))?;
             let payload = build_document_payload(&request)?;
             Ok(Prepared {
@@ -1246,10 +1297,12 @@ pub fn main(argv: &[PyStr]) -> i32 {
                 document: Some(request.path.clone()),
                 payload,
                 mode: "document",
+                screenshots: None,
             })
         } else {
             let request = parse_request(&read_request_text(review.as_ref().expect("one request")))?;
             let payload = build_payload(&SystemGit, &request)?;
+            let screenshots = Screenshots::load(directory, request.ui())?;
             Ok(Prepared {
                 title: request.criterion.clone(),
                 places: request.repositories.iter().map(|r| r.root.clone()).collect(),
@@ -1257,6 +1310,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
                 document: None,
                 payload,
                 mode: "diff",
+                screenshots,
             })
         }
     })();

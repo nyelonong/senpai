@@ -71,6 +71,10 @@ impl ReviewRequest {
     pub fn to_json(&self) -> String {
         json::dumps(&self.payload(), json::COMPACT)
     }
+
+    pub fn ui(&self) -> Option<&Value> {
+        self.guide.as_ref().and_then(|guide| guide.get("ui"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,6 +312,59 @@ fn normalize_steps(steps: &Value, files: &[Value]) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+fn normalize_diagram(value: &Value) -> Result<Value> {
+    let diagram = match value.as_object() {
+        Some(d) if d.has_exact_keys(&["kind", "title", "source"])
+            || d.has_exact_keys(&["kind", "title", "source", "traces"]) => d,
+        _ => return Err(result_error("guide diagram needs kind, title and source; only traces is optional")),
+    };
+    let kind = diagram.get("kind").and_then(Value::as_pystr).and_then(PyStr::as_str);
+    let starters: &[&str] = match kind {
+        Some("flowchart" | "data-flow" | "components" | "swimlane" | "trust-boundary") => &["flowchart", "graph"],
+        Some("sequence" | "concurrency") => &["sequenceDiagram"],
+        Some("state-machine") => &["stateDiagram", "stateDiagram-v2"],
+        Some("erd") => &["erDiagram"],
+        Some("rollout") => &["timeline"],
+        _ => return Err(result_error("unsupported guide diagram kind")),
+    };
+    let source = diagram.get("source").and_then(Value::as_pystr).and_then(PyStr::as_str).unwrap_or("").trim();
+    let starter = source.lines().next().and_then(|line| line.split_ascii_whitespace().next());
+    if source.len() > 8_192 || source.contains("%%{") || !starter.is_some_and(|word| starters.contains(&word)) {
+        return Err(result_error("guide diagram source must start with its Mermaid diagram type, use no directives, and be at most 8 KiB"));
+    }
+    let mut out = Object::new()
+        .with("kind", kind.expect("matched above"))
+        .with("title", guide_text(diagram.get("title").expect("required"), "diagram title", 160)?)
+        .with("source", source);
+    if let Some(traces) = diagram.get("traces") {
+        let traces = match traces.as_array() {
+            Some(t) if kind == Some("flowchart") && (1..=4).contains(&t.len()) => t,
+            _ => return Err(result_error("only a guide flowchart can name 1–4 traces")),
+        };
+        let mut checked = Vec::new();
+        for trace in traces {
+            let trace = match trace.as_object() {
+                Some(t) if t.has_exact_keys(&["label", "nodes"]) => t,
+                _ => return Err(result_error("each guide diagram trace needs a label and nodes")),
+            };
+            let nodes = trace.get("nodes").and_then(Value::as_array).filter(|n| (2..=12).contains(&n.len()));
+            let valid_id = |node: &Value| {
+                let id = node.as_pystr().map(PyStr::as_wtf8).unwrap_or_default();
+                id.first().is_some_and(u8::is_ascii_alphabetic) && id.len() <= 40
+                    && id.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            };
+            let Some(nodes) = nodes.filter(|n| n.iter().all(valid_id)) else {
+                return Err(result_error("guide diagram traces need 2–12 node IDs using ASCII letters, digits or underscores, starting with a letter"));
+            };
+            checked.push(Value::Object(Object::new()
+                .with("label", guide_text(trace.get("label").expect("required"), "diagram trace label", 80)?)
+                .with("nodes", Value::Array(nodes.to_vec()))));
+        }
+        out.insert("traces", Value::Array(checked));
+    }
+    Ok(Value::Object(out))
+}
+
 pub fn normalize_guide(value: &Value) -> Result<Value> {
     let Some(object) = value.as_object() else {
         return Err(result_error("guide must be an object"));
@@ -317,10 +374,10 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
     }
     const REQUIRED: [&str; 6] = ["version", "fingerprint", "summary", "before", "after", "chapters"];
     let has_required = REQUIRED.iter().all(|k| object.contains_key(k));
-    let has_extra = object.keys().any(|k| !REQUIRED.iter().any(|r| k == r) && k != "flow");
+    let has_extra = object.keys().any(|k| !REQUIRED.iter().any(|r| k == r) && !matches!(k.as_str(), Some("flow" | "diagram" | "ui")));
     if !has_required || has_extra {
         return Err(result_error(
-            "guide needs version, fingerprint, summary, before, after and chapters; only flow is optional",
+            "guide needs version, fingerprint, summary, before, after and chapters; only flow, diagram and ui are optional",
         ));
     }
     if object.get("version") != Some(&Value::Int(1)) {
@@ -349,6 +406,20 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
             out.insert(side, Value::Array(checked?));
         }
         normalized.insert("flow", Value::Object(out));
+    }
+    if let Some(diagram) = object.get("diagram") {
+        normalized.insert("diagram", normalize_diagram(diagram)?);
+    }
+    if let Some(ui) = object.get("ui") {
+        let ui = match ui.as_object() {
+            Some(ui) if ui.has_exact_keys(&["scenario"]) || ui.has_exact_keys(&["scenario", "before_unavailable"]) => ui,
+            _ => return Err(result_error("guide ui needs a scenario and may give a before_unavailable reason")),
+        };
+        let mut out = Object::new().with("scenario", guide_text(ui.get("scenario").expect("required"), "ui scenario", 300)?);
+        if let Some(reason) = ui.get("before_unavailable") {
+            out.insert("before_unavailable", guide_text(reason, "ui before_unavailable reason", 300)?);
+        }
+        normalized.insert("ui", Value::Object(out));
     }
     let chapters = match object.get("chapters").and_then(Value::as_array) {
         Some(c) if c.len() <= 128 => c,
@@ -574,6 +645,27 @@ mod tests {
             o.insert("version", Value::Bool(true));
         }
         assert!(normalize_guide(&bad_version).is_err(), "True is not the integer 1");
+    }
+
+    #[test]
+    fn guide_visuals_accept_only_bounded_diagram_and_screenshot_metadata() {
+        let accepted = guide(r#", "diagram": {"kind":"flowchart","title":"Input path","source":"flowchart LR\n start[Input] --> finish[Done]","traces":[{"label":"Main path","nodes":["start","finish"]}]}, "ui":{"scenario":"Open receipts","before_unavailable":"It is a new screen"}"#);
+        let actual = normalize_guide(&accepted).unwrap();
+        assert_eq!(accepted.get("diagram"), actual.get("diagram"));
+        assert_eq!(accepted.get("ui"), actual.get("ui"));
+        for input in [
+            r#", "diagram":{"kind":"unknown","title":"Flow","source":"flowchart LR\n a-->b"}"#,
+            r#", "diagram":{"kind":"erd","title":"Schema","source":"flowchart LR\n a-->b"}"#,
+            r#", "diagram":{"kind":"flowchart","title":"Flow","source":"flowchart LR\n %%{init: {}}%%\n a-->b"}"#,
+            r#", "diagram":{"kind":"flowchart","title":"Flow","source":"flowchart LR\n a-->b","traces":[{"label":"Bad reference","nodes":["a",".anything"]}]}"#,
+            r#", "diagram":{"kind":"rollout","title":"Deploy","source":"timeline\n 1 : Deploy","traces":[]}"#,
+            r#", "ui":{"scenario":"Open receipts","after":"https://example.invalid/capture.png"}"#,
+            r#", "ui":{"before_unavailable":"No baseline"}"#,
+        ] {
+            assert!(normalize_guide(&guide(input)).is_err(), "{input}");
+        }
+        let large = format!(r#", "diagram":{{"kind":"flowchart","title":"Flow","source":"flowchart LR\n a[{}]"}}"#, "p".repeat(8192));
+        assert!(normalize_guide(&guide(&large)).is_err());
     }
 
     #[test]

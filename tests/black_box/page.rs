@@ -521,6 +521,7 @@ fn guide_resolves_captured_scope_without_changing_actual_diff() {
         "version": 1,
         "fingerprint": case.fingerprint(&[]),
         "summary": "<script>literal text</script>", "before": "One printed line", "after": "Two printed lines",
+        "diagram": {"kind": "flowchart", "title": "Which lines print?", "source": "flowchart LR\n first[Print one] --> second[Print two]"},
         "chapters": [{"title": "Core output", "summary": "Print the second value",
                       "files": [{"repository": root, "path": "a.py"}],
                       "steps": [{"title": "print", "note": "Second value", "repository": root, "path": "a.py", "lines": [1, 2]}]}],
@@ -537,6 +538,21 @@ fn guide_resolves_captured_scope_without_changing_actual_diff() {
         guided["guide"]["chapters"][0]["steps"]
     );
     assert_eq!(value["summary"], guided["guide"]["summary"]);
+    assert_eq!(value["diagram"], guided["guide"]["diagram"]);
+    let renderer = get(&format!("{}/senpai-diagram/", guided_session.base_url));
+    assert_eq!(200, renderer.status);
+    let policy = renderer.header("Content-Security-Policy").unwrap();
+    assert!(policy.contains("sandbox allow-scripts") && !policy.contains("allow-same-origin"), "{policy}");
+    assert!(!policy.contains("connect-src") && !policy.contains("img-src"), "{policy}");
+    let script_policy = policy.split(';').map(str::trim).find(|part| part.starts_with("script-src ")).unwrap();
+    let source = script_policy.strip_prefix("script-src 'nonce-").and_then(|part| part.strip_suffix('\'')).unwrap();
+    assert_eq!(1, script_policy.matches('\'').count() / 2, "{script_policy}");
+    assert_eq!(2, renderer.text().matches(&format!("nonce=\"{source}\"")).count());
+    let second = get(&format!("{}/senpai-diagram/", guided_session.base_url));
+    assert!(!second.header("Content-Security-Policy").unwrap().contains(source));
+    assert!(!renderer.text().contains(&guided_session.token));
+    assert!(!renderer.text().contains("Which lines print?"));
+    assert_eq!(404, get(&format!("{}/senpai-diagram/api/review", guided_session.base_url)).status);
     write(&case.root.join("a.py"), "changed again\n");
     let request = review_request(&root, json!({"guide": value})).to_string();
     let stale = case.run_reviewer(&["--review", &request], "", &[]);

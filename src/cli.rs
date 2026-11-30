@@ -50,10 +50,11 @@ pub fn subcommands() -> Vec<Subcommand> {
     );
     let criterion = opt("--criterion", "TEXT", "");
     let guide = opt("--guide", "PATH", "local authored guide JSON for the HTML Guided tab");
+    let screenshots = opt("--ui-screenshots", "DIR", "private absolute directory with before.png and after.png for a guide with a ui scenario");
     let doc = OptionSpec { required: true, ..opt("--doc", "PATH", "") };
-    let mut review = vec![criterion, guide, recovery];
+    let mut review = vec![criterion, guide, screenshots, recovery];
     review.extend(repository_options(true, false));
-    let mut preflight = vec![criterion, guide];
+    let mut preflight = vec![criterion, guide, screenshots];
     preflight.extend(repository_options(true, false));
     vec![
         Subcommand { name: "review", help: "open a review and wait for a human decision", options: review },

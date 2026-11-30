@@ -302,6 +302,22 @@ body.document .thread-card{margin:4px 0 14px}
 .guide-flow{display:flex; flex-wrap:wrap; gap:8px 26px; padding:0; margin:10px 0 0; list-style:none}
 .guide-flow li{position:relative; background:var(--surface); border:1.5px solid var(--line); border-radius:8px; padding:3px 10px; font-size:12.5px; font-weight:700; overflow-wrap:anywhere}
 .guide-flow li + li::before{content:"\2192"; position:absolute; left:-19px; top:50%; transform:translateY(-50%); color:var(--muted); font-weight:800}
+.guide-visual{margin-top:14px; border:1px solid var(--line); border-radius:10px; padding:12px 14px; background:var(--code-bg)}
+.guide-visual-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:8px 14px}
+.guide-visual h3{font-size:16px; margin:0; text-wrap:balance}
+.guide-visual p{color:var(--muted); font-size:13px; margin:2px 0 0}
+.guide-pair{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr)); gap:12px; margin-top:10px}
+.guide-pair figure{margin:0; min-width:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--surface)}
+.guide-pair figcaption{padding:5px 9px; font-size:12px; font-weight:800; background:var(--raised)}
+.guide-pair figure:last-child figcaption{background:var(--add-bg); color:var(--add-fg)}
+.guide-pair img{display:block; width:100%; height:auto}
+.guide-pair .guide-image-note{padding:12px; margin:0; overflow-wrap:anywhere; color:var(--muted)}
+.guide-zoom{color:var(--fg); background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px; width:min(96vw,1650px); max-height:92vh; box-shadow:var(--shadow)}
+.guide-zoom::backdrop{background:var(--scrim)}
+.guide-zoom form{margin:0}
+.guide-zoom .guide-visual-head{align-items:center}
+.guide-diagram-frame{display:block; width:100%; height:220px; margin-top:9px; border:1px solid var(--line); border-radius:8px; background:var(--sunken)}
+.guide-diagram-frame[hidden]{display:none}
 .guide-chapter{border-bottom:1px solid var(--line); scroll-margin-top:0}
 .guide-context{padding:16px 20px 14px; background:var(--surface); border-bottom:1px solid var(--line-soft)}
 .guide-context .guide-position{font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); margin:0 0 2px}
@@ -648,7 +664,7 @@ body.document .doc b{font-weight:800} body.document .doc i{font-style:italic} bo
 <script src="vendor/markdown-it-task-lists.min.js"></script>
 <script src="vendor/markdown-it-footnote.min.js"></script>
 <script src="vendor/highlight.min.js"></script>
-<script src="vendor/mermaid.min.js"></script>
+__HTML_DOCUMENT_DIAGRAMS__
 <script>
 __HTML_DIFF_VIEW__
 </script>
@@ -1500,6 +1516,120 @@ function onReviewTabKey(event) {
   el("tab-" + view).focus();
 }
 
+function screenshotPair(ui) {
+  const pair = document.createElement("div");
+  pair.className = "guide-pair";
+  for (const side of ["Before", "After"]) {
+    const figure = document.createElement("figure");
+    const label = document.createElement("figcaption");
+    label.textContent = side;
+    figure.append(label);
+    const message = document.createElement("p");
+    message.className = "guide-image-note";
+    if (side === "Before" && ui.before_unavailable) {
+      message.textContent = "Before not captured: " + ui.before_unavailable;
+      figure.append(message);
+    } else {
+      const image = document.createElement("img");
+      image.alt = side + " screenshot: " + ui.scenario;
+      image.addEventListener("error", () => {
+        message.textContent = side + " screenshot could not be displayed.";
+        image.replaceWith(message);
+      });
+      image.src = "api/screenshots/" + side.toLowerCase() + ".png";
+      figure.append(image);
+    }
+    pair.append(figure);
+  }
+  return pair;
+}
+
+function renderGuideScreenshots(ui) {
+  const card = document.createElement("section");
+  card.className = "guide-visual";
+  const head = document.createElement("div");
+  head.className = "guide-visual-head";
+  const heading = document.createElement("div");
+  const title = document.createElement("h3");
+  title.textContent = "UI comparison";
+  const scenario = document.createElement("p");
+  scenario.textContent = ui.scenario;
+  heading.append(title, scenario);
+  head.append(heading);
+  card.append(head, screenshotPair(ui));
+  const zoom = document.createElement("dialog");
+  if (typeof zoom.showModal !== "function") return card;
+  zoom.className = "guide-zoom";
+  zoom.setAttribute("aria-label", "Enlarged UI comparison");
+  const enlarge = document.createElement("button");
+  enlarge.type = "button";
+  enlarge.className = "tiny ghost";
+  enlarge.textContent = "Enlarge comparison ↗";
+  head.append(enlarge);
+  enlarge.addEventListener("click", () => {
+    const bar = document.createElement("div");
+    bar.className = "guide-visual-head";
+    const heading = document.createElement("h3");
+    heading.textContent = "UI comparison";
+    const form = document.createElement("form");
+    form.method = "dialog";
+    const close = document.createElement("button");
+    close.textContent = "Close";
+    form.append(close);
+    bar.append(heading, form);
+    zoom.replaceChildren(bar, screenshotPair(ui));
+    zoom.showModal();
+    close.focus();
+  });
+  zoom.addEventListener("close", () => { zoom.replaceChildren(); enlarge.focus(); });
+  card.append(zoom);
+  return card;
+}
+
+function renderGuideDiagram(diagram) {
+  const card = document.createElement("section");
+  card.className = "guide-visual";
+  const title = document.createElement("h3");
+  title.textContent = diagram.title;
+  const status = document.createElement("p");
+  status.className = "guide-diagram-status";
+  status.textContent = "Loading diagram…";
+  status.setAttribute("role", "status");
+  const frame = document.createElement("iframe");
+  frame.className = "guide-diagram-frame";
+  frame.title = "Diagram: " + diagram.title;
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.addEventListener("load", () => {
+    frame.contentWindow.postMessage({type: "senpai-diagram", diagram}, "*");
+  }, {once: true});
+  frame.src = "/senpai-diagram/";
+  card.append(title, status, frame);
+  setTimeout(() => {
+    if (frame.isConnected && status.textContent === "Loading diagram…") guideDiagramFailed(frame, status);
+  }, 8000);
+  return card;
+}
+
+function guideDiagramFailed(frame, status) {
+  frame.remove();
+  status.textContent = "Diagram unavailable. Review the actual diff below.";
+}
+
+function onGuideDiagramMessage(event) {
+  if (boot.mode !== "diff" || event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
+  const frame = el("diff").querySelector(".guide-diagram-frame");
+  if (!frame || event.source !== frame.contentWindow) return;
+  const status = frame.parentElement.querySelector(".guide-diagram-status");
+  if (event.data.error === true) {
+    guideDiagramFailed(frame, status);
+  } else if (Number.isSafeInteger(event.data.height) && event.data.height > 0) {
+    frame.style.height = Math.min(event.data.height, 850) + 2 + "px";
+    status.textContent = "";
+    status.hidden = true;
+  }
+}
+
 function renderGuideOverview(host) {
   const guide = state.data.guide;
   const overview = document.createElement("section");
@@ -1538,12 +1668,14 @@ function renderGuideOverview(host) {
       comparison.appendChild(card);
     }
     overview.appendChild(comparison);
+    if (guide.ui) overview.appendChild(renderGuideScreenshots(guide.ui));
+    if (guide.diagram) overview.appendChild(renderGuideDiagram(guide.diagram));
   }
   host.appendChild(overview);
 }
 
-function renderGuidedDiff(host) {
-  renderGuideOverview(host);
+function renderGuidedDiff(host, overview) {
+  if (!overview) renderGuideOverview(host);
   const guide = state.data.guide;
   const code = (container, pieces) => {
     for (const {fileIndex, rows} of pieces) container.appendChild(renderFileDiff(state.files[fileIndex], rows));
@@ -1640,7 +1772,16 @@ function renderDiff() {
   state.changeLocation = null;
   state.changeStops = collectChangeStops();
   const host = el("diff");
-  host.textContent = "";
+  const first = host.firstElementChild;
+  const guide = state.data?.guide;
+  const keepOverview = guide?.authored && (guide.diagram || guide.ui);
+  const overview = keepOverview && state.files.length && state.reviewView === "guided" &&
+    first?.classList.contains("guide-overview") ? first : null;
+  if (overview) {
+    for (const child of Array.from(host.children)) if (child !== overview) child.remove();
+  } else {
+    host.textContent = "";
+  }
   host.className = state.reviewView === "guided" ? "guided" : "";
   host.tabIndex = 0;
   host.setAttribute("role", "tabpanel");
@@ -1655,7 +1796,7 @@ function renderDiff() {
     trackFile();
     return;
   }
-  if (state.reviewView === "guided") renderGuidedDiff(host);
+  if (state.reviewView === "guided") renderGuidedDiff(host, overview);
   else visibleFiles().forEach(file => host.appendChild(renderFileDiff(file)));
   if (!visibleFiles().length) {
     const empty = document.createElement("p");
@@ -2539,6 +2680,7 @@ el("diff").addEventListener("mousemove", extendDiffSelection);
 el("diff").addEventListener("keydown", onDiffKey);
 document.addEventListener("mouseup", () => { state.dragging = false; });
 window.addEventListener("blur", () => { state.dragging = false; });
+window.addEventListener("message", onGuideDiagramMessage);
 
 // Arming: the diff arms the keyboard layer, any button parks it again.
 el("diff").addEventListener("mousedown", () => { state.armed = true; });
@@ -2620,6 +2762,7 @@ el("composer-text").addEventListener("keydown", (event) => {
 el("review-comment").addEventListener("input", renderFooter);
 
 document.addEventListener("keydown", (event) => {
+  if (event.target.closest?.(".guide-zoom")) return;
   const typing = /^(INPUT|TEXTAREA)$/.test(event.target.tagName);
   if (state.dialog) {
     if (event.key === "Escape") { event.preventDefault(); closeDialog(); return; }

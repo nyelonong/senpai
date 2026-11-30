@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guided review diagram</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6fb;--surface:#fff;--fg:#16233b;--muted:#5b6b85;--line:#c9d3e3;--grid:#dce5f4;--accent:#1352bf;--on-accent:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#111a2c;--surface:#162136;--fg:#e6ecf7;--muted:#9aa9c2;--line:#33425e;--grid:#263754;--accent:#7fa8f5;--on-accent:#0e1626}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,sans-serif}
+#canvas{overflow:auto;padding:12px;background-image:radial-gradient(var(--grid) 1px,transparent 1px);background-size:15px 15px;text-align:center}
+#canvas>svg{display:block;min-width:min(480px,var(--diagram-width,480px));width:auto;height:auto;margin:0 auto}
+#trace{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:7px 10px;border-top:1px solid var(--line);background:var(--surface)}
+#trace[hidden]{display:none}
+#trace label,#status{color:var(--muted);font-size:12px}
+#status{margin:0;overflow-wrap:anywhere;flex:1 1 180px}
+button,select{font:inherit;color:var(--fg);border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:4px 7px;max-width:100%}
+button{cursor:pointer;font-weight:700}button:disabled{opacity:.6;cursor:default}
+#play{color:var(--on-accent);background:var(--accent);border-color:var(--accent);min-width:70px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#canvas .node.trace-visited{opacity:.78}
+#canvas .node.trace-current>*:first-child{stroke:var(--accent)!important;stroke-width:3px!important}
+#canvas.playing .node.trace-current{animation:highlight .52s ease-out}
+@keyframes highlight{from{opacity:.48}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){#play{display:none}#canvas.playing .node.trace-current{animation:none}}
+</style>
+</head>
+<body>
+<main id="diagram">
+  <div id="canvas" tabindex="0" role="region" aria-label="Diagram canvas; scroll to see a wide diagram"></div>
+  <div id="trace" hidden>
+    <label for="path">Trace a path</label><select id="path"></select>
+    <button id="step" type="button">Step</button><button id="play" type="button">▶ Play</button>
+    <p id="status" aria-live="polite">The full diagram is visible without playback.</p>
+  </div>
+</main>
+<script nonce="__SENPAI_DIAGRAM_NONCE__" src="/senpai-diagram/mermaid.js"></script>
+<script nonce="__SENPAI_DIAGRAM_NONCE__">
+const get = id => document.getElementById(id);
+const canvas = get("canvas");
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+const flowGrammar = ["flowchart", "graph"];
+const sequenceGrammar = ["sequenceDiagram"];
+const grammars = new Map([
+  ["flowchart", flowGrammar], ["data-flow", flowGrammar], ["components", flowGrammar],
+  ["swimlane", flowGrammar], ["trust-boundary", flowGrammar], ["sequence", sequenceGrammar],
+  ["concurrency", sequenceGrammar], ["state-machine", ["stateDiagram", "stateDiagram-v2"]],
+  ["erd", ["erDiagram"]], ["rollout", ["timeline"]],
+]);
+
+function validText(value, limit) {
+  return typeof value === "string" && value.trim() && Array.from(value).length <= limit;
+}
+
+function controls(paths, edges) {
+  const select = get("path");
+  const step = get("step");
+  const play = get("play");
+  const nodes = [...canvas.querySelectorAll(".node[id]")];
+  const byId = new Map(nodes.map(node => [node.id.match(/^flowchart-(.+)-\d+$/)?.[1], node]));
+  const traces = paths.filter(path => validText(path?.label, 80) && Array.isArray(path.nodes) &&
+    path.nodes.length >= 2 && path.nodes.length <= 12 && path.nodes.every((id, i) =>
+      typeof id === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(id) && byId.has(id) &&
+      (i === 0 || edges.some(edge => edge.start === path.nodes[i - 1] && edge.end === id))))
+    .map(path => ({label: path.label, nodes: path.nodes.map(id => byId.get(id))}));
+  if (!traces.length) return;
+  traces.forEach((path, i) => select.add(new Option(path.label, i)));
+  get("trace").hidden = false;
+  let phase = -1;
+  let timer = null;
+  const path = () => traces[select.selectedIndex].nodes;
+  const done = () => phase === path().length - 1;
+  function paint() {
+    const trace = path();
+    const current = trace[phase];
+    for (const node of nodes) {
+      node.classList.toggle("trace-current", node === current);
+      node.classList.toggle("trace-visited", node !== current && trace.slice(0, Math.max(0, phase)).includes(node));
+    }
+    if (current) {
+      const item = current.getBoundingClientRect();
+      const area = canvas.getBoundingClientRect();
+      const padding = 12;
+      if (item.left < area.left + padding) canvas.scrollLeft += item.left - (area.left + padding);
+      else if (item.right > area.right - padding) canvas.scrollLeft += item.right - (area.right - padding);
+    }
+    canvas.classList.toggle("playing", timer !== null);
+    step.disabled = timer !== null;
+    play.textContent = timer !== null ? "Ⅱ Pause" : done() ? "↻ Replay" : phase >= 0 ? "▶ Resume" : "▶ Play";
+    get("status").textContent = current
+      ? `${phase + 1} / ${trace.length} · ${current.textContent.trim()}`
+      : "The full diagram is visible without playback.";
+  }
+  function stop() { clearInterval(timer); timer = null; paint(); }
+  function advance() { phase = done() ? 0 : phase + 1; paint(); }
+  select.addEventListener("change", () => { phase = -1; stop(); });
+  step.addEventListener("click", advance);
+  play.addEventListener("click", () => {
+    if (timer !== null) return stop();
+    if (motion.matches) return;
+    if (phase < 0 || done()) phase = 0;
+    timer = setInterval(() => { if (done()) stop(); else advance(); }, 800);
+    paint();
+  });
+  motion.addEventListener("change", event => { if (event.matches) stop(); });
+  window.addEventListener("pagehide", stop, {once: true});
+}
+
+async function draw(event) {
+  if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "senpai-diagram") return;
+  window.removeEventListener("message", draw);
+  const reply = (message) => parent.postMessage({type: "senpai-diagram", ...message}, event.origin);
+  try {
+    const {source, title, kind} = event.data.diagram;
+    const starter = typeof source === "string" ? source.trimStart().split(/\s/, 1)[0] : "";
+    if (!validText(title, 160) || !grammars.get(kind)?.includes(starter) || source.length > 8192 ||
+        new TextEncoder().encode(source).length > 8192 || source.includes("%%{")) throw new Error();
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    mermaid.initialize({startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, maxEdges: 80,
+      theme: dark ? "dark" : "base", flowchart: {htmlLabels: false},
+      themeVariables: {fontFamily: "system-ui, sans-serif", fontSize: "15px",
+        primaryColor: dark ? "#203558" : "#e4edfc", primaryTextColor: dark ? "#e6ecf7" : "#16233b",
+        primaryBorderColor: dark ? "#61769b" : "#7395ce", lineColor: dark ? "#a2b0c7" : "#53647f"}});
+    const {svg} = await mermaid.render("guide-graph", source, canvas);
+    canvas.innerHTML = svg;
+    for (const link of canvas.querySelectorAll("a")) link.replaceWith(...link.childNodes);
+    const graph = canvas.querySelector("svg");
+    graph.setAttribute("aria-label", title);
+    const width = graph.viewBox.baseVal.width;
+    if (width) canvas.style.setProperty("--diagram-width", `${width}px`);
+    const traces = event.data.diagram.traces;
+    if (kind === "flowchart" && Array.isArray(traces) && traces.length >= 1 && traces.length <= 4) {
+      try {
+        const parsed = await mermaid.mermaidAPI.getDiagramFromText(source);
+        controls(traces, parsed.db.getEdges());
+      } catch (ignored) { /* A missing trace must not hide a rendered diagram. */ }
+    }
+    const measure = () => reply({height: Math.ceil(get("diagram").getBoundingClientRect().height)});
+    new ResizeObserver(measure).observe(get("diagram"));
+    measure();
+  } catch (error) {
+    canvas.replaceChildren();
+    reply({error: true});
+  }
+}
+window.addEventListener("message", draw);
+</script>
+</body>
+</html>

@@ -25,20 +25,20 @@ pub fn emit(payload: &Value) -> Result<()> {
 
 /// Runs a reviewer for one request: the configured process, or a test double.
 pub trait Launcher {
-    fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>) -> Result<Vec<u8>>;
+    fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>>;
 }
 
 pub struct ProcessLauncher;
 
 impl Launcher for ProcessLauncher {
-    fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>) -> Result<Vec<u8>> {
+    fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>> {
         let timed_out = if flag == "--review-doc" {
             "the document review timed out before a human decided"
         } else {
             "the review timed out before a human decided"
         };
         let url_file = recovery.as_ref().map(|r| r.url_file());
-        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file };
+        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir };
         match recovery {
             Some(recovery) => reviewer::run_reviewer(&launch, |pid, argv| recovery.reviewer_started(pid, argv)),
             None => reviewer::run_reviewer(&launch, |_, _| Ok(())),
@@ -104,6 +104,7 @@ pub fn command_review(
     launcher: &mut dyn Launcher,
     timeout: Option<u64>,
     mut recovery: Option<&mut Recovery>,
+    screenshot_dir: Option<&str>,
 ) -> Result<i32> {
     let _signals = reviewer::SignalGuard::install(&[libc::SIGINT]);
     let paths = ledger::ledger_paths(git, &request.repositories)?;
@@ -126,7 +127,7 @@ pub fn command_review(
         if let Some(recovery) = recovery.as_deref() {
             recovery.state("reviewing", Object::new().with("fingerprint", snapshot.fingerprint.as_str()))?;
         }
-        let stdout = launcher.launch(launcher_name, "--review", &request.to_json(), timeout, recovery.as_deref_mut())?;
+        let stdout = launcher.launch(launcher_name, "--review", &request.to_json(), timeout, recovery.as_deref_mut(), screenshot_dir)?;
         let result = result::parse_review_result(&stdout, &request.review_id, &result::is_annotation)?;
         result::validate_decision_semantics(&result)?;
         if result.decision == APPROVING_DECISION {
@@ -333,7 +334,7 @@ pub fn command_review_doc(
         if let Some(recovery) = recovery.as_deref() {
             recovery.state("reviewing", Object::new().with("fingerprint", before.as_str()))?;
         }
-        let stdout = launcher.launch(launcher_name, "--review-doc", &request.to_json(), timeout, recovery.as_deref_mut())?;
+        let stdout = launcher.launch(launcher_name, "--review-doc", &request.to_json(), timeout, recovery.as_deref_mut(), None)?;
         let check = |item: &Value| result::is_document_annotation(item, &request.path);
         let result: ReviewResult = result::parse_review_result(&stdout, &request.review_id, &check)?;
         if !result.annotations.iter().all(check) {

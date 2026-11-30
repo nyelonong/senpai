@@ -22,6 +22,7 @@ mod request;
 mod skill;
 mod result;
 mod reviewer;
+mod screenshots;
 mod snapshot;
 mod tui;
 
@@ -168,7 +169,7 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
         return dispatch_document(args, git, launcher);
     }
     if matches!(command, "review" | "preflight") {
-        require_no_json_with_flags(args, &["--criterion", "--repo", "--paths", "--base", "--head", "--pr", "--guide"])?;
+        require_no_json_with_flags(args, &["--criterion", "--repo", "--paths", "--base", "--head", "--pr", "--guide", "--ui-screenshots"])?;
         let request: ReviewRequest = if let Some(json) = args.value("--json") {
             request::parse_request_json(json, true)?
         } else {
@@ -185,9 +186,15 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
             }
             request
         };
+        let directory = args.value("--ui-screenshots").map(|value| value.as_str().filter(|p| std::path::Path::new(p).is_absolute())
+            .ok_or_else(|| Error::Usage("--ui-screenshots must name an absolute UTF-8 path".into()))).transpose()?;
+        if directory.is_some() != request.ui().is_some() {
+            return Err(Error::Usage("--ui-screenshots and a guide with a ui scenario are required together".into()));
+        }
         let launcher_name = reviewer::resolve_reviewer();
         if command == "preflight" {
             let snapshot = commands::review_snapshot(git, &request, &launcher_name)?;
+            screenshots::Screenshots::load(directory, request.ui())?;
             commands::emit(&Value::Object(
                 Object::new()
                     .with("valid", true)
@@ -205,7 +212,7 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
         };
         return with_recovery(recovery, |recovery| {
             let timeout = reviewer::resolve_timeout()?;
-            commands::command_review(git, &request, &launcher_name, launcher, timeout, recovery)
+            commands::command_review(git, &request, &launcher_name, launcher, timeout, recovery, directory)
         });
     }
     let repositories = if let Some(json) = args.value("--json") {
