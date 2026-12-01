@@ -374,6 +374,21 @@ test('Enter comments only in the focused diff pane and preserves parked drafts',
   assert.equal(prevented, 1);
 });
 
+test('Enter on a document table preserves the open comment draft', () => {
+  const {context, state, ui} = page([]);
+  context.boot.mode = 'document';
+  state.data = {path: '/plan.md'};
+  state.selection = {mode: 'document', from: 7, to: 9};
+  context.showComposer();
+  ui['composer-text'].value = 'Check this assumption';
+  const tableScroll = new Element();
+  tableScroll.className = 'doc-table-scroll';
+  context.onSelectionEnter({key: 'Enter', target: tableScroll, preventDefault() {}});
+  assert.equal(ui['composer-text'].value, 'Check this assumption');
+  assert.equal(ui['composer-where'].textContent, '/plan.md:7-9');
+  assert.equal(ui.composer.hidden, false);
+});
+
 test('keyboard selection recovers an existing line after scrolling below the final source row', () => {
   const {context, ui} = page([line('context', 1, 1), line('context', 2, 2)]);
   for (const row of ui.diff.querySelectorAll('.row[data-row]')) row.getBoundingClientRect = () => ({top: -30, bottom: -10});

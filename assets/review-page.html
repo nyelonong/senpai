@@ -407,7 +407,10 @@ body.document #chip-files,body.document #chip-add,body.document #chip-del{displa
 body.document #file-filter,body.document #expand-all,body.document #collapse-all{display:none}
 body.document #diff{background:var(--surface); padding:26px 32px 26px 70px}
 body.document #diff > *{max-width:74ch}
+body.document #diff > :is(.blk:has(> .md > .doc-table-scroll), .blk.code:has(.diagram)){max-width:none}
 body.document .md{overflow-wrap:anywhere}
+body.document .md:has(> .doc-table-scroll) > :not(.doc-table-scroll){max-width:74ch}
+body.document .doc-table-scroll{overflow-x:auto; overflow-wrap:normal}
 body.document .blk{position:relative; border-left:3px solid transparent; border-radius:6px;
   padding:2px 10px; margin-left:-13px; scroll-margin-top:70px; cursor:pointer}
 body.document .blk:hover{background:var(--accent-soft)}
@@ -1484,6 +1487,7 @@ function onDiffKey(event) {
 
 function onSelectionEnter(event) {
   if (event.key !== "Enter" || !state.selection) return false;
+  if (boot.mode === "document" && event.target.closest?.(".doc-table-scroll")) return false;
   if (boot.mode !== "document" && (state.submitted || state.dialog || !el("help").hidden || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey)) return false;
   event.preventDefault();
@@ -2027,10 +2031,17 @@ function renderBlock(block) {
   anchor.textContent = String(block.start);
   anchor.title = "lines " + block.start + "-" + block.end;
   const body = document.createElement("div");
-  // The markdown class is what the document typography hangs off: every rule
-  // for prose, tables and lists is scoped to it, not to the block shell.
   body.className = block.kind === "code" || block.kind === "blank" || block.kind === "rule" ? "bd" : "bd md";
   body.innerHTML = blockBody(block);
+  for (const table of body.querySelectorAll(":scope > table")) {
+    const scroll = document.createElement("div");
+    scroll.className = "doc-table-scroll";
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "Table in block at line " + block.start);
+    table.before(scroll);
+    scroll.appendChild(table);
+  }
   node.append(anchor, body);
   if (block.kind !== "blank" && block.kind !== "rule") {
     node.addEventListener("mousedown", (event) => onDocumentPress(event, block));
