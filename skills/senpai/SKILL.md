@@ -151,12 +151,9 @@ stop. Never route around a failed gate.
 
 ## Reviewers
 
-The gate speaks one protocol, so the surface is a choice, not a branch. It opens
-the bundled HTML page by default. `TASK_REVIEW_REVIEWER=rdg` sends the identical
-request to RDG, which reviews inside a running editor window; the repository must
-be open there and the root must be a canonical absolute path. The README records
-a known RDG failure, so keep the HTML page unless told otherwise. Choose the supported surface before launch, never mid-decision: one human decision
-for the captured state.
+Use the bundled HTML page unless the user selects another supported reviewer.
+Choose the reviewer before launch, never mid-decision: one human decision for
+the captured state.
 
 ## Commit
 
@@ -246,8 +243,4 @@ terminal-browser is not on `PATH`, `SENPAI_TERMINAL_BROWSER` names its path.
 
 The reviewer is any process that takes one JSON request argument and prints one
 JSON result line. `TASK_REVIEW_REVIEWER` selects it and defaults to the bundled
-HTML page; `RDG_CONTROL_COMMAND` is still honored when it is unset. When `rdg` is
-the reviewer, the repository must already be open in the
-running application, and every repository root must be a canonical absolute
-path — the client realpaths it, so a symlinked path such as `/tmp/x` is
-rejected while `/private/tmp/x` is accepted.
+HTML page.
