@@ -58,6 +58,11 @@ runs `senpai review`, the diff opens in your browser, and the agent waits.
 Comment on any line, then choose **Approve**, **Request changes** or **Return to
 planning**; the agent gets your comments and your decision.
 
+When your agent supplies a guide, open the **Guided** tab to explore the same diff with more context:
+
+- [**Mermaid diagrams**](#mermaid-diagrams) show how a change affects a workflow, call sequence or state transition. Use **Play** or **Step** to follow a highlighted path when the guide includes one.
+- [**Before-and-after UI screenshots**](#before-and-after-ui-screenshots) show the same interaction side by side. Choose **Enlarge comparison** for a closer look.
+
 To try it by hand, run this in any Git repository with uncommitted changes:
 
 ```sh
@@ -214,9 +219,9 @@ Guide format (replace the fingerprint and repository root):
 - `--guide` and `--json` cannot be combined; complete JSON review requests may carry
   an inline `guide` object. Guide-bearing reviews require the bundled `html` backend;
   other backends fail explicitly rather than silently ignoring it.
-- Document reviews are unchanged.
+- Guides apply to diff reviews only.
 
-#### Optional diagram and UI comparison
+#### Mermaid diagrams
 
 A guide can include one Mermaid `diagram`. Use the simplest visual that answers
 an actual review question; existing `flow` labels are enough for small linear changes.
@@ -243,15 +248,18 @@ Example `diagram` field (only flowcharts accept optional `traces`):
 }
 ```
 
+#### Before-and-after UI screenshots
+
 For a user-visible UI change, add a guide field such as
-`"ui": {"scenario": "Open the CSV preview with an invalid second row"}`. Pass
+`"ui": {"scenario": "Open the CSV preview with an invalid second row"}`. Supply
+screenshots yourself; senpai does not capture them. Pass
 `--ui-screenshots /absolute/private/directory` with `--guide` to both `preflight`
 and `review`. Create the directory with `mktemp -d` outside the reviewed inputs,
 and place matching local `before.png` and `after.png` in it. If no baseline can
 run, add `before_unavailable` with a reason and supply only `after.png`. Screenshots
 must be static PNGs of at most 2 MiB each, up to 4096 px per side and 8 million
-pixels, with equal dimensions for a pair. Use the same test data, viewport and
-interaction. The client checks the format and bounds; the browser decodes the images.
+pixels, with equal dimensions for a pair. Use the same synthetic or redacted
+fixture data, viewport and interaction. The client checks the format and bounds; the browser decodes the images.
 
 Only the current local review page can load the captured attachments. Their bytes
 stay out of the request and recovery records, and neither a screenshot nor a diagram
