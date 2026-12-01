@@ -69,7 +69,14 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_ERROR as u8);
         }
     };
-    let code = match dispatch(&args, &SystemGit, &mut commands::ProcessLauncher) {
+    let outcome = || {
+        let rex_block = args.value("--rex-block").map(inbox::parse_rex_block).transpose()?;
+        if rex_block.is_some() && (reviewer::resolve_reviewer() != reviewer::HTML_REVIEWER || !inbox::enabled()) {
+            return Err(Error::Usage("--rex-block requires the bundled HTML reviewer and the inbox".into()));
+        }
+        dispatch(&args, &SystemGit, &mut commands::ProcessLauncher { rex_block })
+    };
+    let code = match outcome() {
         Ok(code) => code,
         Err(Error::Interrupted) => {
             diag::write("task_review: the review was interrupted; no approval was returned\n");

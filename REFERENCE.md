@@ -302,7 +302,14 @@ click a line or drag across lines to select them, click **Comment**, then
 for confirmation first. `senpai tui --item ID` opens one item and exits once it
 is decided, here or in the browser. Press `?` for all keys.
 
-- **Inside Rex.** When an agent runs in a Rex pane (`REX_SESSION` and `REX_BLOCK` are set), each new review opens in a split beside that pane instead of a browser tab. With `terminal-browser` installed, the split shows the real review page (a question shows the inbox); otherwise it runs `senpai tui --item ID`. The split closes after the decision. If neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
+- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows the inbox); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
+- **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.
+  If the launcher might lose the environment, pass the saved value as
+  `--rex-block BLOCK` in the arguments to `review` or `review-doc`. The flag
+  requires the bundled HTML reviewer and inbox. It selects Rex even without
+  inherited pane variables, except when `SENPAI_SURFACE=none`. If the split
+  fails, the review stays in the inbox without opening a default browser.
+  Senpai does not select a focused pane on your behalf.
 - **`SENPAI_SURFACE`** chooses where new items appear: `auto` (default: Tern inside Tern, Rex inside Rex, else the browser), `browser`, `tern`, `rex` or `none`.
 - **Same checks.** The terminal sends decisions to the service, which checks them exactly like the page's. Document reviews show the markdown source lines, so comments land on the same lines. The Guided tab and syntax colors stay in the browser.
 

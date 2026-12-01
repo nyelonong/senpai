@@ -59,6 +59,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("withdrawn_review_cannot_be_decided", withdrawn_review_cannot_be_decided),
     ("question_answered_over_the_socket", question_answered_over_the_socket),
     ("review_opens_beside_the_agent_in_rex", review_opens_beside_the_agent_in_rex),
+    ("explicit_rex_block_opens_document_review_without_rex_env", explicit_rex_block_opens_document_review_without_rex_env),
+    ("failed_explicit_rex_block_does_not_open_default_browser", failed_explicit_rex_block_does_not_open_default_browser),
     ("failed_split_leaves_the_review_waiting", failed_split_leaves_the_review_waiting),
     ("question_opens_in_rex_and_surface_none_does_not", question_opens_in_rex_and_surface_none_does_not),
     (
@@ -978,12 +980,60 @@ fn review_opens_beside_the_agent_in_rex() {
     let call = &calls[0];
     assert_eq!(
         call[..11].to_vec(),
-        strings(&["split", "-s", "session:test", "-b", "block:agent", "--split=right", "--focus=false", "--label",
+        strings(&["split", "-s", "block:agent", "-b", "block:agent", "--split=right", "--focus=false", "--label",
                   "senpai", "--shell=none", "--"])
     );
     assert_eq!(call[11..13].to_vec(), vec!["/usr/bin/env".to_string(), format!("{HOME_ENV}={}", case.home.display())]);
     assert_eq!(call[14..].to_vec(), vec!["tui".to_string(), "--item".to_string(), id_text(&items[0]["id"])]);
     process.kill();
+}
+
+fn explicit_rex_block_opens_document_review_without_rex_env() {
+    let mut case = Case::new();
+    let record = case.fake_rex(0, true);
+    for name in REX_ENV { case.env.remove(name); }
+    let doc = case.temp().join("plan.md");
+    write(&doc, "# Plan\n");
+    let url_file = case.temp().join("doc.url");
+    let block = "block:00000000-0000-0000-0000-000000000001";
+    let mut process = case.start(&["review-doc", "--doc", doc.to_str().unwrap(), "--criterion", "check the plan",
+        "--rex-block", block], Some(&url_file));
+    let url = wait_for(10.0, "the document URL", || {
+        if !process.running() { panic!("{}", process.communicate().stderr); }
+        std::fs::read_to_string(&url_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    });
+    let calls = wait_for(10.0, "the targeted split", || Some(fakes::rex_calls(&record)).filter(|c| !c.is_empty()));
+    assert_eq!(calls[0][..5], strings(&["split", "-s", block, "-b", block]));
+    assert_eq!(post_status(&format!("{url}api/doc-decision"), &approve()), 204);
+    assert_eq!(process.finish().0, EXIT_OK);
+}
+
+fn failed_explicit_rex_block_does_not_open_default_browser() {
+    let mut case = Case::new();
+    let record = case.fake_rex(3, true);
+    for name in REX_ENV { case.env.remove(name); }
+    let browser = case.temp().join("browser-opener");
+    for opener in ["open", "xdg-open"] {
+        script(&case.bin_dir().join(opener), "#!/bin/sh\nprintf opened >> \"$FAKE_BROWSER_RECORD\"\n");
+    }
+    case.set("FAKE_BROWSER_RECORD", browser.to_string_lossy());
+    case.set(NO_BROWSER_ENV, "0");
+    let root = case.repo("one");
+    let url_file = case.temp().join("one.url");
+    let block = "block:00000000-0000-0000-0000-000000000002";
+    let mut process = case.start(&["review", "--criterion", "ship it", "--repo", root.to_str().unwrap(),
+        "--rex-block", block], Some(&url_file));
+    let url = wait_for(10.0, "the review URL", || {
+        if !process.running() { panic!("{}", process.communicate().stderr); }
+        std::fs::read_to_string(&url_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    });
+    let calls = wait_for(10.0, "the failed split", || Some(fakes::rex_calls(&record)).filter(|c| !c.is_empty()));
+    assert_eq!(calls[0][..5], strings(&["split", "-s", block, "-b", block]));
+    assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204, "the review still waits for a decision");
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert!(err.contains("unable to open the review in Rex"), "{err}");
+    assert!(!browser.exists(), "an explicit Rex target must not fall back to the browser");
 }
 
 fn failed_split_leaves_the_review_waiting() {
@@ -1095,9 +1145,10 @@ fn rex_shows_the_real_page_with_terminal_browser() {
     let mut case = Case::new();
     let record = case.fake_rex(0, true);
     let program = case.fake_terminal_browser();
+    case.env.remove("REX_SESSION");
     let (mut process, url) = case.review(&case.repo("one"));
     let calls = wait_for(10.0, "the page pane", || Some(fakes::rex_calls(&record)).filter(|c| c.len() >= 2));
-    let expected = strings(&["split", "-s", "session:test", "-b", "block:agent", "--split=right", "--focus=false",
+    let expected = strings(&["split", "-s", "block:agent", "-b", "block:agent", "--split=right", "--focus=false",
                                  "--label", "senpai", "--shell=none", "--json", "--", "/bin/sh", "-c"]);
     assert_eq!(calls[0][..expected.len()], expected[..]);
     assert_eq!(calls[0][calls[0].len() - 3..calls[0].len() - 1], [String::from("sh"), program.to_string_lossy().into_owned()]);
@@ -1105,12 +1156,12 @@ fn rex_shows_the_real_page_with_terminal_browser() {
     let (host, rest) = opened.strip_prefix("http://r").and_then(|o| o.split_once(".localhost:")).unwrap();
     assert!(host.len() == 16 && host.bytes().all(|b| b.is_ascii_hexdigit()), "{opened}");
     assert_eq!(Some(rest), url.strip_prefix("http://127.0.0.1:"));
-    assert_eq!(calls[1], strings(&["block", "ls", "-s", "session:test", "--json"]));
+    assert_eq!(calls[1], strings(&["block", "ls", "-s", "block:page", "--json"]));
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     assert_eq!(process.finish().0, EXIT_OK);
     assert_eq!(
         fakes::rex_calls(&record).last().cloned(),
-        Some(strings(&["api", "call", "-s", "session:test", "block.close", r#"{"block_id":"block:page"}"#]))
+        Some(strings(&["api", "call", "-s", "block:page", "block.close", r#"{"block_id":"block:page"}"#]))
     );
 }
 
@@ -1139,7 +1190,7 @@ fn killed_client_closes_the_rex_page_pane() {
     wait_for(10.0, "the page pane", || (fakes::rex_calls(&record).len() >= 2).then_some(()));
     process.kill();
     process.communicate();
-    let close = strings(&["api", "call", "-s", "session:test", "block.close"]);
+    let close = strings(&["api", "call", "-s", "block:page", "block.close"]);
     wait_for(10.0, "the pane to close", || {
         fakes::rex_calls(&record).last().is_some_and(|c| c.len() >= 5 && c[..5] == close[..]).then_some(())
     });
@@ -1155,7 +1206,7 @@ fn timed_out_review_closes_its_page_pane() {
     assert_eq!(code, EXIT_ERROR, "{err}");
     let calls = fakes::rex_calls(&record);
     let last = calls.last().unwrap_or_else(|| panic!("a rex call; stderr: {err}"));
-    assert_eq!(last[..5.min(last.len())].to_vec(), strings(&["api", "call", "-s", "session:test", "block.close"]));
+    assert_eq!(last[..5.min(last.len())].to_vec(), strings(&["api", "call", "-s", "block:page", "block.close"]));
 }
 
 fn interrupted_question_closes_its_tern_page() {

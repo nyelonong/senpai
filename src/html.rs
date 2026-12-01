@@ -1233,7 +1233,7 @@ fn read_request_text(argument: &PyStr) -> PyStr {
 }
 
 fn usage() -> String {
-    "usage: senpai html-review [-h] [--review [JSON]] [--review-doc [JSON]]\n".into()
+    "usage: senpai html-review [-h] [--review [JSON]] [--review-doc [JSON]] [--rex-block BLOCK]\n".into()
 }
 
 /// `senpai html-review --review [JSON] | --review-doc [JSON]`.
@@ -1241,6 +1241,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
     let mut review: Option<PyStr> = None;
     let mut review_doc: Option<PyStr> = None;
     let mut screenshot_dir: Option<PyStr> = None;
+    let mut rex_block: Option<PyStr> = None;
     let mut index = 0;
     while index < argv.len() {
         let token = argv[index].display();
@@ -1257,6 +1258,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
             "--review" => &mut review,
             "--review-doc" => &mut review_doc,
             "--ui-screenshots" => &mut screenshot_dir,
+            "--rex-block" => &mut rex_block,
             _ => {
                 eprintln!("{}{PRODUCER}: error: unrecognized arguments: {token}", usage());
                 return crate::EXIT_ERROR;
@@ -1321,12 +1323,17 @@ pub fn main(argv: &[PyStr]) -> i32 {
             return crate::EXIT_ERROR;
         }
     };
-    let outcome = if crate::inbox::enabled() {
-        crate::inbox::submit_review(&prepared, browser, lifetime, idle)
-    } else {
-        let session = Session::new(&prepared, os::token_urlsafe(24), duration(CLOSE_GRACE_SECONDS));
-        serve_and_wait(Arc::new(session), lifetime, idle, browser)
-    };
+    let outcome = (|| {
+        let block = rex_block.as_ref().map(crate::inbox::parse_rex_block).transpose()?;
+        if crate::inbox::enabled() {
+            crate::inbox::submit_review(&prepared, browser, lifetime, idle, block)
+        } else if block.is_some() {
+            Err(Error::Usage("--rex-block requires the inbox".into()))
+        } else {
+            let session = Session::new(&prepared, os::token_urlsafe(24), duration(CLOSE_GRACE_SECONDS));
+            serve_and_wait(Arc::new(session), lifetime, idle, browser)
+        }
+    })();
     match outcome {
         Ok(result) => {
             let mut stdout = std::io::stdout().lock();

@@ -214,6 +214,7 @@ pub struct Launch<'a> {
     pub timed_out: &'a str,
     pub url_file: Option<Vec<u8>>,
     pub screenshot_dir: Option<&'a str>,
+    pub rex_block: Option<&'a str>,
 }
 
 /// Runs the reviewer in its own session, relays its stderr live, and kills
@@ -228,6 +229,9 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
             return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
         }
         command_line.extend(["--ui-screenshots".into(), directory.into()]);
+    }
+    if let Some(block) = launch.rex_block {
+        command_line.extend(["--rex-block".into(), block.into()]);
     }
     let mut command = Command::new(&command_line[0]);
     command

@@ -28,9 +28,11 @@ pub trait Launcher {
     fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>>;
 }
 
-pub struct ProcessLauncher;
+pub struct ProcessLauncher<'a> {
+    pub rex_block: Option<&'a str>,
+}
 
-impl Launcher for ProcessLauncher {
+impl Launcher for ProcessLauncher<'_> {
     fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>> {
         let timed_out = if flag == "--review-doc" {
             "the document review timed out before a human decided"
@@ -38,7 +40,7 @@ impl Launcher for ProcessLauncher {
             "the review timed out before a human decided"
         };
         let url_file = recovery.as_ref().map(|r| r.url_file());
-        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir };
+        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir, rex_block: self.rex_block };
         match recovery {
             Some(recovery) => reviewer::run_reviewer(&launch, |pid, argv| recovery.reviewer_started(pid, argv)),
             None => reviewer::run_reviewer(&launch, |_, _| Ok(())),

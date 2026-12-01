@@ -52,7 +52,8 @@ pub fn subcommands() -> Vec<Subcommand> {
     let guide = opt("--guide", "PATH", "local authored guide JSON for the HTML Guided tab");
     let screenshots = opt("--ui-screenshots", "DIR", "private absolute directory with before.png and after.png for a guide with a ui scenario");
     let doc = OptionSpec { required: true, ..opt("--doc", "PATH", "") };
-    let mut review = vec![criterion, guide, screenshots, recovery];
+    let rex_block = opt("--rex-block", "BLOCK", "open the inbox review beside this full Rex block ID; no browser fallback");
+    let mut review = vec![criterion, guide, screenshots, recovery, rex_block];
     review.extend(repository_options(true, false));
     let mut preflight = vec![criterion, guide, screenshots];
     preflight.extend(repository_options(true, false));
@@ -86,7 +87,7 @@ pub fn subcommands() -> Vec<Subcommand> {
         Subcommand {
             name: "review-doc",
             help: "review a specification or plan in the browser and wait for a human decision",
-            options: vec![OptionSpec { required: true, ..criterion }, doc, recovery],
+            options: vec![OptionSpec { required: true, ..criterion }, doc, recovery, rex_block],
         },
         Subcommand {
             name: "verify-doc",
@@ -185,6 +186,11 @@ fn negative_number(token: &str) -> bool {
         || rest.split_once('.').is_some_and(|(a, b)| digits(a) && !b.is_empty() && digits(b))
 }
 
+fn matches_option_prefix(name: &str, prefix: &str) -> bool {
+    // Keep --r and --re as recovery abbreviations in review-doc.
+    name != "--rex-block" && name.starts_with(prefix)
+}
+
 /// `ArgumentParser._parse_optional`: whether a token is an option string.
 fn is_option(sub: Option<&Subcommand>, token: &str) -> bool {
     if !token.starts_with('-') || token.len() == 1 {
@@ -204,7 +210,7 @@ fn is_option(sub: Option<&Subcommand>, token: &str) -> bool {
     }
     if token.starts_with("--") {
         let prefix = token.split_once('=').map_or(token, |(f, _)| f);
-        if names.iter().any(|n| n.starts_with(prefix)) {
+        if names.iter().any(|name| matches_option_prefix(name, prefix)) {
             return true;
         }
     }
@@ -218,7 +224,9 @@ fn find_option<'a>(sub: &'a Subcommand, flag: &str) -> Result<Option<&'a OptionS
     if !flag.starts_with("--") {
         return Ok(None);
     }
-    let matches: Vec<&OptionSpec> = sub.options.iter().filter(|o| o.name.starts_with(flag)).collect();
+    let matches: Vec<&OptionSpec> = sub.options.iter()
+        .filter(|o| matches_option_prefix(o.name, flag))
+        .collect();
     match matches.len() {
         0 => Ok(None),
         1 => Ok(Some(matches[0])),
@@ -327,6 +335,27 @@ mod tests {
         assert_eq!(args.value("--criterion"), Some(&PyStr::from("ship it")));
         assert_eq!(args.list("--repo"), &[PyStr::from("/a"), PyStr::from("/b")]);
         assert_eq!(args.value("--paths"), Some(&PyStr::from("x,y")));
+    }
+
+    #[test]
+    fn rex_block_keeps_document_recovery_abbreviations() {
+        for recovery in ["--r", "--re"] {
+            let Parsed::Run(args) = run(&["review-doc", "--doc", "plan.md", "--criterion", "check it",
+                recovery, "/tmp/recovery", "--rex-block", "block:00000000-0000-0000-0000-000000000001"]) else {
+                panic!("expected recovery abbreviation {recovery} to work");
+            };
+            assert_eq!(args.value("--recovery-dir"), Some(&PyStr::from("/tmp/recovery")));
+            assert_eq!(args.value("--rex-block"), Some(&PyStr::from("block:00000000-0000-0000-0000-000000000001")));
+        }
+    }
+
+    #[test]
+    fn rex_block_prefix_does_not_capture_criterion_text() {
+        let text = "--rex= with spaces";
+        let Parsed::Run(args) = run(&["review-doc", "--doc", "plan.md", "--criterion", text]) else {
+            panic!("expected quoted criterion to work");
+        };
+        assert_eq!(args.value("--criterion"), Some(&PyStr::from(text)));
     }
 
     #[test]

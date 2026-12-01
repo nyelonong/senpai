@@ -311,10 +311,9 @@ pub fn request(message: Object) -> Result<Object> {
 }
 
 /// Where a new item is brought to the person's attention.
-#[derive(Clone, Copy, Debug, PartialEq)]
 enum Surface {
     Browser,
-    Rex,
+    Rex(Option<String>),
     Tern,
     Quiet,
 }
@@ -323,32 +322,38 @@ fn tern_pane() -> Option<String> {
     std::env::var("TERN_PANE").ok().filter(|v| !v.trim().is_empty())
 }
 
-fn rex_target() -> Option<(String, String)> {
-    let get = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    Some((get("REX_SESSION")?, get("REX_BLOCK")?))
+pub(crate) fn parse_rex_block(value: &PyStr) -> Result<&str> {
+    let block = value.as_str().filter(|block| block.strip_prefix("block:").is_some_and(|id| {
+        id.len() == 36 && id.bytes().enumerate().all(|(index, ch)| {
+            if matches!(index, 8 | 13 | 18 | 23) { ch == b'-' } else { ch.is_ascii_hexdigit() }
+        })
+    }));
+    block.ok_or_else(|| Error::Usage("--rex-block needs a full Rex block ID (block:UUID)".into()))
 }
 
-/// `SENPAI_SURFACE`: `auto` (the page in a Tern browser block inside Tern, a
-/// terminal split inside Rex, else the browser), `browser`, `tern`, `rex` or
-/// `none`. `HTML_REVIEW_NO_BROWSER` still turns the browser off.
-fn surface(browser: bool) -> Surface {
-    let value = std::env::var(SURFACE_ENV).unwrap_or_default();
+fn surface(browser: bool, explicit_rex: Option<&str>) -> Surface {
+    let setting = std::env::var(SURFACE_ENV).unwrap_or_default();
+    let setting = py_strip(&setting).to_lowercase();
+    if setting == "none" {
+        return Surface::Quiet;
+    }
+    if let Some(block) = explicit_rex {
+        return Surface::Rex(Some(block.to_owned()));
+    }
+    let rex_block = || std::env::var("REX_BLOCK").ok().filter(|v| !v.trim().is_empty());
     let browser_or_quiet = if browser { Surface::Browser } else { Surface::Quiet };
-    match py_strip(&value).to_lowercase().as_str() {
+    match setting.as_str() {
         "browser" => browser_or_quiet,
-        "rex" => Surface::Rex,
+        "rex" => Surface::Rex(rex_block()),
         "tern" => Surface::Tern,
-        "none" => Surface::Quiet,
         _ if tern_pane().is_some() => Surface::Tern,
-        _ if rex_target().is_some() => Surface::Rex,
-        _ => browser_or_quiet,
+        _ => rex_block().map_or(browser_or_quiet, |block| Surface::Rex(Some(block))),
     }
 }
 
 /// Opens `senpai tui --item ID` in a split beside the agent's Rex pane.
 /// Failure is reported, never fatal: the item still waits in the inbox.
-fn open_rex_split(id: &Value) -> std::result::Result<(), String> {
-    let (session, block) = rex_target().ok_or("REX_SESSION and REX_BLOCK are not set")?;
+fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let id = match id {
         Value::Int(id) => id.to_string(),
@@ -356,7 +361,7 @@ fn open_rex_split(id: &Value) -> std::result::Result<(), String> {
     };
     let mut command = Command::new("rex");
     command.args([
-        "split", "-s", &session, "-b", &block, "--split=right", "--focus=false", "--label", "senpai", "--shell=none", "--",
+        "split", "-s", block, "-b", block, "--split=right", "--focus=false", "--label", "senpai", "--shell=none", "--",
     ]);
     // The split runs with Rex's environment, not this process's, so the
     // service location is passed on explicitly.
@@ -491,7 +496,7 @@ fn close_tern_page(block: &Value) {
 #[derive(Clone, Debug, PartialEq)]
 enum Shown {
     Tern(Value),
-    Rex { session: String, block: String },
+    Rex(String),
 }
 
 /// What is shown now, so an early exit can still close it.
@@ -504,9 +509,9 @@ fn remember(shown: &Shown) {
 fn close_shown(shown: &Shown) {
     match shown {
         Shown::Tern(block) => close_tern_page(block),
-        Shown::Rex { session, block } => {
+        Shown::Rex(block) => {
             let target = json::dumps(&Value::Object(Object::new().with("block_id", block.as_str())), json::COMPACT);
-            let _ = run_helper(Command::new("rex").args(["api", "call", "-s", session, "block.close", &target]), "rex");
+            let _ = run_helper(Command::new("rex").args(["api", "call", "-s", block, "block.close", &target]), "rex");
         }
     }
     let mut current = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,12 +555,11 @@ fn private_host(url: &str, label: &str) -> String {
 }
 
 /// Opens `url` with terminal-browser in a Rex split beside the agent's pane.
-fn open_rex_page(program: &std::path::Path, url: &str) -> std::result::Result<Shown, String> {
-    let (session, block) = rex_target().ok_or("REX_SESSION and REX_BLOCK are not set")?;
+fn open_rex_page(block: &str, program: &std::path::Path, url: &str) -> std::result::Result<Shown, String> {
     let url = private_host(url, &os::uuid4_hex()[..16]);
     let mut command = Command::new("rex");
     command
-        .args(["split", "-s", &session, "-b", &block, "--split=right", "--focus=false", "--label", "senpai"])
+        .args(["split", "-s", block, "-b", block, "--split=right", "--focus=false", "--label", "senpai"])
         .args(["--shell=none", "--json", "--", "/bin/sh", "-c", OPEN_WHEN_SHOWN, "sh"])
         .arg(program)
         .arg(url);
@@ -569,16 +573,15 @@ fn open_rex_page(program: &std::path::Path, url: &str) -> std::result::Result<Sh
         .and_then(Value::as_pystr)
         .map(PyStr::display)
         .ok_or("rex split did not create a pane")?;
-    let shown = Shown::Rex { session: session.clone(), block: pane.clone() };
+    let shown = Shown::Rex(pane.clone());
     remember(&shown);
     if !ok {
         close_shown(&shown);
         return Err("rex split failed".into());
     }
-    // terminal-browser exits at once where it cannot draw, which closes its
-    // pane; a pane still there after a moment is taken as showing the page.
+    // Scope the check to the new pane's session even if the anchor has closed or moved.
     thread::sleep(Duration::from_millis(1500));
-    let (_, listing) = run_helper(Command::new("rex").args(["block", "ls", "-s", &session, "--json"]), "rex")
+    let (_, listing) = run_helper(Command::new("rex").args(["block", "ls", "-s", &pane, "--json"]), "rex")
         .inspect_err(|_| close_shown(&shown))?;
     let listed = std::str::from_utf8(&listing).ok().and_then(|t| json::loads_str(t.trim()).ok());
     let alive = listed
@@ -606,18 +609,22 @@ fn present(surface: Surface, browser: bool, id: &Value, page: &str, inbox: &str,
         }
     };
     match surface {
-        Surface::Rex => {
+        Surface::Rex(Some(block)) => {
             if let Some(program) = terminal_browser() {
-                match open_rex_page(&program, page) {
+                match open_rex_page(&block, &program, page) {
                     Ok(shown) => return Some(shown),
                     Err(error) => diag::write(&format!(
                         "{producer}: unable to open the page in Rex ({error}); using the terminal view\n"
                     )),
                 }
             }
-            if let Err(error) = open_rex_split(id) {
+            if let Err(error) = open_rex_split(&block, id) {
                 failed("Rex", error);
             }
+            None
+        }
+        Surface::Rex(None) => {
+            failed("Rex", "REX_BLOCK is not set".into());
             None
         }
         Surface::Tern => match open_tern_page(page) {
@@ -668,7 +675,9 @@ fn exit_when_done(watch_parent: bool) -> crate::reviewer::SignalGuard {
 /// Puts a prepared review in the inbox and waits for the person's decision.
 /// The page limits apply as on a one-off page: past `lifetime`, or past `idle`
 /// without the page ever being opened, the review is cancelled.
-pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f64) -> Result<ReviewResult> {
+pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f64, rex_block: Option<&str>) -> Result<ReviewResult> {
+    let browser = browser && rex_block.is_none();
+    let surface = surface(browser, rex_block);
     let mut message = Object::new()
         .with("op", "submit")
         .with("mode", prepared.mode)
@@ -677,7 +686,7 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
         .with("title", &prepared.title)
         .with("places", Value::Array(prepared.places.iter().map(Value::from).collect()))
         .with("payload", prepared.payload.clone())
-        .with("browser", surface(browser) == Surface::Browser)
+        .with("browser", matches!(surface, Surface::Browser))
         .with("lifetime", Value::Float(lifetime))
         .with("idle", Value::Float(idle));
     if let Some(screenshots) = &prepared.screenshots {
@@ -692,7 +701,7 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
     let url_file = url_file();
     html::publish_url(url_file.as_deref(), &url);
     let id = reply.get("id").unwrap_or(&Value::Null);
-    let shown = present(surface(browser), browser, id, &url, &inbox, html::PRODUCER);
+    let shown = present(surface, browser, id, &url, &inbox, html::PRODUCER);
     let message = read_message(&mut reader);
     html::withdraw_url(url_file.as_deref());
     if let Some(shown) = shown {
@@ -1440,12 +1449,14 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
         diag::write(&format!("senpai ask: {text}\n"));
         crate::EXIT_ERROR
     };
+    let browser = browser_allowed();
+    let surface = surface(browser, None);
     let message = Object::new()
         .with("op", "ask")
         .with("title", &question)
         .with("place", context)
         .with("options", Value::Array(options.iter().map(Value::from).collect()))
-        .with("browser", surface(browser_allowed()) == Surface::Browser);
+        .with("browser", matches!(surface, Surface::Browser));
     let _stop = exit_when_done(false);
     let (mut reader, reply) = match exchange(message) {
         Ok(pair) => pair,
@@ -1456,7 +1467,7 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
     if let Some(inbox) = text_field(&reply, "inbox") {
         let inbox = inbox.display();
         diag::write(&format!("senpai ask: waiting for an answer in the inbox {inbox}\n"));
-        shown = present(surface(browser_allowed()), browser_allowed(), &question_id, &inbox, &inbox, "senpai ask");
+        shown = present(surface, browser, &question_id, &inbox, &inbox, "senpai ask");
     }
     let _ = reader.get_ref().set_read_timeout(timeout.map(Duration::from_secs));
     let message = read_message(&mut reader);
