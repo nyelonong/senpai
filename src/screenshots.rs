@@ -157,7 +157,7 @@ impl Screenshots {
             if bytes.len() > MAX_BYTES * 2 || !bytes.len().is_multiple_of(2) {
                 return Err(invalid("malformed screenshot bytes"));
             }
-            bytes.chunks_exact(2).map(|pair| digit(pair[0]).zip(digit(pair[1])).map(|(hi, lo)| hi * 16 + lo)
+            bytes.as_chunks::<2>().0.iter().map(|pair| digit(pair[0]).zip(digit(pair[1])).map(|(hi, lo)| hi * 16 + lo)
                 .ok_or_else(|| invalid("malformed screenshot bytes"))).collect()
         };
         let before = wire.get("before").map(decode).transpose()?;
