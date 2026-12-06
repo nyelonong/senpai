@@ -18,6 +18,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("remove_keeps_foreign_links", remove_keeps_foreign_links),
     ("missing_home_or_source_is_an_error", missing_home_or_source_is_an_error),
     ("the_built_in_skill_is_kept_in_senpais_home", the_built_in_skill_is_kept_in_senpais_home),
+    ("the_skills_guide_example_passes_preflight", the_skills_guide_example_passes_preflight),
 ];
 
 /// A downloaded binary has no checkout: `SENPAI_SKILL_DIR=built-in` makes this
@@ -199,6 +200,66 @@ fn state_of(run: &Run, agent: &str) -> String {
 
 fn source() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/senpai")
+}
+
+/// The one ```json block in SKILL.md that holds `"version": 1`.
+fn guide_example() -> String {
+    let text = read(&source().join("SKILL.md"));
+    let blocks: Vec<&str> = text
+        .split("```json\n")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
+        .filter(|block| block.contains("\"version\": 1"))
+        .collect();
+    assert_eq!(blocks.len(), 1, "SKILL.md needs exactly one ```json guide example with \"version\": 1");
+    blocks[0].to_string()
+}
+
+/// Agents load the skill, not REFERENCE.md, so the skill's own example guide
+/// must be complete enough to pass preflight once its placeholders are filled.
+fn the_skills_guide_example_passes_preflight() {
+    let example = guide_example();
+    let tmp = TempDir::new();
+    let root = tmp.path().join("repo");
+    write(&root.join("lib/app.py"), "print('one')\n");
+    git(&root, &["init", "-q", "-b", "main", "."]);
+    commit(&root, "initial");
+    write(&root.join("lib/app.py"), "print('two')\n");
+    let root_text = root.to_string_lossy().into_owned();
+    let senpai_home = tmp.path().join("senpai-home");
+    let client = |args: &[&str]| {
+        let mut command = senpai(args);
+        command.env(HOME_ENV, &senpai_home).env(REVIEWER_ENV, "html");
+        run(&mut command)
+    };
+
+    let status = client(&["status", "--repo", &root_text, "--paths", "lib/app.py"]);
+    assert_eq!(status.code, EXIT_NOT_APPROVED, "{status:?}");
+    let fingerprint = status.json()["fingerprint"].as_str().expect("a fingerprint").to_string();
+
+    for placeholder in ["<fingerprint from status>", "/absolute/repo/root", "src/example.py"] {
+        assert!(example.contains(placeholder), "the example uses the placeholder {placeholder}");
+    }
+    let guide_text = example
+        .replace("<fingerprint from status>", &fingerprint)
+        .replace("/absolute/repo/root", &root_text)
+        .replace("src/example.py", "lib/app.py");
+    let guide: Value = serde_json::from_str(&guide_text).unwrap_or_else(|e| panic!("the example is not JSON ({e}):\n{guide_text}"));
+    let guide_path = tmp.path().join("private/guide.json");
+    write(&guide_path, &guide.to_string());
+
+    let preflight = client(&[
+        "preflight",
+        "--criterion",
+        "ship it",
+        "--repo",
+        &root_text,
+        "--paths",
+        "lib/app.py",
+        "--guide",
+        &guide_path.to_string_lossy(),
+    ]);
+    assert_eq!(preflight.code, EXIT_OK, "{preflight:?}");
 }
 
 fn install_links_the_skill_for_installed_agents_only() {

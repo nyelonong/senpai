@@ -34,6 +34,30 @@ Write a concise guide for every diff review except a single small file; it is a
 best-effort enhancement, not a prerequisite for human review. Include inspected before/after
 behavior and whole-file chapters ordered by logic and risk. A small UI change with
 before/after screenshots is still worth a guide.
+A guide needs `version` (integer `1`), `fingerprint` (the scoped one from
+`status`), `summary`, `before`, `after` and `chapters`; each chapter has a
+`title`, a `summary` and at least one file. `flow`, `diagram`, `ui` and chapter
+`steps` are optional; `flow` is `{"before": [labels], "after": [labels]}`.
+Start from this example and replace its fingerprint, root and path:
+
+```json
+{
+  "version": 1,
+  "fingerprint": "<fingerprint from status>",
+  "summary": "What this change achieves",
+  "before": "The previous behavior",
+  "after": "The new behavior",
+  "flow": {"before": ["Input", "Old path"], "after": ["Input", "New path", "Result"]},
+  "chapters": [
+    {
+      "title": "Core change",
+      "summary": "Why these files belong together and what to inspect",
+      "files": [{"repository": "/absolute/repo/root", "path": "src/example.py"}]
+    }
+  ]
+}
+```
+
 Give a chapter `steps` when it changes more than one function: one step per
 function or region, `{"title", "note", "repository", "path", "lines": [start, end]}`,
 with a title of at most 80 characters, a one-line note, one of the chapter's files
