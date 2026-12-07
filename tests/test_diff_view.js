@@ -790,3 +790,19 @@ test('a markdown file opens rendered, comments on a changed block and switches t
   assert.equal(ui.diff.querySelectorAll('.md-item').length, 0);
   assert.ok(ui.diff.querySelectorAll('.row').length > 0);
 });
+
+test('render keeps every file field the diff view reads', () => {
+  const blocks = [{kind: 'heading', start: 1, end: 1, source: '# A'}];
+  const file = {repository: '/repo', path: 'README.md', old_path: null, status: 'modified', binary: false, added: 1,
+    removed: 0, lines: [], language: 'markdown', text: '# A\n', md_blocks: blocks};
+  const state = {data: {criterion: 'c', review_id: 'r'.repeat(12), totals: {files: 1, added: 1, removed: 0},
+    repositories: [{root: '/repo', added: 1, removed: 0, files: [file]}]}, expanded: new Set()};
+  const nodes = {};
+  const context = {state, boot: {mode: 'diff'}, el: id => (nodes[id] ||= new Element()),
+    document: {createElement: tag => new Element(tag)}, renderBrief() {}, renderPullRequest() {}, renderFiles() {},
+    renderDiff() {}, renderThreads() {}, renderFooter() {}};
+  vm.createContext(context);
+  vm.runInContext(pageFunction('render'), context);
+  context.render();
+  assert.equal(JSON.stringify(state.files[0]), JSON.stringify(file));
+});
