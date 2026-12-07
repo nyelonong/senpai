@@ -994,7 +994,7 @@ fn route(session: &Session, path: &str) -> Option<String> {
         ["api", "doc"] => "doc".into(),
         ["api", "doc-decision"] => "doc-decision".into(),
         ["api", "closing"] => "closing".into(),
-        ["api", "screenshots", "before.png" | "after.png"] => "screenshot".into(),
+        ["api", "screenshots", _] => "screenshot".into(),
         ["font", name] if FONTS.iter().any(|(n, _)| n == name) => "font".into(),
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
         _ => return None,

@@ -197,9 +197,12 @@ screenshots yourself; senpai does not capture them. Pass
 `--ui-screenshots /absolute/private/directory` with `--guide` to both `preflight`
 and `review`. Create the directory with `mktemp -d` outside the reviewed inputs,
 and place matching local `before.png` and `after.png` in it. If no baseline can
-run, add `before_unavailable` with a reason and supply only `after.png`. Screenshots
-must be static PNGs of at most 2 MiB each, up to 4096 px per side and 8 million
-pixels, with equal dimensions for a pair. Use the same synthetic or redacted
+run, add `before_unavailable` with a reason and supply only `after.png`. For more
+than one scenario, make `ui` a list of 1 to 8 such objects and number the files
+from 1 in list order: `1-before.png`, `1-after.png`, `2-before.png` and so on; the
+Guided tab shows one comparison per scenario. Screenshots must be static PNGs of at
+most 2 MiB each and 16 MiB in all, up to 4096 px per side and 8 million pixels,
+with equal dimensions for a pair. Use the same synthetic or redacted
 fixture data, viewport and interaction. The client checks the format and bounds;
 the browser decodes the images.
 

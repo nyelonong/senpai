@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {pairLines, rangeFor, wordRanges, moveSelection, guideParts} = require('../assets/review-diff.js');
+const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios} = require('../assets/review-diff.js');
 
 const line = (type, old_line, new_line, text = type) => ({type, old_line, new_line, text});
 
@@ -728,4 +728,12 @@ test('a comment shows once as a card under its last line in both layouts and in 
     assert.equal(cards().length, 0);
     assert.equal(context.diffRow(0, 2, 'new').classes.has('threaded'), false);
   }
+});
+
+test('screenshot scenarios keep the single pair names and number a list', () => {
+  assert.deepEqual(screenshotScenarios({scenario: 'One'}), [
+    {scenario: 'One', before_unavailable: undefined, before: 'api/screenshots/before.png', after: 'api/screenshots/after.png'}]);
+  assert.deepEqual(screenshotScenarios([{scenario: 'A'}, {scenario: 'B', before_unavailable: 'New'}]), [
+    {scenario: 'A', before_unavailable: undefined, before: 'api/screenshots/1-before.png', after: 'api/screenshots/1-after.png'},
+    {scenario: 'B', before_unavailable: 'New', before: 'api/screenshots/2-before.png', after: 'api/screenshots/2-after.png'}]);
 });

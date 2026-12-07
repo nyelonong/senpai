@@ -1520,7 +1520,7 @@ function onReviewTabKey(event) {
   el("tab-" + view).focus();
 }
 
-function screenshotPair(ui) {
+function screenshotPair(shot) {
   const pair = document.createElement("div");
   pair.className = "guide-pair";
   for (const side of ["Before", "After"]) {
@@ -1530,17 +1530,17 @@ function screenshotPair(ui) {
     figure.append(label);
     const message = document.createElement("p");
     message.className = "guide-image-note";
-    if (side === "Before" && ui.before_unavailable) {
-      message.textContent = "Before not captured: " + ui.before_unavailable;
+    if (side === "Before" && shot.before_unavailable) {
+      message.textContent = "Before not captured: " + shot.before_unavailable;
       figure.append(message);
     } else {
       const image = document.createElement("img");
-      image.alt = side + " screenshot: " + ui.scenario;
+      image.alt = side + " screenshot: " + shot.scenario;
       image.addEventListener("error", () => {
         message.textContent = side + " screenshot could not be displayed.";
         image.replaceWith(message);
       });
-      image.src = "api/screenshots/" + side.toLowerCase() + ".png";
+      image.src = shot[side.toLowerCase()];
       figure.append(image);
     }
     pair.append(figure);
@@ -1548,23 +1548,23 @@ function screenshotPair(ui) {
   return pair;
 }
 
-function renderGuideScreenshots(ui) {
+function renderScreenshotCard(shot, name) {
   const card = document.createElement("section");
   card.className = "guide-visual";
   const head = document.createElement("div");
   head.className = "guide-visual-head";
   const heading = document.createElement("div");
   const title = document.createElement("h3");
-  title.textContent = "UI comparison";
+  title.textContent = name;
   const scenario = document.createElement("p");
-  scenario.textContent = ui.scenario;
+  scenario.textContent = shot.scenario;
   heading.append(title, scenario);
   head.append(heading);
-  card.append(head, screenshotPair(ui));
+  card.append(head, screenshotPair(shot));
   const zoom = document.createElement("dialog");
   if (typeof zoom.showModal !== "function") return card;
   zoom.className = "guide-zoom";
-  zoom.setAttribute("aria-label", "Enlarged UI comparison");
+  zoom.setAttribute("aria-label", "Enlarged " + name);
   const enlarge = document.createElement("button");
   enlarge.type = "button";
   enlarge.className = "tiny ghost";
@@ -1574,20 +1574,28 @@ function renderGuideScreenshots(ui) {
     const bar = document.createElement("div");
     bar.className = "guide-visual-head";
     const heading = document.createElement("h3");
-    heading.textContent = "UI comparison";
+    heading.textContent = name;
     const form = document.createElement("form");
     form.method = "dialog";
     const close = document.createElement("button");
     close.textContent = "Close";
     form.append(close);
     bar.append(heading, form);
-    zoom.replaceChildren(bar, screenshotPair(ui));
+    zoom.replaceChildren(bar, screenshotPair(shot));
     zoom.showModal();
     close.focus();
   });
   zoom.addEventListener("close", () => { zoom.replaceChildren(); enlarge.focus(); });
   card.append(zoom);
   return card;
+}
+
+function renderGuideScreenshots(ui) {
+  const shots = ReviewDiff.screenshotScenarios(ui);
+  const cards = document.createDocumentFragment();
+  shots.forEach((shot, index) => cards.append(renderScreenshotCard(shot,
+    shots.length === 1 ? "UI comparison" : `UI comparison ${index + 1} of ${shots.length}`)));
+  return cards;
 }
 
 function renderGuideDiagram(diagram) {

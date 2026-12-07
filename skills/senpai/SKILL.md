@@ -97,15 +97,17 @@ in the relevant chapter rather than restating DDL or inventing a rollout plan.
 
 ### Capture visible UI changes
 
-When a change affects what the user sees, supply one before/after pair for the
-most useful scenario. Capture locally with the same viewport, fixture data and
-interaction. Use synthetic or redacted data; do not open a live app with private
+When a change affects what the user sees, supply one before/after pair for each
+scenario the reviewer must see, most useful first, at most 8. Capture locally with
+the same viewport, fixture data and interaction. Use synthetic or redacted data; do not open a live app with private
 data or send images to a model or external image host. Use a private directory
 (`mktemp -d`) outside the reviewed inputs, with `before.png` and `after.png`.
 Add `"ui":{"scenario":"Open the import preview with a missing amount on row 2"}`
 to the guide and pass `--ui-screenshots ABS_DIR` with `--guide` to both `preflight`
-and `review`. If the baseline cannot run, capture only `after.png` and add
-`"before_unavailable":"<why>"`. If neither capture is possible, omit `ui` and
+and `review`. For more than one scenario, make `ui` a list of such objects and
+name the files `1-before.png`, `1-after.png`, `2-before.png` and so on, in list
+order. If the baseline cannot run, capture only that scenario's after file and add
+`"before_unavailable":"<why>"` to it. If neither capture is possible, omit `ui` and
 report why. Never synthesize a before screenshot or put PNG bytes in the guide.
 
 Write the guide yourself from the diff you have already inspected. Store guide JSON privately

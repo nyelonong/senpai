@@ -312,6 +312,18 @@ fn normalize_steps(steps: &Value, files: &[Value]) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+fn normalize_ui_scenario(ui: &Value) -> Result<Value> {
+    let ui = match ui.as_object() {
+        Some(ui) if ui.has_exact_keys(&["scenario"]) || ui.has_exact_keys(&["scenario", "before_unavailable"]) => ui,
+        _ => return Err(result_error("guide ui needs a scenario and may give a before_unavailable reason")),
+    };
+    let mut out = Object::new().with("scenario", guide_text(ui.get("scenario").expect("required"), "ui scenario", 300)?);
+    if let Some(reason) = ui.get("before_unavailable") {
+        out.insert("before_unavailable", guide_text(reason, "ui before_unavailable reason", 300)?);
+    }
+    Ok(Value::Object(out))
+}
+
 fn normalize_diagram(value: &Value) -> Result<Value> {
     let diagram = match value.as_object() {
         Some(d) if d.has_exact_keys(&["kind", "title", "source"])
@@ -411,15 +423,14 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
         normalized.insert("diagram", normalize_diagram(diagram)?);
     }
     if let Some(ui) = object.get("ui") {
-        let ui = match ui.as_object() {
-            Some(ui) if ui.has_exact_keys(&["scenario"]) || ui.has_exact_keys(&["scenario", "before_unavailable"]) => ui,
-            _ => return Err(result_error("guide ui needs a scenario and may give a before_unavailable reason")),
+        let ui = match ui.as_array() {
+            Some(list) if (1..=crate::screenshots::MAX_SCENARIOS).contains(&list.len()) => {
+                Value::Array(list.iter().map(normalize_ui_scenario).collect::<Result<_>>()?)
+            }
+            Some(_) => return Err(result_error("guide ui list needs 1–8 scenarios")),
+            None => normalize_ui_scenario(ui)?,
         };
-        let mut out = Object::new().with("scenario", guide_text(ui.get("scenario").expect("required"), "ui scenario", 300)?);
-        if let Some(reason) = ui.get("before_unavailable") {
-            out.insert("before_unavailable", guide_text(reason, "ui before_unavailable reason", 300)?);
-        }
-        normalized.insert("ui", Value::Object(out));
+        normalized.insert("ui", ui);
     }
     let chapters = match object.get("chapters").and_then(Value::as_array) {
         Some(c) if c.len() <= 128 => c,
@@ -666,6 +677,23 @@ mod tests {
         }
         let large = format!(r#", "diagram":{{"kind":"flowchart","title":"Flow","source":"flowchart LR\n a[{}]"}}"#, "p".repeat(8192));
         assert!(normalize_guide(&guide(&large)).is_err());
+    }
+
+    #[test]
+    fn guide_ui_accepts_a_bounded_list_of_scenarios() {
+        let list = guide(r#", "ui":[{"scenario":"Empty state"},{"scenario":"New dialog","before_unavailable":"The dialog is new"}]"#);
+        assert_eq!(list.get("ui"), normalize_guide(&list).unwrap().get("ui"));
+        let eight = (0..8).map(|n| format!(r#"{{"scenario":"Case {n}"}}"#)).collect::<Vec<_>>().join(",");
+        assert!(normalize_guide(&guide(&format!(r#", "ui":[{eight}]"#))).is_ok());
+        for input in [
+            r#", "ui":[]"#.to_string(),
+            format!(r#", "ui":[{eight},{{"scenario":"Case 9"}}]"#),
+            r#", "ui":[{"scenario":"Ok"},{"before_unavailable":"No scenario"}]"#.into(),
+            r#", "ui":[{"scenario":"Ok"},"text"]"#.into(),
+            r#", "ui":[[{"scenario":"Nested"}]]"#.into(),
+        ] {
+            assert!(normalize_guide(&guide(&input)).is_err(), "{input}");
+        }
     }
 
     #[test]

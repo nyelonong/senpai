@@ -160,7 +160,16 @@
     return {parts, rest};
   }
 
-  const api = {pairLines, rangeFor, wordRanges, moveSelection, guideParts};
+  function screenshotScenarios(ui) {
+    const list = Array.isArray(ui) ? ui : [ui];
+    return list.map((item, index) => {
+      const prefix = "api/screenshots/" + (Array.isArray(ui) ? index + 1 + "-" : "");
+      return {scenario: item.scenario, before_unavailable: item.before_unavailable,
+        before: prefix + "before.png", after: prefix + "after.png"};
+    });
+  }
+
+  const api = {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios};
   root.ReviewDiff = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

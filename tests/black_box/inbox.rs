@@ -21,6 +21,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("review_is_decided_through_the_inbox", review_is_decided_through_the_inbox),
     ("screenshots_are_frozen_and_scoped_in_either_html_mode", screenshots_are_frozen_and_scoped_in_either_html_mode),
     ("screenshot_preflight_rejects_invalid_inputs_without_opening_review", screenshot_preflight_rejects_invalid_inputs_without_opening_review),
+    ("screenshot_scenarios_serve_each_numbered_pair", screenshot_scenarios_serve_each_numbered_pair),
+    ("screenshot_scenarios_preflight_needs_each_numbered_file", screenshot_scenarios_preflight_needs_each_numbered_file),
     ("two_reviews_are_decided_independently", two_reviews_are_decided_independently),
     ("document_review_through_the_inbox", document_review_through_the_inbox),
     ("closing_the_page_keeps_the_review_waiting", closing_the_page_keeps_the_review_waiting),
@@ -497,6 +499,66 @@ fn screenshot_preflight_rejects_invalid_inputs_without_opening_review() {
     let no_directory = case.run_bounded(&binary(), &args[..args.len() - 2], 30);
     assert_eq!(2, no_directory.code);
     assert!(!case.home.join("senpai.sock").exists());
+}
+
+fn scenario_inputs(case: &Case, root: &Path) -> (PathBuf, PathBuf, Value) {
+    let (images, guide, mut value) = screenshot_inputs(case, root);
+    for name in ["before.png", "after.png"] {
+        std::fs::remove_file(images.join(name)).unwrap();
+    }
+    for name in ["1-before.png", "1-after.png", "2-before.png", "2-after.png", "3-after.png"] {
+        std::fs::write(images.join(name), PNG).expect("write PNG");
+    }
+    value["ui"] = json!([{"scenario": "Empty state"}, {"scenario": "Row 2 invalid"},
+        {"scenario": "New export dialog", "before_unavailable": "The dialog is new"}]);
+    write(&guide, &value.to_string());
+    (images, guide, value)
+}
+
+fn screenshot_scenarios_serve_each_numbered_pair() {
+    for inbox in [false, true] {
+        let mut case = Case::new();
+        case.set(INBOX_ENV, if inbox { "1" } else { "0" });
+        let root = case.repo("visual");
+        let (images, guide, value) = scenario_inputs(&case, &root);
+        let recovery = case.temp().join("recovery");
+        let url_file = recovery.join("browser-url.txt");
+        let args = ["review", "--criterion", "ship it", "--repo", root.to_str().unwrap(), "--guide", guide.to_str().unwrap(),
+            "--ui-screenshots", images.to_str().unwrap(), "--recovery-dir", recovery.to_str().unwrap()];
+        let mut process = case.start(&args, None);
+        let url = wait_for(10.0, "the review URL", || {
+            if !process.running() { panic!("{}", process.communicate().stderr); }
+            std::fs::read_to_string(&url_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        });
+        assert_eq!(value["ui"], get_json(&format!("{url}api/review"))["guide"]["ui"]);
+        for name in ["1-before.png", "1-after.png", "2-before.png", "2-after.png", "3-after.png"] {
+            let image = get(&format!("{url}api/screenshots/{name}"));
+            assert_eq!((200, PNG), (image.status, image.body.as_slice()), "{name}");
+        }
+        for name in ["3-before.png", "4-after.png", "0-after.png", "before.png", "after.png", "01-after.png"] {
+            assert_eq!(404, get(&format!("{url}api/screenshots/{name}")).status, "{name}");
+        }
+        assert_eq!(204, post_status(&format!("{url}api/decision"), &approve()));
+        let (code, _, stderr) = process.finish();
+        assert_eq!(0, code, "{stderr}");
+    }
+}
+
+fn screenshot_scenarios_preflight_needs_each_numbered_file() {
+    let case = Case::new();
+    let root = case.repo("visual");
+    let (images, guide, _) = scenario_inputs(&case, &root);
+    let args = ["preflight", "--criterion", "ship it", "--repo", root.to_str().unwrap(), "--guide", guide.to_str().unwrap(),
+        "--ui-screenshots", images.to_str().unwrap()];
+    let preflight = || case.run_bounded(&binary(), &args, 30);
+    assert_eq!(0, preflight().code, "{}", preflight().stderr);
+    std::fs::remove_file(images.join("2-after.png")).unwrap();
+    let missing = preflight();
+    assert_eq!(2, missing.code);
+    assert!(missing.stderr.contains("2-after.png"), "{}", missing.stderr);
+    std::fs::write(images.join("2-after.png"), PNG).unwrap();
+    std::fs::write(images.join("3-before.png"), PNG).unwrap();
+    assert_eq!(0, preflight().code, "a before for a scenario without a baseline is ignored");
 }
 
 fn review_is_decided_through_the_inbox() {

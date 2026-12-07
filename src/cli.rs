@@ -50,7 +50,7 @@ pub fn subcommands() -> Vec<Subcommand> {
     );
     let criterion = opt("--criterion", "TEXT", "");
     let guide = opt("--guide", "PATH", "local authored guide JSON for the HTML Guided tab");
-    let screenshots = opt("--ui-screenshots", "DIR", "private absolute directory with before.png and after.png for a guide with a ui scenario");
+    let screenshots = opt("--ui-screenshots", "DIR", "private absolute directory with before.png and after.png, or N-before.png and N-after.png for a ui list");
     let doc = OptionSpec { required: true, ..opt("--doc", "PATH", "") };
     let rex_block = opt("--rex-block", "BLOCK", "open the inbox review beside this full Rex block ID; no browser fallback");
     let mut review = vec![criterion, guide, screenshots, recovery, rex_block];
