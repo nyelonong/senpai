@@ -7,7 +7,7 @@ Start with the [README](README.md) for installation and your first review.
 ## Install options
 
 Set `SENPAI_INSTALL_DIR` to change the prebuilt binary's installation directory
-or `SENPAI_VERSION` to select a release tag, such as `v0.5.1`.
+or `SENPAI_VERSION` to select a release tag, such as `v0.6.0`.
 
 With Rust:
 
