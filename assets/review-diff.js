@@ -169,7 +169,46 @@
     });
   }
 
-  const api = {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios};
+  function markdownView(lines, blocks) {
+    const items = blocks.map(block => ({kind: "block", block, changed: false, from: null, to: null}));
+    const blockAt = number => blocks.findIndex(block => block.start <= number && number <= block.end);
+    lines.forEach((line, index) => {
+      const item = line.new_line == null ? null : items[blockAt(line.new_line)];
+      if (!item) return;
+      if (line.type === "add") item.changed = true;
+      if (item.from === null) item.from = index;
+      item.to = index;
+    });
+    for (const item of items) if (!item.changed) item.from = item.to = null;
+    const removed = [];
+    let previous = 0;
+    let run = null;
+    lines.forEach((line, index) => {
+      if (line.type === "remove") {
+        if (!run) run = {kind: "removed", rows: [], anchor: previous + 1};
+        run.rows.push(index);
+        return;
+      }
+      if (run) { removed.push(run); run = null; }
+      if (line.new_line != null) previous = line.new_line;
+    });
+    if (run) removed.push(run);
+    const out = [];
+    let next = 0;
+    for (const item of items) {
+      while (next < removed.length && removed[next].anchor <= item.block.end) out.push(removedItem(removed[next++], lines));
+      out.push(item);
+    }
+    while (next < removed.length) out.push(removedItem(removed[next++], lines));
+    return out;
+  }
+
+  function removedItem(run, lines) {
+    return {kind: "removed", text: run.rows.map(row => lines[row].text).join("\n"),
+      from: run.rows[0], to: run.rows[run.rows.length - 1]};
+  }
+
+  const api = {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios, markdownView};
   root.ReviewDiff = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

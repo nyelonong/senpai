@@ -293,6 +293,11 @@ fn collect_file_diffs(git: &dyn Git, repository: &Repository, range: &Range) -> 
             file.insert("language", Value::from(language));
         }
         if let Some(text) = read_for_highlighting(git, &root, range, &entry, binary) {
+            if language_for(&entry.path) == Some("markdown") {
+                let mut blocks = markdown::blocks(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                mark_fence_languages(&mut blocks);
+                file.insert("md_blocks", Value::Array(blocks.into_iter().map(Value::Object).collect()));
+            }
             file.insert("text", Value::from(text));
         }
         diffs.push(file);

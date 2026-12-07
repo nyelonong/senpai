@@ -64,7 +64,7 @@ body{
 code,kbd,.mono,.rows{font-family:var(--mono); font-variant-ligatures:none;
   font-feature-settings:"liga" 0,"calt" 0,"dlig" 0}
 /* In prose a snippet is read, not compared, so its ligatures are welcome. */
-body.document .md code,body.document .blk.code pre code{
+:is(body.document,.md-diff) .md code,body.document .blk.code pre code{
   font-variant-ligatures:normal; font-feature-settings:"liga" 1,"calt" 1}
 button{
   font:inherit; font-size:13px; font-weight:800; color:var(--fg); background:var(--surface);
@@ -408,8 +408,8 @@ body.document #file-filter,body.document #expand-all,body.document #collapse-all
 body.document #diff{background:var(--surface); padding:26px 32px 26px 70px}
 body.document #diff > *{max-width:74ch}
 body.document #diff > :is(.blk:has(> .md > .doc-table-scroll), .blk.code:has(.diagram)){max-width:none}
-body.document .md{overflow-wrap:anywhere}
-body.document .md:has(> .doc-table-scroll) > :not(.doc-table-scroll){max-width:74ch}
+:is(body.document,.md-diff) .md{overflow-wrap:anywhere}
+:is(body.document,.md-diff) .md:has(> .doc-table-scroll) > :not(.doc-table-scroll){max-width:74ch}
 body.document .doc-table-scroll{overflow-x:auto; overflow-wrap:normal}
 body.document .blk{position:relative; border-left:3px solid transparent; border-radius:6px;
   padding:2px 10px; margin-left:-13px; scroll-margin-top:70px; cursor:pointer}
@@ -432,35 +432,35 @@ body.document .blk.h3 .bd,body.document .blk.h4 .bd,body.document .blk.h5 .bd,bo
   font-size:16px; font-weight:800; margin:14px 0 2px}
 body.document .blk.h1:first-child .bd{margin-top:0}
 body.document .blk.p .bd{margin:0 0 .5em; color:var(--fg); font-size:16px; line-height:1.7}
-body.document .md > :first-child{margin-top:0}
-body.document .md > :last-child{margin-bottom:0}
-body.document .md p{margin:0 0 .8em}
-body.document .md h1,body.document .md h2,body.document .md h3,
-body.document .md h4,body.document .md h5,body.document .md h6{font-weight:800; margin:0; line-height:1.3;
+:is(body.document,.md-diff) .md > :first-child{margin-top:0}
+:is(body.document,.md-diff) .md > :last-child{margin-bottom:0}
+:is(body.document,.md-diff) .md p{margin:0 0 .8em}
+:is(body.document,.md-diff) .md h1,:is(body.document,.md-diff) .md h2,:is(body.document,.md-diff) .md h3,
+:is(body.document,.md-diff) .md h4,:is(body.document,.md-diff) .md h5,:is(body.document,.md-diff) .md h6{font-weight:800; margin:0; line-height:1.3;
   text-transform:none; letter-spacing:inherit; color:inherit}
-body.document .md h1{font-size:1em} body.document .md h2{font-size:1em} body.document .md h3{font-size:1em}
-body.document .md ul,body.document .md ol{margin:.2em 0 .8em; padding-left:1.4em}
-body.document .md ol{list-style:decimal}
-body.document .md li{margin:.15em 0}
-body.document .md li::marker{color:var(--accent)}
-body.document .md blockquote{
+:is(body.document,.md-diff) .md h1{font-size:1em} :is(body.document,.md-diff) .md h2{font-size:1em} :is(body.document,.md-diff) .md h3{font-size:1em}
+:is(body.document,.md-diff) .md ul,:is(body.document,.md-diff) .md ol{margin:.2em 0 .8em; padding-left:1.4em}
+:is(body.document,.md-diff) .md ol{list-style:decimal}
+:is(body.document,.md-diff) .md li{margin:.15em 0}
+:is(body.document,.md-diff) .md li::marker{color:var(--accent)}
+:is(body.document,.md-diff) .md blockquote{
   margin:.6em 0; padding:.2em 0 .2em 1em; border-left:3px solid var(--accent-soft); color:var(--muted)}
-body.document .md hr{border:0; border-top:1px solid var(--line); margin:1.2em 0}
-body.document .md a{color:var(--accent); text-underline-offset:2px}
-body.document .md strong{font-weight:800}
-body.document .md table{margin:.4em 0 1em; border-collapse:collapse; font-size:14px; width:100%}
-body.document .md th,body.document .md td{border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top}
-body.document .md th{background:var(--raised); font-weight:800; color:var(--muted)}
-body.document .md code{font-family:var(--mono); font-size:.88em; background:var(--raised);
+:is(body.document,.md-diff) .md hr{border:0; border-top:1px solid var(--line); margin:1.2em 0}
+:is(body.document,.md-diff) .md a{color:var(--accent); text-underline-offset:2px}
+:is(body.document,.md-diff) .md strong{font-weight:800}
+:is(body.document,.md-diff) .md table{margin:.4em 0 1em; border-collapse:collapse; font-size:14px; width:100%}
+:is(body.document,.md-diff) .md th,:is(body.document,.md-diff) .md td{border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top}
+:is(body.document,.md-diff) .md th{background:var(--raised); font-weight:800; color:var(--muted)}
+:is(body.document,.md-diff) .md code{font-family:var(--mono); font-size:.88em; background:var(--raised);
   padding:.1em .38em; border-radius:4px}
-body.document .md pre{background:var(--code-bg); border:1px solid var(--line); border-radius:8px}
-body.document .md pre code{background:none; padding:0; font-size:13px; line-height:22px}
+:is(body.document,.md-diff) .md pre{background:var(--code-bg); border:1px solid var(--line); border-radius:8px}
+:is(body.document,.md-diff) .md pre code{background:none; padding:0; font-size:13px; line-height:22px}
 body.document .blk.blank{height:8px; padding:0}
 body.document .blk.rule .bd{color:var(--line)}
 body.document .blk.li .bd{font-size:16px; margin:0 0 3px; padding-left:20px; position:relative; line-height:1.6}
 body.document .blk.li .bd::before{content:"\2022"; position:absolute; left:4px; color:var(--accent)}
 body.document .blk.li.task .bd::before{content:none}
-body.document .md .task-list-item-checkbox{margin:0 8px 0 0; accent-color:var(--add-fg)}
+:is(body.document,.md-diff) .md .task-list-item-checkbox{margin:0 8px 0 0; accent-color:var(--add-fg)}
 body.document .blk.tb .bd{margin:0 0 14px; border-collapse:collapse; font-size:13px; width:100%}
 body.document .blk.tb .bd td{border:1px solid var(--line); padding:5px 9px; vertical-align:top}
 body.document .blk.tb .bd tr:first-child td{background:var(--raised); font-weight:800; color:var(--muted)}
@@ -471,6 +471,20 @@ body.document .blk.code .lang{display:inline-block; margin-bottom:4px; font:800 
   text-transform:uppercase; letter-spacing:.08em; color:var(--faint)}
 body.document .doc code{font-family:var(--mono); font-size:.88em; background:var(--raised); padding:1px 5px; border-radius:4px}
 body.document .doc b{font-weight:800} body.document .doc i{font-style:italic} body.document .doc s{opacity:.7}
+.md-diff{display:grid; gap:2px; padding:10px 14px; font-family:var(--font); font-size:15px; line-height:1.6}
+.md-item{position:relative; padding:6px 12px; border-left:3px solid transparent; border-radius:4px; overflow-wrap:anywhere}
+.md-item.context{opacity:.55}
+.md-item.changed{border-left-color:var(--add-edge); background:var(--add-bg); cursor:pointer}
+.md-item.removed{border-left-color:var(--del-edge); background:var(--del-bg); cursor:pointer; text-decoration:line-through; opacity:.8}
+.md-item.changed:hover,.md-item.removed:hover{outline:1px solid var(--accent)}
+.md-item.threaded{box-shadow:inset 0 0 0 1px var(--warn-fg)}
+.md-item .md-lines{float:right; margin-left:10px; font:700 11px/1.8 var(--mono); color:var(--faint); text-decoration:none}
+body .md-diff .md h1{font-size:24px} body .md-diff .md h2{font-size:19px} body .md-diff .md h3{font-size:16px}
+body .md-diff .md ul{list-style:disc} body .md-diff .md :is(ul,ol){margin:0}
+.md-diff .md pre{padding:10px 12px; overflow-x:auto}
+.md-diff .lang{display:inline-block; margin-bottom:4px; font:800 11px/1.6 var(--font); text-transform:uppercase; letter-spacing:.08em; color:var(--faint)}
+.md-diff .lang + pre{margin:0}
+h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 .diagram{margin:0 0 14px; padding:14px; background:var(--code-bg); border:1px solid var(--line);
   border-radius:8px; overflow-x:auto; text-align:center}
 .diagram.drawn svg{max-width:100%; height:auto}
@@ -711,6 +725,7 @@ const state = {
   selection: null,
   painted: [],
   expanded: new Set(),
+  markdownSource: new Set(),
   filter: "",
   threadCursor: -1,
   dialog: null,
@@ -867,7 +882,7 @@ function render() {
         removed: file.removed, lines: file.lines,
         // language and text drive diff highlighting; without them every row
         // falls back to plain text even though the payload carried them.
-        language: file.language, text: file.text,
+        language: file.language, text: file.text, md_blocks: file.md_blocks,
       });
     }
   }
@@ -1156,6 +1171,11 @@ function collectChangeStops() {
     : visibleFiles().map(file => ({fileIndex: state.files.indexOf(file), rows: null}));
   const stops = [];
   for (const {fileIndex, rows} of pieces) {
+    if (renderedMarkdown(fileIndex)) {
+      const items = markdownItems(state.files[fileIndex], rows).filter(item => item.from !== null);
+      for (const item of items.length ? items : [{from: null}]) stops.push({fileIndex, row: item.from});
+      continue;
+    }
     const lines = state.files[fileIndex].lines;
     const heads = (rows || lines.map((_, row) => row)).filter((row, k, all) =>
       (lines[row].type === "meta" && lines[row].text.startsWith("@@ ")) || (k > 0 && all[k - 1] !== row - 1) || (k === 0 && rows && row > 0));
@@ -1854,9 +1874,12 @@ function renderFileDiff(file, only) {
       from.textContent = "from " + file.old_path;
       heading.appendChild(from);
     }
+    if (file.md_blocks) heading.appendChild(markdownToggle(fileIndex));
     block.appendChild(heading);
 
-    if (open) {
+    if (open && renderedMarkdown(fileIndex)) {
+      block.appendChild(renderMarkdownDiff(file, fileIndex, only));
+    } else if (open) {
       const all = only || file.lines.map((_, row) => row);
       const limit = boot.maxLines > 0 ? Math.min(all.length, boot.maxLines) : all.length;
       const shown = all.slice(0, limit);
@@ -1917,12 +1940,82 @@ function renderFileDiff(file, only) {
     return block;
 }
 
+function renderedMarkdown(fileIndex) {
+  return !!state.files[fileIndex].md_blocks && !state.markdownSource.has(fileIndex);
+}
+
+function markdownToggle(fileIndex) {
+  const group = document.createElement("span");
+  group.className = "md-view";
+  for (const [label, rendered] of [["Source", false], ["Rendered", true]]) {
+    const button = document.createElement("button");
+    button.className = "tiny";
+    button.textContent = label;
+    button.setAttribute("aria-pressed", renderedMarkdown(fileIndex) === rendered ? "true" : "false");
+    button.addEventListener("click", () => {
+      if (rendered) state.markdownSource.delete(fileIndex); else state.markdownSource.add(fileIndex);
+      renderDiff();
+    });
+    group.appendChild(button);
+  }
+  return group;
+}
+
+function markdownItems(file, only) {
+  const keep = only ? new Set(only) : null;
+  return ReviewDiff.markdownView(file.lines, file.md_blocks).filter(item => {
+    if (item.kind === "block" && item.block.kind === "blank") return false;
+    if (!keep) return true;
+    if (item.from === null) return false;
+    for (let row = item.from; row <= item.to; row++) if (keep.has(row)) return true;
+    return false;
+  });
+}
+
+function renderMarkdownDiff(file, fileIndex, only) {
+  const host = document.createElement("div");
+  host.className = "md-diff";
+  for (const item of markdownItems(file, only)) {
+    const removed = item.kind === "removed";
+    const node = document.createElement("section");
+    node.className = "md-item " + (removed ? "removed" : item.changed ? "changed" : "context");
+    node.dataset.file = String(fileIndex);
+    const body = document.createElement("div");
+    body.className = "bd md";
+    if (removed) body.innerHTML = md ? md.render(item.text) : escapeHtml(item.text).replace(/\n/g, "<br>");
+    else body.innerHTML = blockBody(item.block);
+    if (item.from !== null) {
+      const side = removed ? "old" : "new";
+      const range = ReviewDiff.rangeFor(file.lines, side, item.from, item.to);
+      node.dataset.row = String(item.from);
+      node.dataset.side = side;
+      if (range) {
+        node.dataset.start = String(range.start_line);
+        node.dataset.end = String(range.end_line);
+        const where = document.createElement("span");
+        where.className = "md-lines";
+        where.textContent = (side === "old" ? "−" : "+") + range.start_line + (range.end_line > range.start_line ? "–" + range.end_line : "");
+        node.appendChild(where);
+        node.title = "Comment on " + side + " lines " + range.start_line + "-" + range.end_line;
+      }
+      node.addEventListener("click", (event) => {
+        if (state.submitted || event.target.closest("a")) return;
+        state.selection = {fileIndex: fileIndex, side: side, from: item.from, to: item.to};
+        showComposer();
+      });
+    }
+    node.appendChild(body);
+    host.appendChild(node);
+  }
+  return host;
+}
+
 // A commented line carries a dot in the gutter and its comment as a card under
 // the range's last line, so the diff itself shows where the work is.
 function markThreadedRows() {
   const host = el("diff");
   for (const card of host.querySelectorAll(".thread-card")) card.remove();
-  for (const row of host.querySelectorAll(".row")) {
+  for (const row of host.querySelectorAll(".row, .md-item")) {
     row.classList.remove("threaded");
     row.classList.remove("resolved-thread");
   }
@@ -1938,6 +2031,16 @@ function markThreadedRows() {
       const index = file.lines.findIndex((line) => line.type !== "meta" && lineNumberFor(line, thread.target.side) === number);
       return index < 0 ? null : diffRow(fileIndex, index, side);
     };
+    if (renderedMarkdown(fileIndex)) {
+      const item = Array.from(el("diff").querySelectorAll('.md-item[data-file="' + fileIndex + '"][data-side="' + side + '"]'))
+        .find(node => Number(node.dataset.start) <= thread.target.end_line && thread.target.start_line <= Number(node.dataset.end));
+      if (!item) continue;
+      item.classList.add("threaded");
+      const card = threadCard(thread);
+      (after.get(item) || item).after(card);
+      after.set(item, card);
+      continue;
+    }
     const row = rowFor(thread.target.start_line);
     if (!row) continue;
     row.classList.add("threaded");

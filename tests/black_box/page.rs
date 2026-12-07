@@ -17,6 +17,7 @@ use crate::support::*;
 pub const TESTS: &[(&str, fn())] = &[
     // PayloadLineNumberingTests
     ("a_modified_file_numbers_every_line_after_a_form_feed", a_modified_file_numbers_every_line_after_a_form_feed),
+    ("a_markdown_file_carries_its_rendered_blocks", a_markdown_file_carries_its_rendered_blocks),
     ("an_untracked_file_numbering_counts_its_real_lines", an_untracked_file_numbering_counts_its_real_lines),
     // GuidedPayloadTests
     ("guide_resolves_captured_scope_without_changing_actual_diff", guide_resolves_captured_scope_without_changing_actual_diff),
@@ -494,6 +495,21 @@ fn a_modified_file_numbers_every_line_after_a_form_feed() {
     );
     let rows: Vec<&Value> = lines.as_array().unwrap().iter().filter(|r| r["type"] != "meta").collect();
     assert_eq!("page\x0cbreak", rows[1]["text"]);
+}
+
+fn a_markdown_file_carries_its_rendered_blocks() {
+    let case = Case::new();
+    write(&case.root.join("NOTES.md"), "# Title\n\nFirst paragraph.\n\n```python\nprint(1)\n```\n");
+    write(&case.root.join("code.py"), "print(1)\n");
+    let mut session = case.session();
+    let payload = session.payload();
+    case.keep(session);
+    let blocks = case.file(&payload, "NOTES.md")["md_blocks"].as_array().expect("md_blocks").clone();
+    let spans: Vec<(Value, Value, Value)> = blocks.iter().filter(|b| b["kind"] != "blank")
+        .map(|b| (b["kind"].clone(), b["start"].clone(), b["end"].clone())).collect();
+    assert_eq!(vec![(json!("heading"), json!(1), json!(1)), (json!("text"), json!(3), json!(3)), (json!("code"), json!(5), json!(7))], spans);
+    assert_eq!("python", blocks.iter().find(|b| b["kind"] == "code").unwrap()["language"]);
+    assert!(case.file(&payload, "code.py").get("md_blocks").is_none());
 }
 
 fn an_untracked_file_numbering_counts_its_real_lines() {

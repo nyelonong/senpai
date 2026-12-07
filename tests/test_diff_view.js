@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios} = require('../assets/review-diff.js');
+const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios, markdownView} = require('../assets/review-diff.js');
 
 const line = (type, old_line, new_line, text = type) => ({type, old_line, new_line, text});
 
@@ -218,15 +218,16 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 
-function page(lines) {
+function page(lines, file = {}) {
   const ui = Object.fromEntries(['diff', 'files', 'current-file', 'current-file-path', 'current-file-position',
     'view-inline', 'view-split', 'wrap-lines', 'file-filter', 'composer', 'composer-text', 'composer-where', 'help', 'message',
     'previous-change', 'next-change', 'change-position', 'tab-diff', 'tab-guided'].map(id => [id, new Element()]));
   ui.composer.hidden = true;
   ui.help.hidden = true;
-  const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines}],
-    threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: ''};
-  const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts},
+  const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
+    threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
+  const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
+    md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
     el: id => ui[id], document: {createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
     lineTokens: () => null, fileIcon: () => new Element(), statusClass: () => '',
     getComputedStyle: node => ({scrollMarginTop: node.dataset.row === undefined ? '0px' : '44px'}),
@@ -236,7 +237,8 @@ function page(lines) {
     'setReviewView', 'onReviewTabKey', 'renderGuideOverview', 'renderGuidedDiff', 'guideLayout', 'visibleFiles',
     'markThreadedRows', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
-    'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange'];
+    'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
+    'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff'];
   vm.createContext(context);
   vm.runInContext(functions.map(pageFunction).join('\n'), context);
   context.renderDiff();
@@ -736,4 +738,55 @@ test('screenshot scenarios keep the single pair names and number a list', () => 
   assert.deepEqual(screenshotScenarios([{scenario: 'A'}, {scenario: 'B', before_unavailable: 'New'}]), [
     {scenario: 'A', before_unavailable: undefined, before: 'api/screenshots/1-before.png', after: 'api/screenshots/1-after.png'},
     {scenario: 'B', before_unavailable: 'New', before: 'api/screenshots/2-before.png', after: 'api/screenshots/2-after.png'}]);
+});
+
+test('markdown view marks changed blocks and places removed runs before the next new line', () => {
+  const lines = [
+    line('meta', null, null, '@@ -1,6 +1,7 @@'),
+    line('context', 1, 1, '# Install'), line('context', 2, 2, ''),
+    line('remove', 3, null, 'Run make.'), line('add', null, 3, 'Run install.'), line('add', null, 4, 'Then check.'),
+    line('context', 4, 5, ''), line('context', 5, 6, '## Usage'),
+    line('remove', 6, null, 'Old tail.'),
+  ];
+  const blocks = [{kind: 'heading', start: 1, end: 1}, {kind: 'blank', start: 2, end: 2},
+    {kind: 'text', start: 3, end: 4}, {kind: 'blank', start: 5, end: 5}, {kind: 'heading', start: 6, end: 6}];
+  const view = markdownView(lines, blocks);
+  assert.deepEqual(view.map(item => item.kind === 'removed' ? ['removed', item.text, item.from, item.to]
+    : [item.block.start, item.changed, item.from, item.to]), [
+    [1, false, null, null], [2, false, null, null],
+    ['removed', 'Run make.', 3, 3],
+    [3, true, 4, 5], [5, false, null, null], [6, false, null, null],
+    ['removed', 'Old tail.', 8, 8],
+  ]);
+});
+
+test('markdown view of a new file marks every block and has no removed runs', () => {
+  const lines = [line('add', null, 1, '# A'), line('add', null, 2, ''), line('add', null, 3, 'Body')];
+  const view = markdownView(lines, [{kind: 'heading', start: 1, end: 1}, {kind: 'blank', start: 2, end: 2}, {kind: 'text', start: 3, end: 3}]);
+  assert.deepEqual(view.map(item => [item.kind, item.changed, item.from, item.to]),
+    [['block', true, 0, 0], ['block', true, 1, 1], ['block', true, 2, 2]]);
+});
+
+test('a markdown file opens rendered, comments on a changed block and switches to source', () => {
+  const lines = [line('context', 1, 1, '# Title'), line('context', 2, 2, ''), line('remove', 3, null, 'Old.'),
+    line('add', null, 3, 'New one.'), line('add', null, 4, 'Second.')];
+  const blocks = [{kind: 'heading', start: 1, end: 1, source: '# Title'}, {kind: 'blank', start: 2, end: 2, source: ''},
+    {kind: 'text', start: 3, end: 4, source: 'New one.\nSecond.'}];
+  const {context, state, ui} = page(lines, {path: 'README.md', md_blocks: blocks});
+  const items = ui.diff.querySelectorAll('.md-item');
+  assert.deepEqual(items.map(item => item.className), ['md-item context', 'md-item removed', 'md-item changed']);
+  assert.equal(ui.diff.querySelectorAll('.row').length, 0);
+  assert.deepEqual(Array.from(state.changeStops, stop => stop.row), [2, 3]);
+  items[2].listeners.click({target: items[2]});
+  assert.equal(ui.composer.hidden, false);
+  assert.deepEqual({...state.pendingTarget}, {scope: 'line', repository: '/repo', path: 'README.md', side: 'new', start_line: 3, end_line: 4});
+  items[1].listeners.click({target: items[1]});
+  assert.deepEqual([state.pendingTarget.side, state.pendingTarget.start_line, state.pendingTarget.end_line], ['old', 3, 3]);
+  state.threads.push({id: 1, resolved: false, text: 'x', target: {...state.pendingTarget}});
+  context.markThreadedRows();
+  assert.ok(ui.diff.querySelectorAll('.md-item')[1].classList.contains('threaded'));
+  const source = ui.diff.querySelector('.md-view').children[0];
+  source.listeners.click();
+  assert.equal(ui.diff.querySelectorAll('.md-item').length, 0);
+  assert.ok(ui.diff.querySelectorAll('.row').length > 0);
 });
