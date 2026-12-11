@@ -32,6 +32,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("page_lifetime_still_applies", page_lifetime_still_applies),
     ("unopened_page_is_cancelled_after_the_idle_limit", unopened_page_is_cancelled_after_the_idle_limit),
+    ("items_say_how_long_until_a_review_is_cancelled", items_say_how_long_until_a_review_is_cancelled),
+    ("review_limits_default_to_an_hour", review_limits_default_to_an_hour),
+    ("inbox_json_lists_waiting_reviews_without_starting_a_service", inbox_json_lists_waiting_reviews_without_starting_a_service),
     ("decision_after_the_review_ended_is_refused", decision_after_the_review_ended_is_refused),
     ("home_owned_by_another_user_is_refused", home_owned_by_another_user_is_refused),
     ("interrupted_client_withdraws_its_review", interrupted_client_withdraws_its_review),
@@ -672,6 +675,50 @@ fn unopened_page_is_cancelled_after_the_idle_limit() {
     let (mut process, _) = case.review(&case.repo("one"));
     let (code, result, _) = process.finish();
     assert_eq!((code, result.expect("a result")["decision"].clone()), (EXIT_NOT_APPROVED, json!("cancelled")));
+}
+
+fn left_seconds(case: &Case) -> f64 {
+    let items = case.call(json!({"op": "items"}));
+    items["items"][0]["left"].as_f64().unwrap_or_else(|| panic!("no left in {items}"))
+}
+
+fn items_say_how_long_until_a_review_is_cancelled() {
+    let mut case = Case::new();
+    case.set(LIFETIME_ENV, "600");
+    case.set(IDLE_ENV, "120");
+    let (mut process, url) = case.review(&case.repo("one"));
+    let unopened = left_seconds(&case);
+    assert!((100.0..=120.0).contains(&unopened), "{unopened}");
+    assert_eq!(get(&url).status, 200);
+    let opened = left_seconds(&case);
+    assert!((580.0..=600.0).contains(&opened), "{opened}");
+    process.kill();
+}
+
+fn review_limits_default_to_an_hour() {
+    let case = Case::new();
+    let (mut process, _) = case.review(&case.repo("one"));
+    let left = left_seconds(&case);
+    assert!((3580.0..=3600.0).contains(&left), "{left}");
+    process.kill();
+}
+
+fn inbox_json_lists_waiting_reviews_without_starting_a_service() {
+    let case = Case::new();
+    let empty = case.run_bounded(&binary(), &["inbox", "--json"], 10);
+    assert_eq!((empty.code, empty.stdout.trim()), (EXIT_OK, r#"{"items":[]}"#), "{}", empty.stderr);
+    assert!(!case.home.join("senpai.sock").exists(), "inbox --json started a service");
+
+    let (mut process, url) = case.review(&case.repo("one"));
+    let listed = case.run_bounded(&binary(), &["inbox", "--json"], 10);
+    assert_eq!(listed.code, EXIT_OK, "{}", listed.stderr);
+    let value: Value = serde_json::from_str(&listed.stdout).expect("JSON");
+    let items = value["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{value}");
+    assert_eq!(items[0]["url"], json!(url), "{value}");
+    assert!(items[0]["left"].as_i64().is_some(), "{value}");
+    assert_eq!(value["inbox"], json!(case.inbox_url()), "{value}");
+    process.kill();
 }
 
 fn decision_after_the_review_ended_is_refused() {

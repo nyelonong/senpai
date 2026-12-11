@@ -768,6 +768,13 @@ struct Item {
     places: Vec<PyStr>,
     created: Instant,
     kind: Kind,
+    limits: Limits,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Limits {
+    lifetime: Option<Duration>,
+    idle: Option<Duration>,
 }
 
 struct Inbox {
@@ -786,6 +793,12 @@ struct Service {
     socket_id: Option<(u64, u64)>,
     idle: Duration,
     inbox: Mutex<Inbox>,
+}
+
+impl Service {
+    fn base_url(&self) -> &str {
+        self.url.trim_end_matches(&format!("{}/", self.token))
+    }
 }
 
 fn file_id(path: &std::path::Path) -> Option<(u64, u64)> {
@@ -808,7 +821,7 @@ impl Service {
         std::process::exit(crate::EXIT_OK);
     }
 
-    fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind) -> u64 {
+    fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
         let mut inbox = self.lock();
         inbox.next_id += 1;
         let id = inbox.next_id;
@@ -816,7 +829,7 @@ impl Service {
             Kind::Review { session, .. } => session.token().to_string(),
             Kind::Question(_) => os::token_urlsafe(24),
         };
-        inbox.items.push(Item { id, key, title, places, created: Instant::now(), kind });
+        inbox.items.push(Item { id, key, title, places, created: Instant::now(), kind, limits });
         id
     }
 
@@ -863,9 +876,10 @@ impl Service {
                     .with("places", Value::Array(item.places.iter().map(Value::from).collect()))
                     .with("age", Value::Int(item.created.elapsed().as_secs() as i128));
                 Value::Object(match &item.kind {
-                    Kind::Review { session, mode } => {
-                        base.with("kind", *mode).with("url", format!("/{}/", session.token()))
-                    }
+                    Kind::Review { session, mode } => base
+                        .with("kind", *mode)
+                        .with("url", format!("/{}/", session.token()))
+                        .with("left", seconds_left(item, session).map_or(Value::Null, |s| Value::Int(s as i128))),
                     Kind::Question(ask) => base
                         .with("kind", "question")
                         .with("options", Value::Array(ask.options.iter().map(Value::from).collect())),
@@ -943,6 +957,12 @@ fn seconds(message: &Object, key: &str) -> Option<Duration> {
         _ => return None,
     };
     Duration::try_from_secs_f64(value).ok().filter(|d| !d.is_zero())
+}
+
+fn seconds_left(item: &Item, session: &Session) -> Option<u64> {
+    let idle = item.limits.idle.filter(|_| !session.opened());
+    let limit = [item.limits.lifetime, idle].into_iter().flatten().min()?;
+    Some(limit.saturating_sub(item.created.elapsed()).as_secs())
 }
 
 /// Cancels a review that outlives its lifetime, or whose page was never
@@ -1035,8 +1055,9 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 screenshots,
             };
             let session = Arc::new(Session::new(&prepared, os::token_urlsafe(24), None));
-            let item_url = format!("{}{}/", service.url.trim_end_matches(&format!("{}/", service.token)), session.token());
-            let id = service.add(title.clone(), places, Kind::Review { session: Arc::clone(&session), mode });
+            let item_url = format!("{}{}/", service.base_url(), session.token());
+            let limits = Limits { lifetime: seconds(&message, "lifetime"), idle: seconds(&message, "idle") };
+            let id = service.add(title.clone(), places, Kind::Review { session: Arc::clone(&session), mode }, limits);
             let accepted = Object::new()
                 .with("url", item_url)
                 .with("inbox", service.url.as_str())
@@ -1047,7 +1068,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             service.announce(browser, &title);
             let watched = Arc::clone(&session);
             on_disconnect(reader, move || watched.stop());
-            expire(Arc::clone(&session), seconds(&message, "lifetime"), seconds(&message, "idle"));
+            expire(Arc::clone(&session), limits.lifetime, limits.idle);
             let result = session.wait();
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
@@ -1064,7 +1085,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 .unwrap_or_default();
             let ask = Arc::new(Ask { options, answer: Mutex::new(None), answered: Condvar::new() });
             let places = text_field(&message, "place").into_iter().collect();
-            let id = service.add(title.clone(), places, Kind::Question(Arc::clone(&ask)));
+            let id = service.add(title.clone(), places, Kind::Question(Arc::clone(&ask)), Limits::default());
             let accepted = Object::new()
                 .with("inbox", service.url.as_str())
                 .with("question_id", Value::Int(id as i128));
@@ -1081,7 +1102,13 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             let _ = reply(&mut writer, Object::new().with("answer", answer));
         }
         "items" => {
-            let _ = reply(&mut writer, Object::new().with("items", service.items_value(false)));
+            let _ = reply(
+                &mut writer,
+                Object::new()
+                    .with("items", service.items_value(false))
+                    .with("inbox", service.url.as_str())
+                    .with("base", service.base_url()),
+            );
         }
         "payload" => {
             let id = message.get("id").and_then(Value::as_int).unwrap_or(-1);
@@ -1300,6 +1327,46 @@ fn run_service() -> Result<()> {
 // commands
 // ---------------------------------------------------------------------------
 
+fn ask_same_build_service(socket: &std::path::Path, message: Object) -> Option<Object> {
+    let mut stream = UnixStream::connect(socket).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write_message(&mut stream, &Value::Object(message.with("build", build_id()))).ok()?;
+    match read_message(&mut BufReader::new(stream)) {
+        Ok(Some(Value::Object(reply))) if reply.get("error").is_none() => Some(reply),
+        _ => None,
+    }
+}
+
+fn inbox_json() -> i32 {
+    let empty = || {
+        println!("{}", json::dumps(&Value::Object(Object::new().with("items", Value::Array(Vec::new()))), json::COMPACT));
+        crate::EXIT_OK
+    };
+    let Ok(socket) = socket_path() else { return empty() };
+    let Some(listed) = ask_same_build_service(&socket, Object::new().with("op", "items")) else { return empty() };
+    let text = |key: &str| listed.get(key).and_then(Value::as_pystr).map(PyStr::display).unwrap_or_default();
+    let (inbox, base) = (text("inbox"), text("base"));
+    let items: Vec<Value> = listed
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|item| {
+            let mut item = item.clone();
+            let url = match item.get("url").and_then(Value::as_pystr) {
+                Some(path) => format!("{}{}", base.trim_end_matches('/'), path.display()),
+                None => inbox.clone(),
+            };
+            item.insert("url", Value::from(url.as_str()));
+            Value::Object(item)
+        })
+        .collect();
+    let out = Object::new().with("inbox", inbox.as_str()).with("items", Value::Array(items));
+    println!("{}", json::dumps(&Value::Object(out), json::COMPACT));
+    crate::EXIT_OK
+}
+
 fn print_json(value: Object) {
     println!("{}", json::dumps(&Value::Object(value), json::DEFAULT));
 }
@@ -1362,11 +1429,14 @@ pub fn serve_main(argv: &[PyStr]) -> i32 {
     }
 }
 
-/// `senpai inbox`: starts the service when needed and opens its page.
 pub fn inbox_main(argv: &[PyStr]) -> i32 {
+    if argv.len() == 1 && argv[0] == "--json" {
+        return inbox_json();
+    }
     if !argv.is_empty() {
         let help = argv.len() == 1 && (argv[0] == "-h" || argv[0] == "--help");
-        let usage = "usage: senpai inbox\n\nOpen the review inbox, starting its service when needed.\n";
+        let usage = "usage: senpai inbox [--json]\n\nOpen the review inbox, starting its service when needed.\n\
+                     --json prints the waiting items instead, and starts nothing.\n";
         if help {
             print!("{usage}");
             return crate::EXIT_OK;

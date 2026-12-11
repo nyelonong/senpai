@@ -145,7 +145,7 @@ Run the client directly as a foreground command with `--recovery-dir PATH`; it
 owns the request, process, diagnostic and decision files. Do not write launcher
 scripts, PID files, output redirection, process substitution or detached
 processes. Give the command a deadline longer than the client's own review
-timeout (`TASK_REVIEW_TIMEOUT`, default 1800 seconds). A command still open while
+timeout (`TASK_REVIEW_TIMEOUT`, default 3600 seconds). A command still open while
 `state.json` says `reviewing` is a human deciding, not a stuck review; check the
 recovery files before interrupting it. While it waits, live stderr and
 `browser-url.txt` give the review URL. A report from whoever ran the command never

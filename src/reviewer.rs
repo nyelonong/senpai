@@ -18,7 +18,7 @@ pub const LAUNCHER_ENV: &str = "RDG_CONTROL_COMMAND";
 pub const TIMEOUT_ENV: &str = "TASK_REVIEW_TIMEOUT";
 pub const HTML_REVIEWER: &str = "html";
 pub const RDG_REVIEWER: &str = "rdg";
-pub const DEFAULT_TIMEOUT_SECONDS: u64 = 1800;
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
 pub const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 
 /// Reviewer precedence: TASK_REVIEW_REVIEWER, RDG_CONTROL_COMMAND, then the
