@@ -183,10 +183,20 @@ the captured state.
 
 ## Commit
 
-- Run `verify` immediately before staging. Any change to the reviewed paths since
-  approval fails it; that failure is real and must be re-reviewed, not waived.
-- Run `consume` after the commit lands, so the approval cannot cover a second
-  commit.
+- Commit with `senpai commit --repo ROOT --message TEXT`. It checks the approval,
+  stages exactly the reviewed files, commits each approved repository and retires
+  the approval. Do not stage files, or run `verify` or `consume`, around it. Give
+  one `--message` for all repositories, or one for each in the order of the review.
+- Exit 1 means that the state is not the approved one. Any change to the reviewed
+  paths since approval causes it; that failure is real and must be re-reviewed,
+  not waived. If you staged new files after the approval,
+  unstage them with `git restore --staged FILE` and try again.
+- Exit 2 names the problem, such as a failed Git hook. When no repository was
+  committed, the approval still stands.
+- For a range or pull request review, which has nothing left to commit, use
+  `verify`, then `consume`.
+- A repository can have `senpai gate` as its Git pre-commit hook. It refuses each
+  commit that `senpai commit` did not prepare. Never pass it with `--no-verify`.
 - A correction after approval invalidates it. A passing test suite does not
   renew an approval. Executable evidence follows your workflow's freshness
   contract; approval alone is not a reason to rerun it.
@@ -234,6 +244,7 @@ The client is the installed `senpai` binary, never a script in the repository un
   the technical plan.
 - `preflight --criterion TEXT --repo ROOT [--paths a,b] [--base REF [--head REF] | --pr N] [--guide PATH]`
   checks inputs without opening a review or changing an approval.
+- `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
 - `verify --repo ROOT [--paths a,b] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.
 - `consume --repo ROOT [--base REF [--head REF] | --pr N]` retires the approval after the commit.

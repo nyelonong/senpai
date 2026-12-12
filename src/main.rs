@@ -6,6 +6,7 @@
 
 mod cli;
 mod commands;
+mod commit;
 mod diag;
 mod error;
 mod git;
@@ -174,6 +175,16 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
     let command = args.command.as_str();
     if matches!(command, "review-doc" | "verify-doc" | "consume-doc") {
         return dispatch_document(args, git, launcher);
+    }
+    if command == "gate" {
+        return commit::command_gate(git);
+    }
+    if command == "commit" {
+        let root = match args.value("--repo") {
+            Some(root) => root.clone(),
+            None => default_root()?,
+        };
+        return commit::command_commit(git, &request::normalize_root_str(&root)?, args.list("--message"));
     }
     if matches!(command, "review" | "preflight") {
         require_no_json_with_flags(args, &["--criterion", "--repo", "--paths", "--base", "--head", "--pr", "--guide", "--ui-screenshots"])?;

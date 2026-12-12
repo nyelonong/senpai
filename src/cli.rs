@@ -75,6 +75,25 @@ pub fn subcommands() -> Vec<Subcommand> {
             options: repository_options(true, false),
         },
         Subcommand {
+            name: "commit",
+            help: "commit exactly the approved state, then retire the approval",
+            options: vec![
+                opt("--repo", "ROOT", "a repository of the approval (default: the current worktree)"),
+                OptionSpec {
+                    name: "--message",
+                    metavar: "TEXT",
+                    append: true,
+                    required: true,
+                    help: "commit message; repeat it to give each repository its own, in the order of the review",
+                },
+            ],
+        },
+        Subcommand {
+            name: "gate",
+            help: "Git pre-commit hook: refuse a commit that senpai commit did not prepare",
+            options: vec![],
+        },
+        Subcommand {
             name: "consume",
             help: "record that an approval was spent by a commit",
             options: repository_options(false, true),

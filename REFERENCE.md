@@ -213,21 +213,39 @@ changes what the approval covers. They are guidance, not proof of the behavior.
 ## Verify and commit
 
 ```text
-review → approve → verify → stage owned files → inspect → commit → consume
+review → approve → senpai commit
                    ↑
           changed state? review again
 ```
 
 ```sh
-"$SENPAI" verify \
-  --repo "$TARGET" --paths src/example.py,tests/test_example.py
-git -C "$TARGET" add -- src/example.py tests/test_example.py
-git -C "$TARGET" diff --cached --name-only
-git -C "$TARGET" commit -m "Describe the verified change"
-"$SENPAI" consume --repo "$TARGET"
+"$SENPAI" commit --repo "$TARGET" --message "Describe the verified change"
 ```
 
-- **Stop on failure.** Verify immediately before staging; commit only the reviewed unit.
+`commit` takes the scope from the approval. It stages the reviewed files, commits
+every approved repository, checks that each commit holds the approved tree, and
+retires the approval. If a Git hook fails before the first commit, the index and
+the approval stay as they were. `verify` and `consume` remain for range and pull
+request reviews.
+
+To refuse every other commit in a folder, use Git 2.54 or later and add the gate to
+a global config file:
+
+```ini
+# ~/.config/git/config
+[includeIf "gitdir:~/work/"]
+	path = senpai-gate.inc
+
+# ~/.config/git/senpai-gate.inc
+[hook "senpai"]
+	event = pre-commit
+	command = senpai gate
+```
+
+The gate lets a cherry-pick, a revert, a rebase and a message-only amend pass.
+`git commit --no-verify` skips it, as it skips every pre-commit hook.
+
+- **Stop on failure.** A refused commit is a real difference from the approval.
 - Changed state requires another review, never a waived fingerprint check.
 - Local approval grants **no push, merge, deployment, recipient contact or publication authority**.
 - Read-only work needs no gate.
@@ -251,7 +269,7 @@ git -C "$TARGET" commit -m "Describe the verified change"
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Approval, or successful verify/consume |
+| `0` | Approval, or successful commit/verify/consume |
 | `1` | Non-approving decision or verification mismatch |
 | `2` | Error |
 

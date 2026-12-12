@@ -33,8 +33,8 @@ senpai review --criterion "Check this change and its tests" --repo "$(pwd -P)"
 ```
 
 Comment on any line and choose **Approve**, **Request changes**, or **Return to
-planning**. After approval, run `senpai verify` with the same repository and
-paths before staging. If the reviewed state changes, review it again.
+planning**. After approval, run `senpai commit --message "..."`: it commits exactly
+what you approved. If the reviewed state changes, review it again.
 
 ## Guided Diff
 
