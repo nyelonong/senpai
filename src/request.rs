@@ -15,6 +15,9 @@ pub struct Repository {
     pub base: Option<String>,
     pub head: Option<String>,
     pub pr: Option<String>,
+    /// Reviewed from the index. When set, `paths: None` selects nothing instead
+    /// of everything.
+    pub staged: Option<Vec<PyStr>>,
 }
 
 impl Repository {
@@ -32,7 +35,25 @@ impl Repository {
         if let Some(pr) = &self.pr {
             object.insert("pr", Value::from(pr.as_str()));
         }
+        if let Some(staged) = &self.staged {
+            object.insert("staged", Value::Array(staged.iter().map(Value::from).collect()));
+        }
         Value::Object(object)
+    }
+
+    fn check_staged_scope(self) -> Result<Self> {
+        let Some(staged) = &self.staged else {
+            return Ok(self);
+        };
+        if self.base.is_some() || self.pr.is_some() {
+            return Err(result_error("staged paths cannot be combined with base, head or pr"));
+        }
+        for path in self.paths.iter().flatten() {
+            if staged.iter().any(|s| covers(s, path) || covers(path, s)) {
+                return Err(result_error(format!("{} is in both paths and staged", path.display())));
+            }
+        }
+        Ok(self)
     }
 
     pub fn root_bytes(&self) -> Result<Vec<u8>> {
@@ -104,6 +125,11 @@ impl DocumentRequest {
     pub fn path_bytes(&self) -> Result<Vec<u8>> {
         encode_path(&self.path)
     }
+}
+
+pub fn covers(scope: &PyStr, path: &PyStr) -> bool {
+    let (scope, path) = (scope.as_wtf8(), path.as_wtf8());
+    path.strip_prefix(scope).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
 }
 
 fn result_error(message: impl Into<String>) -> Error {
@@ -224,7 +250,7 @@ pub fn normalize_repository(value: &Value) -> Result<Repository> {
         return Err(result_error("each repository needs a root path"));
     }
     let mut unknown: Vec<&PyStr> =
-        object.keys().filter(|k| !["root", "paths", "base", "head", "pr"].iter().any(|known| k == known)).collect();
+        object.keys().filter(|k| !["root", "paths", "base", "head", "pr", "staged"].iter().any(|known| k == known)).collect();
     if !unknown.is_empty() {
         unknown.sort();
         let names: Vec<String> = unknown.iter().map(|k| k.display()).collect();
@@ -239,13 +265,15 @@ pub fn normalize_repository(value: &Value) -> Result<Repository> {
     if pr.is_some() && base.is_some() {
         return Err(result_error("a repository pr cannot be combined with base or head"));
     }
-    Ok(Repository {
+    Repository {
         root: normalize_root(object.get("root"))?,
         paths: normalize_paths(object.get("paths"))?,
         base,
         head,
         pr,
-    })
+        staged: normalize_paths(object.get("staged"))?,
+    }
+    .check_staged_scope()
 }
 
 fn guide_text(item: &Value, name: &str, limit: usize) -> Result<Value> {
@@ -543,6 +571,9 @@ pub fn normalize_request(payload: &Value, require_review_fields: bool) -> Result
         _ => return Err(result_error("the review request needs at least one repository")),
     };
     let normalized: Vec<Repository> = repositories.iter().map(normalize_repository).collect::<Result<_>>()?;
+    if normalized.len() > 1 && normalized.iter().any(|r| r.staged.is_some()) {
+        return Err(result_error("staged paths are only allowed with exactly one repository"));
+    }
     let mut seen: Vec<&PyStr> = Vec::new();
     for repository in &normalized {
         if seen.contains(&&repository.root) {
@@ -568,25 +599,27 @@ pub fn parse_request_json(text: &PyStr, require_review_fields: bool) -> Result<R
     normalize_request(&payload, require_review_fields)
 }
 
-/// The revisions a command line selects; every one applies to a single root.
 #[derive(Clone, Debug, Default)]
-pub struct Revisions {
+pub struct Selection {
     pub base: Option<String>,
     pub head: Option<String>,
     pub pr: Option<String>,
+    pub staged: Option<Vec<PyStr>>,
 }
 
-pub fn scoped_repositories(roots: &[PyStr], paths: &Option<Vec<PyStr>>, revisions: &Revisions) -> Result<Vec<Repository>> {
+pub fn scoped_repositories(roots: &[PyStr], paths: &Option<Vec<PyStr>>, selection: &Selection) -> Result<Vec<Repository>> {
     roots
         .iter()
         .map(|root| {
-            Ok(Repository {
+            Repository {
                 root: normalize_root_str(root)?,
                 paths: paths.clone(),
-                base: revisions.base.clone(),
-                head: revisions.head.clone(),
-                pr: revisions.pr.clone(),
-            })
+                base: selection.base.clone(),
+                head: selection.head.clone(),
+                pr: selection.pr.clone(),
+                staged: selection.staged.clone(),
+            }
+            .check_staged_scope()
         })
         .collect()
 }

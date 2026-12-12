@@ -34,6 +34,7 @@ fn repository_options(paths: bool, required: bool) -> Vec<OptionSpec> {
     }];
     if paths {
         out.push(opt("--paths", "A,B", "comma-separated repository-relative scope (single --repo only)"));
+        out.push(opt("--staged", "A,B", "review only the staged part of these paths, alone or beside --paths (single --repo only)"));
     }
     out.push(opt("--base", "REF", "review changes since the merge base with REF (single --repo only)"));
     out.push(opt("--head", "REF", "end the reviewed range at commit REF instead of the working tree (needs --base)"));

@@ -251,7 +251,7 @@ fn read_for_highlighting(git: &dyn Git, root: &[u8], range: &Range, entry: &Stat
     if binary {
         return None;
     }
-    let raw = if range.head.is_some() {
+    let raw = if range.head.is_some() || entry.staged {
         if entry.mode_worktree != "100644" && entry.mode_worktree != "100755" {
             return None;
         }
@@ -289,6 +289,9 @@ fn collect_file_diffs(git: &dyn Git, repository: &Repository, range: &Range) -> 
             .with("added", added)
             .with("removed", removed)
             .with("lines", Value::Array(lines.iter().map(DiffLine::payload).collect()));
+        if entry.staged {
+            file.insert("staged", Value::Bool(true));
+        }
         if let Some(language) = language_for(&entry.path) {
             file.insert("language", Value::from(language));
         }
@@ -347,10 +350,12 @@ pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
             .as_ref()
             .filter(|p| !p.is_empty())
             .map(|p| Value::Array(p.iter().map(Value::from).collect()));
+        let staged = repository.staged.as_ref().map(|p| Value::Array(p.iter().map(Value::from).collect()));
         repositories.push(
             Object::new()
                 .with("root", &repository.root)
                 .with("paths", paths)
+                .with("staged", staged)
                 .with("range", range_payload(repository, &range))
                 .with("added", Value::Int(added))
                 .with("removed", Value::Int(removed))

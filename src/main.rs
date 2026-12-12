@@ -7,6 +7,7 @@
 mod cli;
 mod commands;
 mod commit;
+mod config;
 mod diag;
 mod error;
 mod git;
@@ -26,6 +27,7 @@ mod reviewer;
 mod screenshots;
 mod snapshot;
 mod tui;
+mod yaml;
 
 use std::process::ExitCode;
 
@@ -134,7 +136,12 @@ fn repositories_from_options(args: &Args) -> Result<Vec<Repository>> {
         }
         _ => None,
     };
-    request::scoped_repositories(&roots, &paths, &request::Revisions { base, head, pr })
+    let staged = match args.value("--staged") {
+        Some(_) if roots.len() > 1 => return Err(Error::Usage("--staged is only allowed with exactly one --repo".into())),
+        Some(raw) => normalize_paths(Some(&Value::Array(raw.split_byte(b',').into_iter().map(Value::Str).collect())))?,
+        None => None,
+    };
+    request::scoped_repositories(&roots, &paths, &request::Selection { base, head, pr, staged })
 }
 
 fn require_no_json_with_flags(args: &Args, names: &[&str]) -> Result<()> {
@@ -187,7 +194,7 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
         return commit::command_commit(git, &request::normalize_root_str(&root)?, args.list("--message"));
     }
     if matches!(command, "review" | "preflight") {
-        require_no_json_with_flags(args, &["--criterion", "--repo", "--paths", "--base", "--head", "--pr", "--guide", "--ui-screenshots"])?;
+        require_no_json_with_flags(args, &["--criterion", "--repo", "--paths", "--staged", "--base", "--head", "--pr", "--guide", "--ui-screenshots"])?;
         let request: ReviewRequest = if let Some(json) = args.value("--json") {
             request::parse_request_json(json, true)?
         } else {
@@ -234,7 +241,7 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
         });
     }
     let repositories = if let Some(json) = args.value("--json") {
-        require_no_json_with_flags(args, &["--repo", "--paths", "--base", "--head", "--pr"])?;
+        require_no_json_with_flags(args, &["--repo", "--paths", "--staged", "--base", "--head", "--pr"])?;
         request::parse_request_json(json, false)?.repositories
     } else {
         repositories_from_options(args)?

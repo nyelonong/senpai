@@ -55,6 +55,9 @@ pub fn review_snapshot(git: &dyn Git, request: &ReviewRequest, launcher: &str) -
     if ranged && launcher != HTML_REVIEWER {
         return Err(Error::Usage("range and pull request reviews require TASK_REVIEW_REVIEWER=html".into()));
     }
+    if request.repositories.iter().any(|r| r.staged.is_some()) && launcher != HTML_REVIEWER {
+        return Err(Error::Usage("--staged reviews require TASK_REVIEW_REVIEWER=html".into()));
+    }
     let snapshot = collect_snapshot(git, &request.repositories)?;
     if let Some(guide) = &request.guide {
         if launcher != HTML_REVIEWER {

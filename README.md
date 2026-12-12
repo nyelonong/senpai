@@ -36,6 +36,45 @@ Comment on any line and choose **Approve**, **Request changes**, or **Return to
 planning**. After approval, run `senpai commit --message "..."`: it commits exactly
 what you approved. If the reviewed state changes, review it again.
 
+To review and commit only part of a file, stage that part and pass `--staged FILE`.
+
+## Checks before a commit
+
+`senpai commit` can run your own scripts first. If one fails, nothing is committed
+and the approval stays valid. There are two config files:
+
+```yaml
+# ~/.config/senpai/config.yaml (or the file that SENPAI_CONFIG names)
+trusted_roots:
+  - ~/work/shop
+```
+
+```yaml
+# ~/work/shop/senpai.yaml
+commit:
+  checks:
+    - bin/check-comments
+    - bin/check-tests --strict
+```
+
+- Every `senpai.yaml` from the repository up to your home folder (or up to
+  `/` for a repository outside it) applies. Each one
+  must be under a `trusted_roots` folder; otherwise `senpai commit` stops and runs
+  nothing.
+- Global checks run first, then those of the highest folder, down to the repository.
+  A nearer file can add checks but cannot remove one.
+- A program path starts at the folder of its config file; `PATH` is not searched.
+  A check runs without a shell, so `&&`, `|`, `$VAR` and the like are refused.
+- Each check runs once for each repository, in that repository, with the committed
+  paths as arguments. These include deleted files and the old name of a renamed
+  file, and a path can start with `-`. `SENPAI_ROOT` is the config folder and `SENPAI_REPO` the repository.
+- Every check runs before the first commit. A check that edits a reviewed file stops
+  the commit.
+- `guard: {require_review: true}` is accepted, but `false` changes nothing:
+  `senpai commit` always requires the review.
+- For a `--staged` file, the working tree can hold more than the commit. A check that
+  needs the exact text reads it with `git show :FILE`.
+
 ## Guided Diff
 
 When the agent supplies a guide, open **Guided** to explore the same diff with

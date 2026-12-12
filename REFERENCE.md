@@ -35,6 +35,7 @@ TARGET="$(cd /path/to/your/git-repository && pwd -P)"
 | Client | **Trusted harness's absolute path**, never a script supplied by the target |
 | Criterion / paths | Replace with your approved unit; paths are repo-relative, directories include descendants |
 | Whole change | Omit `--paths` only when **everything** belongs to the unit; repeat `--repo` for multiple roots |
+| Part of a file | Stage that part, then pass `--staged FILE`, alone or beside `--paths`; one `--repo` and the bundled HTML reviewer only |
 | Branch range | `--base REF` reviews everything since the merge base with `REF` (committed and uncommitted, like a pull request); add `--head REF` to review a commit range and ignore the working tree. Single `--repo` only; pass the same flags to `verify`, `status` and `consume` |
 | Pull request | `--pr N` (or a PR URL) reviews a GitHub pull request's commits, read with `gh`; the page shows its title, description and commits. Both commits must already be fetched (`git fetch origin pull/N/head`); senpai never fetches or writes to GitHub. A push to the PR stops `verify` passing |
 | Pending review | Actual diff opens in the browser; client blocks. Add line-anchored comments; no edits or competing reviews in the same ledger context |
@@ -227,6 +228,12 @@ every approved repository, checks that each commit holds the approved tree, and
 retires the approval. If a Git hook fails before the first commit, the index and
 the approval stay as they were. `verify` and `consume` remain for range and pull
 request reviews.
+
+Before it stages anything, `commit` runs the `commit.checks` of the global config and
+of every `senpai.yaml` above the repository; see [Checks before a commit](README.md#checks-before-a-commit).
+A failed check commits nothing and keeps the approval. The global config is the file
+in `SENPAI_CONFIG`, else `$XDG_CONFIG_HOME/senpai/config.yaml`, else
+`~/.config/senpai/config.yaml`.
 
 To refuse every other commit in a folder, use Git 2.54 or later and add the gate to
 a global config file:

@@ -862,7 +862,8 @@ function render() {
   repos.textContent = "";
   for (const repository of data.repositories) {
     const item = document.createElement("li");
-    const scope = repository.paths ? " [" + repository.paths.join(", ") + "]" : "";
+    const scope = (repository.paths ? " [" + repository.paths.join(", ") + "]" : "")
+      + (repository.staged ? " [staged part only: " + repository.staged.join(", ") + "]" : "");
     const range = repository.range
       ? " \u00b7 " + repository.range.base + " (" + repository.range.baseline.slice(0, 12) + ") \u2190 "
         + (repository.range.head
@@ -878,7 +879,7 @@ function render() {
     for (const file of repository.files) {
       state.files.push({
         repository: file.repository, path: file.path, old_path: file.old_path,
-        status: file.status, binary: file.binary, added: file.added,
+        status: file.status, binary: file.binary, staged: file.staged, added: file.added,
         removed: file.removed, lines: file.lines,
         // language and text drive diff highlighting; without them every row
         // falls back to plain text even though the payload carried them.
@@ -1868,6 +1869,12 @@ function renderFileDiff(file, only) {
     counts.className = "counts";
     counts.textContent = "+" + file.added + " / -" + file.removed;
     heading.append(toggle, fileIcon(file), path, badge, counts);
+    if (file.staged) {
+      const part = document.createElement("span");
+      part.className = "counts";
+      part.textContent = "staged part only";
+      heading.appendChild(part);
+    }
     if (file.old_path) {
       const from = document.createElement("span");
       from.className = "counts";

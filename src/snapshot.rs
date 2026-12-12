@@ -16,7 +16,7 @@ use crate::git::{self, Git};
 use crate::github::PullRequest;
 use crate::os;
 use crate::pystr::PyStr;
-use crate::request::{encode_path, Repository};
+use crate::request::{covers, encode_path, Repository};
 
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -27,6 +27,8 @@ pub enum EntryKind {
     Rename,
     /// A file a range review finds absent from its baseline.
     Added,
+    /// `git diff --cached --raw` gives a conflict the modes of a deletion.
+    Unmerged,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,8 +39,10 @@ pub struct StatusEntry {
     pub mode_head: PyStr,
     pub mode_index: PyStr,
     pub mode_worktree: PyStr,
-    /// The new side's blob id, known only for a range that ends at a commit.
+    /// The new side's blob id, known only for a range that ends at a commit
+    /// and for a staged entry.
     pub blob: String,
+    pub staged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +53,7 @@ pub struct FileSnapshot {
     pub old_mode: PyStr,
     pub content_hash: String,
     pub patch_hash: String,
+    pub staged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +106,7 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
         mode_index: fields[idx].clone(),
         mode_worktree: fields[wt].clone(),
         blob: String::new(),
+        staged: false,
     };
     while index < records.len() {
         let record = records[index];
@@ -118,6 +124,7 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
                 mode_index: PyStr::new(),
                 mode_worktree: PyStr::new(),
                 blob: String::new(),
+                staged: false,
             });
         } else if text.starts_with("1 ") {
             let fields = split_fixed_fields(&text, 8)
@@ -145,11 +152,7 @@ pub fn matches_scope(path: &PyStr, scope: &Option<Vec<PyStr>>) -> bool {
     match scope {
         None => true,
         Some(paths) if paths.is_empty() => true,
-        Some(paths) => paths.iter().any(|s| {
-            let p = path.as_wtf8();
-            let s = s.as_wtf8();
-            p == s || (p.len() > s.len() && p.starts_with(s) && p[s.len()] == b'/')
-        }),
+        Some(paths) => paths.iter().any(|s| covers(s, path)),
     }
 }
 
@@ -302,9 +305,12 @@ pub fn entry_patch(git: &dyn Git, root: &[u8], range: &Range, entry: &StatusEntr
         return synthesize_added_patch(&entry.path, mode_for_path(&absolute), &data);
     }
     let mut args = git::args(&["diff", "--no-ext-diff", "--no-textconv", "--find-renames"]);
-    if range.from_base {
+    if range.from_base || entry.staged {
         args.splice(0..0, git::args(&["--literal-pathspecs"]));
         args.push("--ignore-submodules=none".into());
+    }
+    if entry.staged {
+        args.push("--cached".into());
     }
     args.push(range.baseline.as_str().into());
     if let Some(head) = &range.head {
@@ -317,8 +323,9 @@ pub fn entry_patch(git: &dyn Git, root: &[u8], range: &Range, entry: &StatusEntr
 
 /// What a repository review compares: the baseline commit, and the commit it
 /// ends at, or the working tree when `head` is `None`. `from_base` marks a
-/// range given with a base; only those read paths literally and show
-/// submodule changes, so default fingerprints stay as they were.
+/// range given with a base. Those ranges and staged entries read paths
+/// literally and show submodule changes; the default review does not, so its
+/// fingerprints stay as they were.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Range {
     pub baseline: String,
@@ -359,6 +366,12 @@ fn merge_base(git: &dyn Git, root: &[u8], base: &str, head: &str) -> Result<Stri
 /// the merge base of the base and the head (or `HEAD`), as a pull request
 /// diff uses; a revision that does not resolve is an error.
 pub fn resolve_range(git: &dyn Git, root: &[u8], repository: &Repository) -> Result<Range> {
+    // Git lists changes relative to the top level but reads paths relative to
+    // the root, so a subfolder would show an empty diff for a real change.
+    let above = git::run(git, root, &["rev-parse", "--show-cdup"])?;
+    if !above.trim_ascii().is_empty() {
+        return Err(Error::Usage(format!("{} is not the top folder of its Git worktree", repository.root.display())));
+    }
     let Some(base) = &repository.base else {
         if let Some(pr) = &repository.pr {
             return resolve_pull_request(git, root, pr);
@@ -429,6 +442,7 @@ pub fn parse_raw_diff(data: &[u8]) -> Result<Vec<StatusEntry>> {
                 (EntryKind::Rename, Some(original), next()?)
             }
             b'A' => (EntryKind::Added, None, next()?),
+            b'U' => (EntryKind::Unmerged, None, next()?),
             _ => (EntryKind::Tracked, None, next()?),
         };
         entries.push(StatusEntry {
@@ -439,6 +453,7 @@ pub fn parse_raw_diff(data: &[u8]) -> Result<Vec<StatusEntry>> {
             mode_index: field(1),
             mode_worktree: field(1),
             blob: String::from_utf8_lossy(fields[3]).into_owned(),
+            staged: false,
         });
     }
     Ok(entries)
@@ -448,6 +463,9 @@ pub fn parse_raw_diff(data: &[u8]) -> Result<Vec<StatusEntry>> {
 /// fingerprints stay as they were, and a raw diff from the baseline when a
 /// base is given, so committed changes are included.
 pub fn range_entries(git: &dyn Git, repository: &Repository, range: &Range) -> Result<Vec<StatusEntry>> {
+    if let Some(staged) = &repository.staged {
+        return partial_entries(git, repository, staged, &range.baseline);
+    }
     if !range.from_base {
         return selected_entries(git, repository);
     }
@@ -483,9 +501,54 @@ pub fn range_entries(git: &dyn Git, repository: &Repository, range: &Range) -> R
     Ok(selected)
 }
 
+fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], baseline: &str) -> Result<Vec<StatusEntry>> {
+    let root = repository.root_bytes()?;
+    let in_staged = |path: &PyStr| staged.iter().any(|s| covers(s, path));
+    let mut entries = if repository.paths.is_some() { selected_entries(git, repository)? } else { Vec::new() };
+    if let Some(entry) = entries.iter().find(|e| e.original_path.as_ref().is_some_and(in_staged)) {
+        return Err(Error::Result(format!(
+            "{} is renamed from a path in --staged; name both sides in --paths or both in --staged",
+            entry.path.display()
+        )));
+    }
+    let (changes, others): (Vec<StatusEntry>, Vec<StatusEntry>) =
+        raw_changes(git, &root, &["--cached", baseline])?.into_iter().partition(|e| in_staged(&e.path));
+    if let Some(path) = staged.iter().find(|s| !changes.iter().any(|e| covers(s, &e.path))) {
+        return Err(Error::Result(format!("{} has no staged changes in {}", path.display(), repository.root.display())));
+    }
+    if let Some(entry) = changes.iter().find(|e| e.kind == EntryKind::Unmerged) {
+        return Err(Error::Result(format!("{} has merge conflicts; resolve and stage it first", entry.path.display())));
+    }
+    let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
+    if let Some(entry) = others.iter().find(|e| !is_reviewed(e, sides())) {
+        return Err(Error::Result(format!(
+            "{} is staged in {} but is not part of the review; unstage it or name it in --staged",
+            entry.path.display(),
+            repository.root.display()
+        )));
+    }
+    entries.extend(changes.into_iter().map(|e| StatusEntry { staged: true, ..e }));
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+pub fn raw_changes(git: &dyn Git, root: &[u8], compare: &[&str]) -> Result<Vec<StatusEntry>> {
+    let mut args = git::args(&["diff", "--raw", "-z", "--no-abbrev", "--no-ext-diff", "--no-renames", "--ignore-submodules=none"]);
+    args.extend(git::args(compare));
+    args.push("--".into());
+    parse_raw_diff(&git.run(root, &args, &[0])?)
+}
+
+/// Whether a raw change is one of the reviewed `(path, old path)` pairs. The
+/// source of a copy is an old path too, and only its removal was shown.
+pub fn is_reviewed<'a>(change: &StatusEntry, mut sides: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> bool {
+    let removed = !non_zero(&change.mode_worktree);
+    sides.any(|(path, old)| *path == change.path || (removed && old == Some(&change.path)))
+}
+
 /// Content identity for a file at a commit: the blob id and mode pin it, and
 /// a deleted file has none, as a missing working path has none.
-fn committed_content_hash(entry: &StatusEntry) -> String {
+pub fn committed_content_hash(entry: &StatusEntry) -> String {
     if !non_zero(&entry.mode_worktree) {
         return String::new();
     }
@@ -501,6 +564,18 @@ fn committed_content_hash(entry: &StatusEntry) -> String {
 /// head, so it can never share a fingerprint with a working-tree review.
 pub fn fingerprint_range(head: &str, inner: &str) -> String {
     sha256_hex(format!("senpai-range-v1\0{head}\0{inner}").as_bytes())
+}
+
+/// A review with staged paths hashes under its own label and binds their
+/// names, so it can never share a fingerprint with a working-tree review.
+fn fingerprint_staged(staged: &[PyStr], inner: &str) -> Result<String> {
+    let mut data = b"senpai-staged-v1\0".to_vec();
+    for path in staged {
+        data.extend(encode_path(path)?);
+        data.push(0);
+    }
+    data.extend_from_slice(inner.as_bytes());
+    Ok(sha256_hex(&data))
 }
 
 pub fn resolve_baseline(git: &dyn Git, root: &[u8]) -> Result<String> {
@@ -577,7 +652,7 @@ pub fn collect_repository(git: &dyn Git, repository: &Repository) -> Result<Repo
     let mut files = Vec::new();
     for entry in range_entries(git, repository, &range)? {
         let patch = entry_patch(git, &root, &range, &entry)?;
-        let (mode, old_mode, content_hash) = if range.head.is_some() {
+        let (mode, old_mode, content_hash) = if range.head.is_some() || entry.staged {
             let old_mode = if non_zero(&entry.mode_head) { entry.mode_head.clone() } else { PyStr::new() };
             (entry.mode_worktree.clone(), old_mode, committed_content_hash(&entry))
         } else {
@@ -592,12 +667,14 @@ pub fn collect_repository(git: &dyn Git, repository: &Repository) -> Result<Repo
             old_mode,
             content_hash,
             patch_hash: sha256_hex(&patch),
+            staged: entry.staged,
         });
     }
     let inner = fingerprint_repository(&repository.root, &range.baseline, &repository.paths, &files)?;
-    let fingerprint = match &range.head {
-        Some(head) => fingerprint_range(head, &inner),
-        None => inner,
+    let fingerprint = match (&range.head, &repository.staged) {
+        (Some(head), _) => fingerprint_range(head, &inner),
+        (None, Some(staged)) => fingerprint_staged(staged, &inner)?,
+        (None, None) => inner,
     };
     Ok(RepositorySnapshot {
         root: repository.root.clone(),
@@ -638,6 +715,7 @@ mod fingerprint_tests {
             old_mode: old_mode.into(),
             content_hash: content.into(),
             patch_hash: patch.into(),
+            staged: false,
         }
     }
 

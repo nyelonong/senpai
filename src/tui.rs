@@ -172,11 +172,12 @@ fn diff_rows(payload: &Object) -> Vec<Row> {
             let path = file.get("path").and_then(Value::as_pystr).cloned().unwrap_or_default();
             let old = text(file, "old_path");
             let name = if old.is_empty() { clean(&path.display()) } else { format!("{old} → {}", clean(&path.display())) };
+            let part = if matches!(file.get("staged"), Some(Value::Bool(true))) { " (staged part)" } else { "" };
             rows.push(Row {
                 kind: RowKind::File,
                 gutter: String::new(),
                 text: format!(
-                    "{} {name}  +{} −{}",
+                    "{} {name}{part}  +{} −{}",
                     text(file, "status"),
                     int(file, "added").unwrap_or(0),
                     int(file, "removed").unwrap_or(0)

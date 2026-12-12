@@ -45,6 +45,7 @@ pub const HOME_ENV: &str = "SENPAI_HOME";
 pub const SERVE_IDLE_ENV: &str = "SENPAI_SERVE_IDLE";
 pub const SURFACE_ENV: &str = "SENPAI_SURFACE";
 pub const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
+pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 pub const REX_ENV: [&str; 2] = ["REX_SESSION", "REX_BLOCK"];
 pub const TERN_ENV: &str = "TERN_PANE";
 
@@ -72,7 +73,7 @@ pub fn isolate(command: &mut Command) -> &mut Command {
     for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV, &LAUNCHER_ENV]) {
         command.env_remove(name);
     }
-    command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none");
+    command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(CONFIG_ENV, "/dev/null");
     for (name, value) in GIT_ENV {
         command.env(name, value);
     }

@@ -4,9 +4,11 @@
 //! state.
 
 use std::fs;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 
 use crate::commands::emit;
+use crate::config::{Check, Config};
 use crate::error::{os_error, Error, Result};
 use crate::git::{self, Git};
 use crate::json::{Object, Value};
@@ -14,7 +16,10 @@ use crate::ledger::{self, approval_state, Entry};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
-use crate::snapshot::{absolute_path, collect_snapshot, hash_working_path, RepositorySnapshot};
+use crate::snapshot::{
+    absolute_path, collect_snapshot, committed_content_hash, hash_working_path, is_reviewed, raw_changes, FileSnapshot,
+    RepositorySnapshot, StatusEntry,
+};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
 const PASS_NAME: &str = "senpai-commit-tree";
@@ -67,6 +72,29 @@ fn refuse(reason: String) -> Result<i32> {
     Ok(EXIT_NOT_APPROVED)
 }
 
+fn paths_of<'a>(files: impl Iterator<Item = &'a FileSnapshot>) -> Result<Vec<Vec<u8>>> {
+    files.flat_map(|f| f.old_path.iter().chain([&f.path])).map(encode_path).collect()
+}
+
+/// Reads every config before the first check starts, so a refused config runs
+/// nothing. False when no check is configured.
+fn run_checks(snapshots: &[RepositorySnapshot]) -> Result<bool> {
+    let config = Config::load()?;
+    let mut runs: Vec<(Vec<u8>, Vec<OsString>, Vec<Check>)> = Vec::new();
+    for snapshot in snapshots.iter().filter(|s| !s.files.is_empty()) {
+        let root = encode_path(&snapshot.root)?;
+        let checks = config.checks_for(os::os_path(&root))?;
+        let paths = paths_of(snapshot.files.iter())?.into_iter().map(os::os_string).collect();
+        runs.push((root, paths, checks));
+    }
+    for (root, paths, checks) in &runs {
+        for check in checks {
+            check.run(os::os_path(root), paths)?;
+        }
+    }
+    Ok(runs.iter().any(|(_, _, checks)| !checks.is_empty()))
+}
+
 struct Prepared<'a> {
     root: Vec<u8>,
     snapshot: &'a RepositorySnapshot,
@@ -88,37 +116,69 @@ impl<'a> Prepared<'a> {
         })
     }
 
-    fn paths(&self) -> Result<Vec<Vec<u8>>> {
-        self.snapshot.files.iter().flat_map(|f| f.old_path.iter().chain([&f.path])).map(encode_path).collect()
+    fn unreviewed(&self, changes: &[StatusEntry]) -> Option<String> {
+        let sides = || self.snapshot.files.iter().map(|f| (&f.path, f.old_path.as_ref()));
+        changes.iter().find(|change| !is_reviewed(change, sides())).map(|change| change.path.display())
     }
 
     fn check_staged(&self, git: &dyn Git) -> Result<()> {
-        let reviewed = self.paths()?;
-        let baseline = self.snapshot.baseline.as_str();
-        let staged = git::run(git, &self.root, &["diff", "--cached", "--name-only", "--no-renames", "-z", baseline])?;
-        let outside = staged.split(|&b| b == 0).find(|path| !path.is_empty() && !reviewed.iter().any(|r| r == path));
-        match outside {
+        match self.unreviewed(&raw_changes(git, &self.root, &["--cached", &self.snapshot.baseline])?) {
             None => Ok(()),
             Some(path) => Err(Error::Result(format!(
-                "{} is staged in {} but is not part of the approval; unstage it first",
-                PyStr::decode_surrogateescape(path).display(),
+                "{path} is staged in {} but is not part of the approval; unstage it first",
                 self.snapshot.root.display()
             ))),
         }
     }
 
     fn stage(&self, git: &dyn Git) -> Result<String> {
-        for paths in self.paths()?.chunks(PATHS_PER_CALL) {
-            let mut args = git::args(&["update-index", "--add", "--remove", "--replace", "--"]);
-            args.extend(paths.iter().map(|path| os::os_string(path.clone())));
-            git.run(&self.root, &args, &[0])?;
+        // A file that is back at the old path of a rename is a change nobody
+        // reviewed, unless it has its own entry, so only an absent one is staged.
+        let mut gone = Vec::new();
+        for old in self.working_files().filter_map(|f| f.old_path.as_ref()) {
+            if fs::symlink_metadata(os::os_path(&absolute_path(&self.root, old)?)).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                gone.push(encode_path(old)?);
+            }
         }
-        for file in &self.snapshot.files {
+        let present = self.working_files().map(|f| encode_path(&f.path)).collect::<Result<Vec<_>>>()?;
+        for (options, paths) in [(&["--force-remove"][..], gone), (&["--add", "--remove", "--replace"][..], present)] {
+            for paths in paths.chunks(PATHS_PER_CALL) {
+                let mut args = git::args(&["update-index"]);
+                args.extend(git::args(options));
+                args.push("--".into());
+                args.extend(paths.iter().map(|path| os::os_string(path.clone())));
+                git.run(&self.root, &args, &[0])?;
+            }
+        }
+        for file in self.working_files() {
             if hash_working_path(&absolute_path(&self.root, &file.path)?)? != file.content_hash {
                 return Err(Error::Result(format!("{} changed while it was staged; review it again", file.path.display())));
             }
         }
-        Ok(line(&git::run(git, &self.root, &["write-tree"])?))
+        let tree = line(&git::run(git, &self.root, &["write-tree"])?);
+        self.check_tree(git, &tree)?;
+        Ok(tree)
+    }
+
+    /// Compares the written tree, because the index can still change after this check.
+    fn check_tree(&self, git: &dyn Git, tree: &str) -> Result<()> {
+        let changes = raw_changes(git, &self.root, &[&self.snapshot.baseline, tree])?;
+        if let Some(path) = self.unreviewed(&changes) {
+            return Err(Error::Result(format!(
+                "the commit would also change {path} in {}, which is not part of the approval; review it too",
+                self.snapshot.root.display()
+            )));
+        }
+        for file in self.snapshot.files.iter().filter(|f| f.staged) {
+            if !changes.iter().any(|c| c.path == file.path && committed_content_hash(c) == file.content_hash) {
+                return Err(Error::Result(format!("the staged part of {} changed; review it again", file.path.display())));
+            }
+        }
+        Ok(())
+    }
+
+    fn working_files(&self) -> impl Iterator<Item = &FileSnapshot> {
+        self.snapshot.files.iter().filter(|f| !f.staged)
     }
 
     fn commit(&self, git: &dyn Git, message: &PyStr) -> Result<(String, bool)> {
@@ -153,11 +213,17 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         .collect::<Result<_>>()?;
     let snapshot = collect_snapshot(git, &repositories)?;
     let ledgers = ledger::ledger_paths(git, &repositories)?;
-    for (repository, path) in repositories.iter().zip(&ledgers) {
-        let (approved, reason) = approval_state(newest_for(path, &repository.root)?.as_ref(), &snapshot.fingerprint);
-        if !approved {
-            return refuse(reason);
+    let missing_approval = || -> Result<Option<String>> {
+        for (repository, path) in repositories.iter().zip(&ledgers) {
+            let (approved, reason) = approval_state(newest_for(path, &repository.root)?.as_ref(), &snapshot.fingerprint);
+            if !approved {
+                return Ok(Some(reason));
+            }
         }
+        Ok(None)
+    };
+    if let Some(reason) = missing_approval()? {
+        return refuse(reason);
     }
     if repositories.iter().any(|r| r.base.is_some() || r.pr.is_some()) {
         return Err(Error::Usage("the approval covers a commit range, not only uncommitted changes; commit it by hand".into()));
@@ -167,6 +233,14 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
             "commit needs one --message, or one for each of the {} approved repositories",
             repositories.len()
         )));
+    }
+    if run_checks(&snapshot.repositories)? {
+        if collect_snapshot(git, &repositories)?.fingerprint != snapshot.fingerprint {
+            return refuse("a commit check changed the reviewed state; review it again".into());
+        }
+        if let Some(reason) = missing_approval()? {
+            return refuse(format!("the approval ended while the checks ran: {reason}"));
+        }
     }
     let prepared: Vec<(usize, Prepared)> = snapshot
         .repositories

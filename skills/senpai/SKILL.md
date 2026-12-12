@@ -187,6 +187,14 @@ the captured state.
   stages exactly the reviewed files, commits each approved repository and retires
   the approval. Do not stage files, or run `verify` or `consume`, around it. Give
   one `--message` for all repositories, or one for each in the order of the review.
+- If a file also holds changes that are not yours, stage only your part
+  (`git add -p`) and review it with `--staged FILE`, alone or beside `--paths` for
+  whole files. The review shows the staged part, and `commit` commits that part and
+  leaves the rest of the file uncommitted. Do not stage the file again after approval.
+- `commit` first runs the `commit.checks` of the global config and of every
+  `senpai.yaml` above the repository. A failed check commits nothing and keeps the approval; fix the cause,
+  then review again if the fix changed a reviewed file. Never edit a config or set
+  `SENPAI_CONFIG` to get past a check.
 - Exit 1 means that the state is not the approved one. Any change to the reviewed
   paths since approval causes it; that failure is real and must be re-reviewed,
   not waived. If you staged new files after the approval,
@@ -238,14 +246,14 @@ chat fallback is permitted; a supported replacement requires explicit authorizat
 
 The client is the installed `senpai` binary, never a script in the repository under review. Call it by its absolute path (usually `~/.local/bin/senpai` or `~/.cargo/bin/senpai`, expanded; `command -v senpai` finds it); `senpai` below means that path.
 
-- `review --criterion TEXT --repo ROOT [--paths a,b] [--base REF [--head REF] | --pr N] --recovery-dir PATH`
+- `review --criterion TEXT --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N] --recovery-dir PATH`
   opens the review, retains client-owned artifacts, and waits for a human decision.
 - `review-doc --criterion TEXT --doc PATH --recovery-dir PATH` does the same for
   the technical plan.
-- `preflight --criterion TEXT --repo ROOT [--paths a,b] [--base REF [--head REF] | --pr N] [--guide PATH]`
+- `preflight --criterion TEXT --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N] [--guide PATH]`
   checks inputs without opening a review or changing an approval.
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
-- `verify --repo ROOT [--paths a,b] [--base REF [--head REF] | --pr N]` checks the recorded
+- `verify --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.
 - `consume --repo ROOT [--base REF [--head REF] | --pr N]` retires the approval after the commit.
 
@@ -256,6 +264,10 @@ alone; the working tree is ignored. Both need a single `--repo`. Pass the same
 range flags to every later command. An approval is bound to the resolved merge
 base, head commit and content, not to the ref names: a ref that moves so either
 commit changes no longer verifies.
+
+`--staged c,d` reviews the staged changes of those paths. Without `--paths`, nothing
+else is in the review. It needs a single `--repo` and the bundled HTML reviewer, and
+cannot be combined with a range.
 
 `--pr N` (or a pull request URL) reviews a GitHub pull request: `gh pr view`
 gives its base and head commits, which are reviewed as a commit range, and the

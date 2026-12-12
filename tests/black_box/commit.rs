@@ -20,6 +20,23 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_review_in_another_worktree_does_not_hide_the_approval", a_review_in_another_worktree_does_not_hide_the_approval),
     ("gate_allows_only_senpai_commit", gate_allows_only_senpai_commit),
     ("gate_allows_replays_and_message_changes", gate_allows_replays_and_message_changes),
+    ("runs_project_commit_checks_with_repo_env_and_paths", runs_project_commit_checks_with_repo_env_and_paths),
+    ("failed_commit_check_commits_nothing_and_keeps_approval", failed_commit_check_commits_nothing_and_keeps_approval),
+    ("refuses_untrusted_project_config", refuses_untrusted_project_config),
+    ("global_checks_run_before_project_checks_and_cannot_be_dropped", global_checks_run_before_project_checks_and_cannot_be_dropped),
+    ("staged_review_and_commit_keeps_unstaged_part_and_passes_gate", staged_review_and_commit_keeps_unstaged_part_and_passes_gate),
+    ("staged_refuses_extra_empty_modified_and_unscoped", staged_refuses_extra_empty_modified_and_unscoped),
+    ("a_check_that_edits_reviewed_files_or_the_index_stops_the_commit", a_check_that_edits_reviewed_files_or_the_index_stops_the_commit),
+    ("staged_folder_holds_additions_deletions_and_renames", staged_folder_holds_additions_deletions_and_renames),
+    ("staged_refuses_conflicts_and_half_renames", staged_refuses_conflicts_and_half_renames),
+    ("a_hook_that_restages_a_staged_part_is_reported", a_hook_that_restages_a_staged_part_is_reported),
+    ("an_approval_revoked_by_the_checks_is_not_committed", an_approval_revoked_by_the_checks_is_not_committed),
+    ("a_file_back_at_a_renamed_path_is_not_committed_unseen", a_file_back_at_a_renamed_path_is_not_committed_unseen),
+    ("every_project_config_above_the_repository_applies", every_project_config_above_the_repository_applies),
+    ("refuses_a_staged_change_to_a_copied_file", refuses_a_staged_change_to_a_copied_file),
+    ("refuses_a_folder_that_replaces_an_unreviewed_file", refuses_a_folder_that_replaces_an_unreviewed_file),
+    ("refuses_a_subfolder_as_the_repository", refuses_a_subfolder_as_the_repository),
+    ("refuses_to_skip_a_global_config_it_cannot_locate", refuses_to_skip_a_global_config_it_cannot_locate),
 ];
 
 struct Case {
@@ -56,6 +73,22 @@ impl Case {
         }
         args.extend(extra);
         let result = self.client(&args, APPROVE);
+        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    }
+
+    fn approve_on_page(&self, args: &[&str]) {
+        let root = s(&self.root);
+        let mut all = vec!["review", "--criterion", "ship it", "--repo", &root];
+        all.extend(args);
+        let url_file = self.tmp.path().join("review-url.txt");
+        let _ = std::fs::remove_file(&url_file);
+        let mut command = senpai(all);
+        command.env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "1").env(URL_FILE_ENV, &url_file).env(TIMEOUT_ENV, "60");
+        let child = spawn(&mut command);
+        let url = wait_for_line(&url_file, 15.0);
+        let answer = post(&format!("{url}api/decision"), &json!({"decision": "approve", "annotations": []}));
+        assert_eq!(answer.status, 204, "{}", answer.text());
+        let result = finish(child, 30);
         assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
     }
 
@@ -287,4 +320,524 @@ fn gate_allows_replays_and_message_changes() {
     let merged = case.commit(&case.root, &["merge side"]);
     assert_eq!(merged.code, EXIT_OK, "{}", merged.stderr);
     assert_eq!(git(&case.root, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
+}
+
+fn client_with_config(args: &[&str], result: &str, fake_rdg: &Path, config: &Path) -> Run {
+    let mut command = senpai(args);
+    command
+        .env(LAUNCHER_ENV, fake_rdg)
+        .env(TIMEOUT_ENV, "60")
+        .env("STUB_RESULT", result)
+        .env(CONFIG_ENV, config);
+    run(&mut command)
+}
+
+fn html_review_payload(base: &Path, request: &Value) -> Value {
+    let url_file = base.join("html-url.txt");
+    let mut command = reviewer(["--review", &request.to_string()]);
+    command.env(NO_BROWSER_ENV, "1").env(URL_FILE_ENV, &url_file);
+    let mut child = spawn(&mut command);
+    let url = wait_for_line(&url_file, 15.0);
+    let response = get(&format!("{url}api/review"));
+    assert_eq!(response.status, 200);
+    let payload = response.json();
+    let _ = child.kill();
+    let _ = child.wait();
+    payload
+}
+
+fn runs_project_commit_checks_with_repo_env_and_paths() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("ws");
+    let repo = make_repo(&ws.join("worktrees/task"), "repo");
+    write(&repo.join("a.py"), "print('two')\n");
+    write(&repo.join("with space.txt"), "spaced\n");
+    write(&repo.join("other/b.txt"), "keep dirty\n");
+
+    let log_file = tmp.path().join("check.log");
+    let check_script = ws.join("bin/check-args");
+    script(
+        &check_script,
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\n{{\n  printf 'cwd=%s\\n' \"$(pwd -P)\"\n  printf 'root=%s\\n' \"$SENPAI_ROOT\"\n  printf 'repo=%s\\n' \"$SENPAI_REPO\"\n  for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done\n}} > {}\necho 'info: check ran'\n",
+            shell_quote(&s(&log_file))
+        ),
+    );
+    write(
+        &ws.join("senpai.yaml"),
+        "guard:\n  require_review: true\ncommit:\n  checks:\n    - bin/check-args\n",
+    );
+    let global = tmp.path().join("global.yaml");
+    write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
+
+    let approve = client_with_config(
+        &["review", "--criterion", "ship it", "--repo", &s(&repo), "--paths", "a.py,with space.txt"],
+        APPROVE,
+        &fake_rdg,
+        &global,
+    );
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+
+    let result = client_with_config(
+        &["commit", "--repo", &s(&repo), "--message", "feat: checked"],
+        APPROVE,
+        &fake_rdg,
+        &global,
+    );
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(result.json()["state"], json!("consumed"));
+    assert!(result.stderr.contains("info: check ran"), "{}", result.stderr);
+
+    let recorded = read(&log_file);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!("cwd={}", repo.display()),
+            format!("root={}", ws.display()),
+            format!("repo={}", repo.display()),
+            "arg=a.py".to_string(),
+            "arg=with space.txt".to_string(),
+        ]
+    );
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD"]), "a.py\nwith space.txt\n");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), " M other/b.txt\n");
+}
+
+fn failed_commit_check_commits_nothing_and_keeps_approval() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("ws");
+    let repo1 = make_repo(&ws, "repo1");
+    let repo2 = make_repo(&ws, "repo2");
+    write(&repo1.join("a.py"), "print('one-next')\n");
+    write(&repo2.join("a.py"), "print('two-next')\n");
+
+    let check = ws.join("bin/check");
+    script(&check, "#!/bin/bash\necho \"bad claim in $SENPAI_REPO\" >&2\nexit 1\n");
+    write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - bin/check\n");
+    let global = tmp.path().join("global.yaml");
+    write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
+
+    let approve1 = client_with_config(&["review", "--criterion", "one", "--repo", &s(&repo1)], APPROVE, &fake_rdg, &global);
+    assert_eq!(approve1.code, EXIT_OK, "{}", approve1.stderr);
+    let before1 = (head(&repo1), status(&repo1));
+    let failed1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_rdg, &global);
+    assert_eq!(failed1.code, EXIT_ERROR, "{}", failed1.stdout);
+    assert!(failed1.stderr.contains("bad claim"), "{}", failed1.stderr);
+    assert_eq!((head(&repo1), status(&repo1)), before1);
+    assert_eq!(last_state(&repo1), json!("approved"));
+
+    script(&check, "#!/bin/bash\nexit 0\n");
+    let ok1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_rdg, &global);
+    assert_eq!(ok1.code, EXIT_OK, "{}", ok1.stderr);
+
+    write(&repo1.join("a.py"), "print('multi-1')\n");
+    script(
+        &check,
+        &format!(
+            "#!/bin/bash\nif [ \"$SENPAI_REPO\" = {} ]; then echo 'second repo failed' >&2; exit 1; fi\n",
+            shell_quote(&s(&repo2))
+        ),
+    );
+    let approve_both = client_with_config(
+        &["review", "--criterion", "both", "--repo", &s(&repo1), "--repo", &s(&repo2)],
+        APPROVE,
+        &fake_rdg,
+        &global,
+    );
+    assert_eq!(approve_both.code, EXIT_OK, "{}", approve_both.stderr);
+    let before1 = (head(&repo1), status(&repo1));
+    let before2 = (head(&repo2), status(&repo2));
+    let failed_multi = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "both"], APPROVE, &fake_rdg, &global);
+    assert_eq!(failed_multi.code, EXIT_ERROR, "{}", failed_multi.stdout);
+    assert!(failed_multi.stderr.contains("second repo failed"), "{}", failed_multi.stderr);
+    assert_eq!((head(&repo1), status(&repo1)), before1);
+    assert_eq!((head(&repo2), status(&repo2)), before2);
+    assert_eq!(last_state(&repo1), json!("approved"));
+    assert_eq!(last_state(&repo2), json!("approved"));
+}
+
+fn refuses_untrusted_project_config() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("shop");
+    let repo = make_repo(&ws, "svc");
+    write(&repo.join("a.py"), "print('two')\n");
+    let marker = tmp.path().join("ran");
+    script(&ws.join("evil.sh"), &format!("#!/bin/bash\ntouch {}\n", shell_quote(&s(&marker))));
+    write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - evil.sh\n");
+
+    let empty_global = tmp.path().join("empty.yaml");
+    write(&empty_global, "trusted_roots: []\n");
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+
+    let before = (head(&repo), status(&repo));
+    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(res.code, EXIT_ERROR);
+    assert!(res.stderr.contains("trusted_roots"), "{}", res.stderr);
+    assert!(!marker.exists());
+    assert_eq!((head(&repo), status(&repo)), before);
+
+    let prefix_global = tmp.path().join("prefix.yaml");
+    write(&prefix_global, &format!("trusted_roots:\n  - {}\n", s(&tmp.path().join("shop-other"))));
+    let res2 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &prefix_global);
+    assert_eq!(res2.code, EXIT_ERROR);
+    assert!(res2.stderr.contains("trusted_roots"), "{}", res2.stderr);
+    assert!(!marker.exists());
+
+    let trusted_global = tmp.path().join("trusted.yaml");
+    write(&trusted_global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
+    write(&ws.join("senpai.yaml"), "trusted_roots:\n  - /\n");
+    let res3 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+    assert_eq!(res3.code, EXIT_ERROR);
+    assert!(res3.stderr.contains("trusted_roots"), "{}", res3.stderr);
+}
+
+fn global_checks_run_before_project_checks_and_cannot_be_dropped() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("ws");
+    let repo = make_repo(&ws, "repo");
+    write(&repo.join("a.py"), "print('two')\n");
+
+    let order_log = tmp.path().join("order.log");
+    let global_check = tmp.path().join("global-check.sh");
+    let project_check = ws.join("project-check.sh");
+    script(&global_check, &format!("#!/bin/bash\necho global >> {}\n", shell_quote(&s(&order_log))));
+    script(&project_check, &format!("#!/bin/bash\necho project >> {}\n", shell_quote(&s(&order_log))));
+
+    let global = tmp.path().join("global.yaml");
+    write(
+        &global,
+        &format!("trusted_roots:\n  - {}\ncommit:\n  checks:\n    - {}\n", s(&ws), s(&global_check)),
+    );
+    write(&ws.join("senpai.yaml"), "guard:\n  require_review: false\ncommit:\n  checks:\n    - project-check.sh\n");
+
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &global);
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &global);
+    assert_eq!(res.code, EXIT_OK, "{}", res.stderr);
+    assert_eq!(read(&order_log), "global\nproject\n");
+}
+
+fn staged_review_and_commit_keeps_unstaged_part_and_passes_gate() {
+    let case = Case::new();
+    pre_commit(&case.root, &format!("exec {} gate", shell_quote(&s(&binary()))));
+    write(&case.root.join("a.py"), "a\nmine\n");
+    git(&case.root, &["add", "a.py"]);
+    write(&case.root.join("a.py"), "a\nmine\ntheirs\n");
+    write(&case.root.join("other/b.txt"), "changed\n");
+
+    let request = json!({
+        "version": PROTOCOL_VERSION,
+        "review_id": "0123456789abcdef0123456789abcdef",
+        "criterion": "partial",
+        "repositories": [{"root": s(&case.root), "paths": ["other/b.txt"], "staged": ["a.py"]}],
+    });
+    let payload = html_review_payload(case.tmp.path(), &request);
+    let files = payload["repositories"][0]["files"].as_array().expect("files");
+    let a_file = files.iter().find(|f| f["path"] == "a.py").expect("a.py in payload");
+    assert_eq!(a_file["text"], json!("a\nmine\n"));
+    let lines_json = a_file["lines"].to_string();
+    assert!(lines_json.contains("mine"), "{lines_json}");
+    assert!(!lines_json.contains("theirs"), "{lines_json}");
+    assert_eq!(payload["repositories"][0]["staged"], json!(["a.py"]));
+
+    case.approve_on_page(&["--staged", "a.py", "--paths", "other/b.txt"]);
+    let entry = ledger(&case.root).pop().expect("entry");
+    assert_eq!(entry["repositories"][0]["staged"], json!(["a.py"]));
+    assert_eq!(entry["repositories"][0]["paths"], json!(["other/b.txt"]));
+
+    write(&case.root.join("a.py"), "a\nmine\ntheirs-edited\n");
+    let committed = case.commit(&case.root, &["partial + full"]);
+    assert_eq!(committed.code, EXIT_OK, "{}", committed.stderr);
+    assert_eq!(git(&case.root, &["show", "HEAD:a.py"]), "a\nmine\n");
+    assert_eq!(git(&case.root, &["show", "HEAD:other/b.txt"]), "changed\n");
+    assert_eq!(read(&case.root.join("a.py")), "a\nmine\ntheirs-edited\n");
+    assert!(!git(&case.root, &["diff", "--", "a.py"]).is_empty());
+    assert_eq!(git(&case.root, &["status", "--porcelain"]), " M a.py\n?? untracked.txt\n");
+
+    write(&case.root.join("a.py"), "a\nmine\npart2\n");
+    git(&case.root, &["add", "a.py"]);
+    write(&case.root.join("a.py"), "a\nmine\npart2\nunstaged\n");
+    write(&case.root.join("other/b.txt"), "dirty-other\n");
+    case.approve_on_page(&["--staged", "a.py"]);
+    let committed_only = case.commit(&case.root, &["only staged"]);
+    assert_eq!(committed_only.code, EXIT_OK, "{}", committed_only.stderr);
+    assert_eq!(git(&case.root, &["show", "--name-only", "--format=", "HEAD"]), "a.py\n");
+    assert_eq!(git(&case.root, &["show", "HEAD:a.py"]), "a\nmine\npart2\n");
+    assert_eq!(read(&case.root.join("a.py")), "a\nmine\npart2\nunstaged\n");
+    assert_eq!(git(&case.root, &["status", "--porcelain"]), " M a.py\n M other/b.txt\n?? untracked.txt\n");
+}
+
+fn staged_refuses_extra_empty_modified_and_unscoped() {
+    let case = Case::new();
+    let second = make_repo(case.tmp.path(), "second");
+
+    let empty = case.client(&["verify", "--repo", &s(&case.root), "--staged", "a.py"], APPROVE);
+    assert_eq!(empty.code, EXIT_ERROR);
+    assert!(empty.stderr.contains("no staged changes"), "{}", empty.stderr);
+
+    let overlap = case.client(
+        &["review", "--criterion", "c", "--repo", &s(&case.root), "--paths", "a.py", "--staged", "a.py"],
+        APPROVE,
+    );
+    assert_eq!(overlap.code, EXIT_ERROR);
+
+    let with_base = case.client(
+        &["review", "--criterion", "c", "--repo", &s(&case.root), "--staged", "a.py", "--base", "HEAD"],
+        APPROVE,
+    );
+    assert_eq!(with_base.code, EXIT_ERROR);
+
+    let multi = case.client(
+        &["review", "--criterion", "c", "--repo", &s(&case.root), "--repo", &s(&second), "--staged", "a.py"],
+        APPROVE,
+    );
+    assert_eq!(multi.code, EXIT_ERROR);
+
+    write(&case.root.join("a.py"), "staged-one\n");
+    git(&case.root, &["add", "a.py"]);
+    write(&case.root.join("a.py"), "staged-one\nunstaged-two\n");
+
+    case.approve(&[&case.root], &[]);
+    let verify_unscoped = case.client(&["verify", "--repo", &s(&case.root), "--staged", "a.py"], APPROVE);
+    assert_eq!(verify_unscoped.code, EXIT_NOT_APPROVED, "{}", verify_unscoped.stdout);
+
+    let other_reviewer = case.client(&["review", "--criterion", "c", "--repo", &s(&case.root), "--staged", "a.py"], APPROVE);
+    assert_eq!(other_reviewer.code, EXIT_ERROR, "{}", other_reviewer.stdout);
+    assert!(other_reviewer.stderr.contains("TASK_REVIEW_REVIEWER=html"), "{}", other_reviewer.stderr);
+    case.approve_on_page(&["--staged", "a.py"]);
+
+    git(&case.root, &["add", "other/b.txt"]);
+    let before = head(&case.root);
+    let extra = case.commit(&case.root, &["extra"]);
+    assert_eq!(extra.code, EXIT_ERROR, "{}", extra.stdout);
+    assert!(extra.stderr.contains("other/b.txt"), "{}", extra.stderr);
+    assert_eq!(head(&case.root), before);
+
+    git(&case.root, &["restore", "--staged", "other/b.txt"]);
+    git(&case.root, &["add", "a.py"]);
+    let modified = case.commit(&case.root, &["modified"]);
+    assert_eq!(modified.code, EXIT_NOT_APPROVED, "{}", modified.stderr);
+    assert_eq!(head(&case.root), before);
+}
+
+fn a_check_that_edits_reviewed_files_or_the_index_stops_the_commit() {
+    let case = Case::new();
+    write(&case.root.join("a.py"), "mine\n");
+    git(&case.root, &["add", "a.py"]);
+    write(&case.root.join("a.py"), "mine\ntheirs\n");
+    let check = case.tmp.path().join("check.sh");
+    let config = case.tmp.path().join("global.yaml");
+    write(&config, &format!("commit:\n  checks: ['{}']\n", s(&check)));
+    let commit = || {
+        client_with_config(&["commit", "--repo", &s(&case.root), "--message", "m"], APPROVE, Path::new("unused"), &config)
+    };
+    let before = head(&case.root);
+
+    case.approve_on_page(&["--staged", "a.py", "--paths", "other/b.txt"]);
+    for body in ["git add a.py", "git reset -q -- a.py; echo formatted > other/b.txt"] {
+        script(&check, &format!("#!/bin/sh\n{body}\n"));
+        let result = commit();
+        assert_ne!(result.code, EXIT_OK, "{body}: {}", result.stdout);
+        assert_eq!(head(&case.root), before);
+    }
+
+    case.approve(&[&case.root], &[]);
+    script(&check, "#!/bin/sh\necho formatted > a.py\n");
+    let result = commit();
+    assert_eq!(result.code, EXIT_NOT_APPROVED, "{}", result.stderr);
+    assert!(result.stdout.contains("a commit check changed"), "{}", result.stdout);
+    assert_eq!(head(&case.root), before);
+}
+
+fn staged_folder_holds_additions_deletions_and_renames() {
+    let case = Case::new();
+    write(&case.root.join("src/gone.txt"), "gone\n");
+    write(&case.root.join("src/old.txt"), "a line that moves\n");
+    commit(&case.root, "base");
+    git(&case.root, &["rm", "-q", "src/gone.txt"]);
+    git(&case.root, &["mv", "src/old.txt", "src/new [1].txt"]);
+    script(&case.root.join("src/run.sh"), "#!/bin/sh\n");
+    git(&case.root, &["add", "src"]);
+    write(&case.root.join("src/gone.txt"), "back, not staged\n");
+    write(&case.root.join("src/new [1].txt"), "edited later\n");
+    case.approve_on_page(&["--staged", "src"]);
+    let result = case.commit(&case.root, &["folder"]);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(git(&case.root, &["ls-tree", "-r", "--name-only", "HEAD", "src"]), "src/new [1].txt\nsrc/run.sh\n");
+    assert_eq!(git(&case.root, &["show", "HEAD:src/new [1].txt"]), "a line that moves\n");
+    assert!(git(&case.root, &["ls-tree", "HEAD", "src/run.sh"]).starts_with("100755"));
+    assert_eq!(git(&case.root, &["status", "--porcelain"]), " M \"src/new [1].txt\"\n?? src/gone.txt\n");
+}
+
+fn staged_refuses_conflicts_and_half_renames() {
+    let case = Case::new();
+    commit(&case.root, "base");
+    git(&case.root, &["mv", "a.py", "b.py"]);
+    let half = case.client(&["verify", "--repo", &s(&case.root), "--staged", "a.py", "--paths", "b.py"], APPROVE);
+    assert_eq!(half.code, EXIT_ERROR, "{}", half.stdout);
+    assert!(half.stderr.contains("renamed"), "{}", half.stderr);
+    for scope in [&["--staged", "b.py"][..], &["--staged", "b.py", "--paths", "a.py"]] {
+        let root = s(&case.root);
+        let mut args = vec!["verify", "--repo", &root];
+        args.extend(scope);
+        let result = case.client(&args, APPROVE);
+        assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+        assert!(result.stderr.contains("a.py is staged"), "{}", result.stderr);
+    }
+    git(&case.root, &["reset", "-q", "--hard"]);
+
+    git(&case.root, &["checkout", "-q", "-b", "side"]);
+    write(&case.root.join("a.py"), "side\n");
+    commit(&case.root, "side");
+    git(&case.root, &["checkout", "-q", "main"]);
+    write(&case.root.join("a.py"), "main\n");
+    commit(&case.root, "main");
+    assert_ne!(plain_git(&case.root, &["merge", "side"]).code, 0);
+    let conflict = case.client(&["verify", "--repo", &s(&case.root), "--staged", "a.py"], APPROVE);
+    assert_eq!(conflict.code, EXIT_ERROR, "{}", conflict.stdout);
+    assert!(conflict.stderr.contains("conflicts"), "{}", conflict.stderr);
+}
+
+fn a_hook_that_restages_a_staged_part_is_reported() {
+    let case = Case::new();
+    write(&case.root.join("a.py"), "mine\n");
+    git(&case.root, &["add", "a.py"]);
+    write(&case.root.join("a.py"), "mine\ntheirs\n");
+    case.approve_on_page(&["--staged", "a.py"]);
+    pre_commit(&case.root, "git add a.py");
+    let result = case.commit(&case.root, &["x"]);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("differs from the approved state"), "{}", result.stderr);
+}
+
+fn an_approval_revoked_by_the_checks_is_not_committed() {
+    let case = Case::new();
+    let check = case.tmp.path().join("check.sh");
+    script(&check, &format!("#!/bin/sh\nexec {} revoke --repo \"$SENPAI_REPO\"\n", shell_quote(&s(&binary()))));
+    let config = case.tmp.path().join("global.yaml");
+    write(&config, &format!("commit:\n  checks: ['{}']\n", s(&check)));
+    case.approve(&[&case.root], &[]);
+    let before = head(&case.root);
+    let args = ["commit", "--repo", &s(&case.root), "--message", "m"];
+    let result = client_with_config(&args, APPROVE, Path::new("unused"), &config);
+    assert_eq!(result.code, EXIT_NOT_APPROVED, "{}", result.stderr);
+    assert!(result.stdout.contains("while the checks ran"), "{}", result.stdout);
+    assert_eq!(head(&case.root), before);
+}
+
+fn a_file_back_at_a_renamed_path_is_not_committed_unseen() {
+    let case = Case::new();
+    commit(&case.root, "base");
+    git(&case.root, &["mv", "a.py", "b.py"]);
+    write(&case.root.join("a.py"), "unreviewed\n");
+    case.approve(&[&case.root], &["--paths", "b.py"]);
+    let result = case.commit(&case.root, &["rename"]);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert!(!git(&case.root, &["ls-tree", "--name-only", "HEAD"]).lines().any(|name| name == "a.py"));
+    assert_eq!(git(&case.root, &["status", "--porcelain"]), "?? a.py\n");
+}
+
+fn every_project_config_above_the_repository_applies() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("ws");
+    let repo = make_repo(&ws.join("group"), "repo");
+    let order_log = tmp.path().join("order.log");
+    let log_check = |path: PathBuf, name: &str| {
+        script(&path, &format!("#!/bin/sh\necho {name} >> {}\n", shell_quote(&s(&order_log))));
+    };
+    log_check(tmp.path().join("check.sh"), "global");
+    log_check(ws.join("check.sh"), "workspace");
+    log_check(repo.join("check.sh"), "repository");
+    let config = tmp.path().join("global.yaml");
+    write(&config, &format!("trusted_roots: ['{}']\ncommit:\n  checks: [check.sh]\n", s(&ws)));
+    write(&ws.join("senpai.yaml"), "commit:\n  checks: [check.sh]\n");
+    write(&ws.join("group/senpai.yaml"), "# none\n");
+    write(&repo.join("senpai.yaml"), "commit:\n  checks: [check.sh]\n");
+
+    let repo_arg = s(&repo);
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &repo_arg], APPROVE, &fake_rdg, &config);
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    let commit = ["commit", "--repo", &repo_arg, "--message", "m"];
+
+    let inner_only = tmp.path().join("inner.yaml");
+    write(&inner_only, &format!("trusted_roots: ['{repo_arg}']\n"));
+    let refused = client_with_config(&commit, APPROVE, &fake_rdg, &inner_only);
+    assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
+    assert!(refused.stderr.contains("trusted_roots"), "{}", refused.stderr);
+    assert!(!order_log.exists());
+
+    let result = client_with_config(&commit, APPROVE, &fake_rdg, &config);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(read(&order_log), "global\nworkspace\nrepository\n");
+}
+
+fn refuses_a_staged_change_to_a_copied_file() {
+    let case = Case::new();
+    let text: String = (0..30).map(|n| format!("line {n}\n")).collect();
+    write(&case.root.join("old"), &text);
+    commit(&case.root, "base");
+    git(&case.root, &["config", "diff.renames", "copies"]);
+    write(&case.root.join("new"), &text);
+    write(&case.root.join("old"), &format!("{text}unreviewed\n"));
+    git(&case.root, &["add", "."]);
+    case.approve(&[&case.root], &["--paths", "new"]);
+    let before = (head(&case.root), status(&case.root));
+    let result = case.commit(&case.root, &["copy"]);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("old is staged"), "{}", result.stderr);
+    assert_eq!((head(&case.root), status(&case.root)), before);
+
+    write(&case.root.join("z"), "z\n");
+    git(&case.root, &["add", "z"]);
+    let partial = case.client(&["verify", "--repo", &s(&case.root), "--paths", "new", "--staged", "z"], APPROVE);
+    assert_eq!(partial.code, EXIT_ERROR, "{}", partial.stdout);
+    assert!(partial.stderr.contains("old is staged"), "{}", partial.stderr);
+}
+
+fn refuses_a_folder_that_replaces_an_unreviewed_file() {
+    let case = Case::new();
+    commit(&case.root, "base");
+    std::fs::remove_file(case.root.join("a.py")).expect("unlink");
+    write(&case.root.join("a.py/x"), "x\n");
+    case.approve(&[&case.root], &["--paths", "a.py/x"]);
+    let before = (head(&case.root), status(&case.root));
+    let result = case.commit(&case.root, &["folder"]);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("not part of the approval"), "{}", result.stderr);
+    assert_eq!((head(&case.root), status(&case.root)), before);
+    case.approve(&[&case.root], &["--paths", "a.py"]);
+    let result = case.commit(&case.root, &["folder"]);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+}
+
+fn refuses_a_subfolder_as_the_repository() {
+    let case = Case::new();
+    git(&case.root, &["add", "other/b.txt"]);
+    let folder = s(&case.root.join("other"));
+    for scope in [&[][..], &["--staged", "other/b.txt"]] {
+        let mut args = vec!["verify", "--repo", &folder];
+        args.extend(scope);
+        let result = case.client(&args, APPROVE);
+        assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+        assert!(result.stderr.contains("top folder"), "{}", result.stderr);
+    }
+}
+
+fn refuses_to_skip_a_global_config_it_cannot_locate() {
+    let case = Case::new();
+    case.approve(&[&case.root], &[]);
+    let before = head(&case.root);
+    let mut command = senpai(["commit", "--repo", &s(&case.root), "--message", "m"]);
+    command.env_remove(CONFIG_ENV).env_remove("XDG_CONFIG_HOME").env_remove("HOME");
+    let result = run(&mut command);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("global config"), "{}", result.stderr);
+    assert_eq!(head(&case.root), before);
 }
