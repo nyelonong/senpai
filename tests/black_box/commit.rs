@@ -37,6 +37,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("refuses_a_folder_that_replaces_an_unreviewed_file", refuses_a_folder_that_replaces_an_unreviewed_file),
     ("refuses_a_subfolder_as_the_repository", refuses_a_subfolder_as_the_repository),
     ("refuses_to_skip_a_global_config_it_cannot_locate", refuses_to_skip_a_global_config_it_cannot_locate),
+    ("runs_checks_from_workbench_yaml_and_ignores_other_tool_sections", runs_checks_from_workbench_yaml_and_ignores_other_tool_sections),
+    ("workbench_yaml_enforces_trust_refuses_corrupt_and_both_files", workbench_yaml_enforces_trust_refuses_corrupt_and_both_files),
 ];
 
 struct Case {
@@ -840,4 +842,112 @@ fn refuses_to_skip_a_global_config_it_cannot_locate() {
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
     assert!(result.stderr.contains("global config"), "{}", result.stderr);
     assert_eq!(head(&case.root), before);
+}
+
+fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let ws = tmp.path().join("ws");
+    let repo = make_repo(&ws.join("worktrees/task"), "repo");
+    write(&repo.join("a.py"), "print('two')\n");
+    write(&repo.join("other/b.txt"), "keep dirty\n");
+
+    let log_file = tmp.path().join("check.log");
+    let check_script = ws.join("bin/check-args");
+    script(
+        &check_script,
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\n{{\n  printf 'cwd=%s\\n' \"$(pwd -P)\"\n  printf 'root=%s\\n' \"$SENPAI_ROOT\"\n  printf 'repo=%s\\n' \"$SENPAI_REPO\"\n  for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done\n}} > {}\n",
+            shell_quote(&s(&log_file))
+        ),
+    );
+    write(
+        &ws.join(".workbench.yaml"),
+        "senpai:\n  require_review: true\n  checks: [bin/check-args]\ngaldr:\n  ask_before_push: true\n  ui_copy:\n    dash:\n      paths: [\"src/**/*.tsx\"] # comment\n      min_words: 8\nckdev:\n  services:\n    dash: {repo: shop-web, port: 0, alias: [d]}\n",
+    );
+    let global = tmp.path().join("global.yaml");
+    write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
+
+    let approve = client_with_config(
+        &["review", "--criterion", "ship it", "--repo", &s(&repo), "--paths", "a.py"],
+        APPROVE,
+        &fake_rdg,
+        &global,
+    );
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+
+    let result = client_with_config(
+        &["commit", "--repo", &s(&repo), "--message", "feat: workbench"],
+        APPROVE,
+        &fake_rdg,
+        &global,
+    );
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(result.json()["state"], json!("consumed"));
+    assert_eq!(
+        read(&log_file).lines().collect::<Vec<_>>(),
+        vec![
+            format!("cwd={}", repo.display()),
+            format!("root={}", ws.display()),
+            format!("repo={}", repo.display()),
+            "arg=a.py".to_string(),
+        ]
+    );
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD"]), "a.py\n");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), " M other/b.txt\n");
+}
+
+fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
+    let tmp = TempDir::new();
+    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+
+    let ws = tmp.path().join("ws");
+    let repo = make_repo(&ws, "svc");
+    write(&repo.join("a.py"), "print('two')\n");
+    let marker = tmp.path().join("ran");
+    script(&ws.join("evil.sh"), &format!("#!/bin/bash\ntouch {}\n", shell_quote(&s(&marker))));
+    write(&ws.join(".workbench.yaml"), "senpai:\n  checks: [evil.sh]\n");
+
+    let empty_global = tmp.path().join("empty.yaml");
+    write(&empty_global, "trusted_roots: []\n");
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    let before = (head(&repo), status(&repo));
+    let refused = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
+    assert!(refused.stderr.contains("trusted_roots"), "{}", refused.stderr);
+    assert!(!marker.exists());
+    assert_eq!((head(&repo), status(&repo)), before);
+
+    write(&ws.join(".workbench.yaml"), "galdr:\n  ask_before_push: true\nckdev:\n  port: 0\n");
+    let allowed = client_with_config(&["commit", "--repo", &s(&repo), "--message", "no senpai section"], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(allowed.code, EXIT_OK, "{}", allowed.stderr);
+
+    let trusted_global = tmp.path().join("trusted.yaml");
+    write(&trusted_global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
+    for bad in [
+        "galdr:\n\tbad: 1\n",
+        "senpai:\nrequire_review: true\n",
+        "checks: [evil.sh]\n",
+        "commit:\n  checks: [evil.sh]\n",
+    ] {
+        write(&repo.join("a.py"), "print('bad-cfg')\n");
+        let app = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+        assert_eq!(app.code, EXIT_OK, "{}", app.stderr);
+        write(&ws.join(".workbench.yaml"), bad);
+        let before = (head(&repo), status(&repo));
+        let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+        assert_eq!(res.code, EXIT_ERROR, "{bad:?}: {}", res.stdout);
+        assert_eq!((head(&repo), status(&repo)), before);
+        let res_trusted = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+        assert_eq!(res_trusted.code, EXIT_ERROR, "{bad:?}: {}", res_trusted.stdout);
+    }
+
+    write(&ws.join(".workbench.yaml"), "senpai:\n  require_review: true\n");
+    write(&ws.join("senpai.yaml"), "commit:\n  checks: []\n");
+    let before = (head(&repo), status(&repo));
+    let both = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+    assert_eq!(both.code, EXIT_ERROR, "{}", both.stdout);
+    assert!(both.stderr.contains(".workbench.yaml") && both.stderr.contains("senpai.yaml"), "{}", both.stderr);
+    assert_eq!((head(&repo), status(&repo)), before);
 }

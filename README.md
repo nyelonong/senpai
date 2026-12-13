@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/ca54d78c-e9fb-4deb-b499-7c11f3181977
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nyelonong/senpai/main/install.sh | sh
-senpai skill install
+senpai install
 ```
 
 The installer checks the package’s SHA-256 checksum and puts `senpai` in
@@ -50,17 +50,19 @@ trusted_roots:
 ```
 
 ```yaml
-# ~/work/shop/senpai.yaml
-commit:
+# ~/work/shop/.workbench.yaml
+senpai:
+  require_review: true
   checks:
     - bin/check-comments
     - bin/check-tests --strict
 ```
 
-- Every `senpai.yaml` from the repository up to your home folder (or up to
-  `/` for a repository outside it) applies. Each one
+- Every `.workbench.yaml` (`senpai:` section) or `senpai.yaml` from the repository up to your home folder (or up to
+  `/` for a repository outside it) applies. Each one with senpai settings
   must be under a `trusted_roots` folder; otherwise `senpai commit` stops and runs
-  nothing.
+  nothing. Keeping both files in one folder, or putting corrupt YAML in either, stops the commit.
+- In `.workbench.yaml`, senpai ignores other top-level tool sections and refuses misplaced keys at the top level.
 - Global checks run first, then those of the highest folder, down to the repository.
   A nearer file can add checks but cannot remove one.
 - A program path starts at the folder of its config file; `PATH` is not searched.
@@ -70,8 +72,11 @@ commit:
   file, and a path can start with `-`. `SENPAI_ROOT` is the config folder and `SENPAI_REPO` the repository.
 - Every check runs before the first commit. A check that edits a reviewed file stops
   the commit.
-- `guard: {require_review: true}` is accepted, but `false` changes nothing:
-  `senpai commit` always requires the review.
+- `senpai.require_review: true` (or `guard.require_review: true` in `senpai.yaml` or global config)
+  tells `senpai install` to enable the `senpai gate` pre-commit hook for that folder
+  (requires Git 2.54 or later). `senpai install` checks each listed `trusted_roots` folder directly
+  (and the global config), so place `require_review: true` in a listed `trusted_roots` folder
+  rather than an unlisted subfolder. `senpai commit` itself always requires a review.
 - For a `--staged` file, the working tree can hold more than the commit. A check that
   needs the exact text reads it with `git show :FILE`.
 

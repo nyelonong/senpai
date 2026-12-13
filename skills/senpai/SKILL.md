@@ -191,8 +191,8 @@ the captured state.
   (`git add -p`) and review it with `--staged FILE`, alone or beside `--paths` for
   whole files. The review shows the staged part, and `commit` commits that part and
   leaves the rest of the file uncommitted. Do not stage the file again after approval.
-- `commit` first runs the `commit.checks` of the global config and of every
-  `senpai.yaml` above the repository. A failed check commits nothing and keeps the approval; fix the cause,
+- `commit` first runs the checks of the global config and of every
+  `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository. A failed check commits nothing and keeps the approval; fix the cause,
   then review again if the fix changed a reviewed file. Never edit a config or set
   `SENPAI_CONFIG` to get past a check.
 - Exit 1 means that the state is not the approved one. Any change to the reviewed

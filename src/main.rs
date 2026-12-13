@@ -14,6 +14,7 @@ mod git;
 mod github;
 mod html;
 mod inbox;
+mod install;
 mod json;
 mod ledger;
 mod markdown;
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         Some("ask") => Some(inbox::ask_main),
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),
+        Some("install") => Some(install::main),
         _ => None,
     };
     if let Some(command) = service_command {

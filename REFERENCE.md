@@ -229,25 +229,28 @@ retires the approval. If a Git hook fails before the first commit, the index and
 the approval stay as they were. `verify` and `consume` remain for range and pull
 request reviews.
 
-Before it stages anything, `commit` runs the `commit.checks` of the global config and
-of every `senpai.yaml` above the repository; see [Checks before a commit](README.md#checks-before-a-commit).
+Before it stages anything, `commit` runs the checks of the global config and
+of every `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository; see [Checks before a commit](README.md#checks-before-a-commit).
 A failed check commits nothing and keeps the approval. The global config is the file
 in `SENPAI_CONFIG`, else `$XDG_CONFIG_HOME/senpai/config.yaml`, else
 `~/.config/senpai/config.yaml`.
 
-To refuse every other commit in a folder, use Git 2.54 or later and add the gate to
-a global config file:
+To refuse every other commit in trusted folders that set `require_review: true` (or
+globally when the global config sets `guard.require_review: true`), use Git 2.54 or
+later and run:
 
-```ini
-# ~/.config/git/config
-[includeIf "gitdir:~/work/"]
-	path = senpai-gate.inc
-
-# ~/.config/git/senpai-gate.inc
-[hook "senpai"]
-	event = pre-commit
-	command = senpai gate
+```sh
+"$SENPAI" install          # write managed Git hook includes and install the agent skill
+"$SENPAI" install --check  # report missing, stale or foreign hooks and skill without writing
+"$SENPAI" install --remove # remove senpai-managed hook includes and skill
 ```
+
+`senpai install` checks each listed `trusted_roots` folder directly (and the global config),
+so `require_review: true` must live in a listed `trusted_roots` folder rather than an
+unlisted subfolder. It keeps `~/.gitconfig` untouched and writes `senpai.inc` and
+`senpai-gate.inc` beside `$XDG_CONFIG_HOME/git/config` (or `$GIT_CONFIG_GLOBAL`), adding
+`include.path = senpai.inc`. Corrupt configs fail closed without dropping existing
+hooks, and foreign files are preserved.
 
 The gate lets a cherry-pick, a revert, a rebase and a message-only amend pass.
 `git commit --no-verify` skips it, as it skips every pre-commit hook.
@@ -347,6 +350,8 @@ is decided, here or in the browser. Press `?` for all keys.
 review, the guide format, waiting and recovery, acting on the decision, and
 verify/consume. When a review runs and which model runs it is your workflow's
 policy, not this skill's.
+
+`senpai install` sets up both the Git hooks and this skill. To manage only the skill:
 
 ```sh
 "$SENPAI" skill install   # link it for Claude, ~/.agents, Pi and Codex; copy it for Antigravity (~/.gemini/config)

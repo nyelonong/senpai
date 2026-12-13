@@ -300,6 +300,72 @@ fn install(place: &Place, source: &Path) -> std::io::Result<()> {
     }
 }
 
+pub(crate) struct Outcome {
+    pub skill: String,
+    pub places: Value,
+    pub complete: bool,
+    pub failed: bool,
+}
+
+fn check_not_self(source: &Path, places: &[Place]) -> Result<(), String> {
+    for place in places {
+        let target = std::fs::canonicalize(&place.target).unwrap_or_else(|_| place.target.clone());
+        if source.starts_with(&target) && !std::fs::symlink_metadata(&place.target).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("the skill source {} is the {} copy itself", source.display(), place.agent));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_source(action: &str, home: &Path) -> Result<(), String> {
+    let Source { dir: source, .. } = source(false)?;
+    if action != "remove" {
+        let places = places(home);
+        check_not_self(&source, &places)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run(action: &str, home: &Path) -> Result<Outcome, String> {
+    let Source { dir: source, current } = source(action == "install")?;
+    let places = places(home);
+    check_not_self(&source, &places)?;
+    let mut rows = Vec::new();
+    let (mut complete, mut failed) = (true, false);
+    for place in &places {
+        let before = state(place, &source, current);
+        let outcome = match (action, before) {
+            ("install", "missing" | "stale") => install(place, &source).map(|()| state(place, &source, current)),
+            ("remove", "linked" | "stale") => remove_ours(place).map(|()| "removed"),
+            (_, state) => Ok(state),
+        };
+        let after = match outcome {
+            Ok(after) => after,
+            Err(error) => {
+                eprintln!("senpai skill: {}: {error}", place.target.display());
+                failed = true;
+                "error"
+            }
+        };
+        complete &= match action {
+            "remove" => !matches!(after, "linked" | "stale" | "error"),
+            _ => matches!(after, "linked" | "skipped"),
+        };
+        rows.push(Value::Object(
+            Object::new()
+                .with("agent", place.agent)
+                .with("path", PyStr::from(place.target.to_string_lossy().into_owned()))
+                .with("state", after),
+        ));
+    }
+    Ok(Outcome {
+        skill: source.to_string_lossy().into_owned(),
+        places: Value::Array(rows),
+        complete,
+        failed,
+    })
+}
+
 /// `senpai skill install|check|remove`. Exit 0 when every installed agent has
 /// the current skill (or, for `remove`, when senpai's own copies are gone);
 /// 1 when something is stale, missing or blocked by a foreign file; 2 on error.
@@ -319,56 +385,20 @@ pub fn main(argv: &[PyStr]) -> i32 {
         eprintln!("senpai skill: HOME is not set");
         return crate::EXIT_ERROR;
     };
-    let Source { dir: source, current } = match source(action == "install") {
-        Ok(source) => source,
+    let outcome = match run(&action, &home) {
+        Ok(outcome) => outcome,
         Err(message) => {
             eprintln!("senpai skill: {message}");
             return crate::EXIT_ERROR;
         }
     };
-    let places = places(&home);
-    for place in &places {
-        let target = std::fs::canonicalize(&place.target).unwrap_or_else(|_| place.target.clone());
-        if source.starts_with(&target) && !std::fs::symlink_metadata(&place.target).is_ok_and(|m| m.file_type().is_symlink()) {
-            eprintln!("senpai skill: the skill source {} is the {} copy itself", source.display(), place.agent);
-            return crate::EXIT_ERROR;
-        }
-    }
-    let mut rows = Vec::new();
-    let (mut complete, mut failed) = (true, false);
-    for place in &places {
-        let before = state(place, &source, current);
-        let outcome = match (action.as_str(), before) {
-            ("install", "missing" | "stale") => install(place, &source).map(|()| state(place, &source, current)),
-            ("remove", "linked" | "stale") => remove_ours(place).map(|()| "removed"),
-            (_, state) => Ok(state),
-        };
-        let after = match outcome {
-            Ok(after) => after,
-            Err(error) => {
-                eprintln!("senpai skill: {}: {error}", place.target.display());
-                failed = true;
-                "error"
-            }
-        };
-        complete &= match action.as_str() {
-            "remove" => !matches!(after, "linked" | "stale" | "error"),
-            _ => matches!(after, "linked" | "skipped"),
-        };
-        rows.push(Value::Object(
-            Object::new()
-                .with("agent", place.agent)
-                .with("path", PyStr::from(place.target.to_string_lossy().into_owned()))
-                .with("state", after),
-        ));
-    }
     let out = Object::new()
-        .with("skill", PyStr::from(source.to_string_lossy().into_owned()))
-        .with("places", Value::Array(rows));
+        .with("skill", PyStr::from(outcome.skill))
+        .with("places", outcome.places);
     println!("{}", crate::json::dumps(&Value::Object(out), crate::json::DEFAULT));
-    if failed {
+    if outcome.failed {
         crate::EXIT_ERROR
-    } else if complete {
+    } else if outcome.complete {
         crate::EXIT_OK
     } else {
         crate::EXIT_NOT_APPROVED

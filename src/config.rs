@@ -1,6 +1,8 @@
-//! Every `senpai.yaml` above a repository applies, so a nearer one can add
-//! checks but never drop one. None can drop the review: `commit` and `gate`
-//! always require it, whatever `guard.require_review` says.
+//! Every `.workbench.yaml` or `senpai.yaml` above a repository applies, so a
+//! nearer one can add checks or require review but never drop one. `senpai
+//! commit` and `senpai gate` always require the review, while `require_review`
+//! controls which trusted workspaces `senpai install` protects with the Git
+//! hook.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,6 +16,14 @@ use crate::yaml;
 
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 const PROJECT_NAME: &str = "senpai.yaml";
+const WORKBENCH_NAME: &str = ".workbench.yaml";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigKind {
+    Global,
+    Project,
+    Workbench,
+}
 
 #[derive(Clone, Debug)]
 pub struct Check {
@@ -27,6 +37,15 @@ pub struct Check {
 struct Settings {
     trusted_roots: Vec<PathBuf>,
     checks: Vec<Check>,
+    require_review: Option<bool>,
+    has_senpai: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReviewPolicy {
+    pub global: bool,
+    pub roots: Vec<PathBuf>,
+    pub missing_roots: Vec<PathBuf>,
 }
 
 pub struct Config {
@@ -46,38 +65,142 @@ impl Config {
     pub fn load() -> Result<Self> {
         let home = env_path("HOME");
         let global = match env_path(CONFIG_ENV) {
-            Some(path) => read(&path, true)?,
+            Some(path) => read(&path, ConfigKind::Global)?,
             None => {
                 let base = env_path("XDG_CONFIG_HOME").filter(|p| p.is_absolute());
                 let Some(base) = base.or_else(|| home.as_ref().map(|h| h.join(".config"))) else {
                     return Err(Error::Usage(format!("unable to find the global config: set HOME or {CONFIG_ENV}")));
                 };
                 let path = base.join("senpai/config.yaml");
-                if exists(&path)? { read(&path, true)? } else { Settings::default() }
+                if exists(&path)? { read(&path, ConfigKind::Global)? } else { Settings::default() }
             }
         };
         Ok(Config { global, home: home.map(|h| real(&h)) })
     }
 
-    pub fn checks_for(&self, repository: &Path) -> Result<Vec<Check>> {
+    fn is_trusted(&self, directory: &Path) -> bool {
+        self.global.trusted_roots.iter().any(|root| directory.starts_with(root))
+    }
+
+    fn ancestor_settings(&self, repository: &Path) -> Result<Vec<Settings>> {
+        let repository = real(repository);
         let mut layers = Vec::new();
         for directory in repository.ancestors() {
-            let path = directory.join(PROJECT_NAME);
-            if exists(&path)? {
-                if !self.global.trusted_roots.iter().any(|root| directory.starts_with(root)) {
-                    return Err(Error::Usage(format!(
-                        "{} is not under a trusted_roots entry of the global config, so its checks do not run; add its folder there if you trust it",
-                        path.display()
-                    )));
+            if let Some((path, kind)) = project_config_in(directory)? {
+                match kind {
+                    ConfigKind::Project => {
+                        if !self.is_trusted(directory) {
+                            return Err(Error::Usage(format!(
+                                "{} is not under a trusted_roots entry of the global config, so its checks do not run; add its folder there if you trust it",
+                                path.display()
+                            )));
+                        }
+                        layers.push(read(&path, kind)?);
+                    }
+                    ConfigKind::Workbench => {
+                        let settings = read(&path, kind)?;
+                        if settings.has_senpai {
+                            if !self.is_trusted(directory) {
+                                return Err(Error::Usage(format!(
+                                    "{} is not under a trusted_roots entry of the global config, so its checks do not run; add its folder there if you trust it",
+                                    path.display()
+                                )));
+                            }
+                            layers.push(settings);
+                        }
+                    }
+                    ConfigKind::Global => unreachable!(),
                 }
-                layers.push(read(&path, false)?.checks);
             }
             if self.home.as_deref() == Some(directory) {
                 break;
             }
         }
+        Ok(layers)
+    }
+
+    pub fn checks_for(&self, repository: &Path) -> Result<Vec<Check>> {
+        let mut layers: Vec<Vec<Check>> = self.ancestor_settings(repository)?.into_iter().map(|s| s.checks).collect();
         layers.push(self.global.checks.clone());
         Ok(layers.into_iter().rev().flatten().collect())
+    }
+
+    #[cfg(test)]
+    pub fn require_review_for(&self, repository: &Path) -> Result<bool> {
+        let layers = self.ancestor_settings(repository)?;
+        Ok(self.global.require_review == Some(true) || layers.iter().any(|s| s.require_review == Some(true)))
+    }
+
+    pub fn review_policy(&self) -> Result<ReviewPolicy> {
+        let mut raw_roots = Vec::new();
+        let mut missing_roots = Vec::new();
+        for root in &self.global.trusted_roots {
+            match std::fs::symlink_metadata(root) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing_roots.push(root.clone());
+                    continue;
+                }
+                Err(e) => {
+                    return Err(Error::Usage(format!(
+                        "unable to check trusted_roots entry {}: {}",
+                        root.display(),
+                        os_error(&e, Some(&os::path_bytes(root)))
+                    )));
+                }
+                Ok(meta) => {
+                    let is_dir = if meta.file_type().is_symlink() {
+                        std::fs::metadata(root).map(|m| m.is_dir()).map_err(|e| {
+                            Error::Usage(format!(
+                                "unable to check trusted_roots entry {}: {}",
+                                root.display(),
+                                os_error(&e, Some(&os::path_bytes(root)))
+                            ))
+                        })?
+                    } else {
+                        meta.is_dir()
+                    };
+                    if !is_dir {
+                        return Err(Error::Usage(format!("trusted_roots entry is not a directory: {}", root.display())));
+                    }
+                }
+            }
+            if let Some((path, kind)) = project_config_in(root)? {
+                let settings = read(&path, kind)?;
+                if settings.require_review == Some(true) {
+                    raw_roots.push(root.clone());
+                }
+            }
+        }
+        raw_roots.sort();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for root in raw_roots {
+            if !roots.iter().any(|kept| root.starts_with(kept)) {
+                roots.push(root);
+            }
+        }
+        Ok(ReviewPolicy { global: self.global.require_review == Some(true), roots, missing_roots })
+    }
+}
+
+fn project_config_in(directory: &Path) -> Result<Option<(PathBuf, ConfigKind)>> {
+    let workbench = directory.join(WORKBENCH_NAME);
+    let legacy = directory.join(PROJECT_NAME);
+    let has_workbench = exists(&workbench)?;
+    let has_legacy = exists(&legacy)?;
+    if has_workbench && has_legacy {
+        return Err(Error::Usage(format!(
+            "{} has both {} and {}; keep one",
+            directory.display(),
+            WORKBENCH_NAME,
+            PROJECT_NAME
+        )));
+    }
+    if has_workbench {
+        Ok(Some((workbench, ConfigKind::Workbench)))
+    } else if has_legacy {
+        Ok(Some((legacy, ConfigKind::Project)))
+    } else {
+        Ok(None)
     }
 }
 
@@ -90,12 +213,12 @@ fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-fn read(path: &Path, global: bool) -> Result<Settings> {
+fn read(path: &Path, kind: ConfigKind) -> Result<Settings> {
     let path = os::os_path(&os::abspath(&os::path_bytes(path))).to_path_buf();
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Error::Usage(format!("unable to read the config: {}", os_error(&e, Some(&os::path_bytes(&path))))))?;
     let directory = path.parent().unwrap_or(Path::new("/"));
-    parse(&text, directory, global).map_err(|message| Error::Usage(format!("{}: {message}", path.display())))
+    parse(&text, directory, kind).map_err(|message| Error::Usage(format!("{}: {message}", path.display())))
 }
 
 fn section<'a>(value: &'a Value, name: &str, known: &[&str]) -> std::result::Result<&'a Object, String> {
@@ -112,15 +235,60 @@ fn texts(value: &Value, name: &str) -> std::result::Result<Vec<String>, String> 
     items.iter().map(|item| text(item).ok_or_else(|| format!("{name} must hold non-empty texts"))).collect()
 }
 
-fn parse(text: &str, directory: &Path, global: bool) -> std::result::Result<Settings, String> {
+fn parse_checks(checks: &Value, directory: &Path, label: &str) -> std::result::Result<Vec<Check>, String> {
+    let mut out = Vec::new();
+    for command in texts(checks, label)? {
+        if command.contains(['&', '|', ';', '<', '>', '$', '`']) {
+            return Err(format!("{label} runs without a shell; put this in a script: {command}"));
+        }
+        let mut words = shlex_split(&command).map_err(|e| format!("{label}: {e}: {command}"))?;
+        if words.first().is_none_or(String::is_empty) {
+            return Err(format!("{label} names no program: {command}"));
+        }
+        let program = directory.join(os::os_path(&os::expanduser(words.remove(0).as_bytes())));
+        out.push(Check { command, program, args: words, directory: directory.to_path_buf() });
+    }
+    Ok(out)
+}
+
+fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
     let mut settings = Settings::default();
     let value = yaml::parse(text)?;
     if value == Value::Null {
+        settings.has_senpai = kind != ConfigKind::Workbench;
         return Ok(settings);
     }
+    if kind == ConfigKind::Workbench {
+        let root = value.as_object().ok_or_else(|| "the config must be a mapping".to_string())?;
+        if root.contains_key("trusted_roots") {
+            return Err("trusted_roots is allowed only in the global config".into());
+        }
+        for misplaced in ["guard", "commit", "require_review", "checks"] {
+            if root.contains_key(misplaced) {
+                return Err(format!("put senpai settings under `senpai:` in {WORKBENCH_NAME} (found `{misplaced}` at top level)"));
+            }
+        }
+        if let Some(senpai_value) = root.get("senpai") {
+            settings.has_senpai = true;
+            if senpai_value.as_object().is_some_and(|o| o.contains_key("trusted_roots")) {
+                return Err("trusted_roots is allowed only in the global config".into());
+            }
+            let senpai = section(senpai_value, "senpai", &["require_review", "checks"])?;
+            match senpai.get("require_review") {
+                None => {}
+                Some(Value::Bool(v)) => settings.require_review = Some(*v),
+                Some(_) => return Err("senpai.require_review must be true or false".into()),
+            }
+            if let Some(checks) = senpai.get("checks") {
+                settings.checks = parse_checks(checks, directory, "senpai.checks")?;
+            }
+        }
+        return Ok(settings);
+    }
+    settings.has_senpai = true;
     let config = section(&value, "the config", &["trusted_roots", "guard", "commit"])?;
     if let Some(roots) = config.get("trusted_roots") {
-        if !global {
+        if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
         }
         for root in texts(roots, "trusted_roots")? {
@@ -132,23 +300,15 @@ fn parse(text: &str, directory: &Path, global: bool) -> std::result::Result<Sett
         }
     }
     if let Some(guard) = config.get("guard") {
-        if !matches!(section(guard, "guard", &["require_review"])?.get("require_review"), None | Some(Value::Bool(_))) {
-            return Err("guard.require_review must be true or false".into());
+        match section(guard, "guard", &["require_review"])?.get("require_review") {
+            None => {}
+            Some(Value::Bool(v)) => settings.require_review = Some(*v),
+            Some(_) => return Err("guard.require_review must be true or false".into()),
         }
     }
     if let Some(commit) = config.get("commit") {
         if let Some(checks) = section(commit, "commit", &["checks"])?.get("checks") {
-            for command in texts(checks, "commit.checks")? {
-                if command.contains(['&', '|', ';', '<', '>', '$', '`']) {
-                    return Err(format!("commit.checks runs without a shell; put this in a script: {command}"));
-                }
-                let mut words = shlex_split(&command).map_err(|e| format!("commit.checks: {e}: {command}"))?;
-                if words.first().is_none_or(String::is_empty) {
-                    return Err(format!("commit.checks names no program: {command}"));
-                }
-                let program = directory.join(os::os_path(&os::expanduser(words.remove(0).as_bytes())));
-                settings.checks.push(Check { command, program, args: words, directory: directory.to_path_buf() });
-            }
+            settings.checks = parse_checks(checks, directory, "commit.checks")?;
         }
     }
     Ok(settings)
@@ -188,16 +348,55 @@ impl Check {
 mod tests {
     use super::*;
 
-    fn parsed(text: &str, global: bool) -> std::result::Result<Settings, String> {
-        parse(text, Path::new("/ws"), global)
+    fn parsed(text: &str, kind: ConfigKind) -> std::result::Result<Settings, String> {
+        parse(text, Path::new("/ws"), kind)
     }
 
     #[test]
     fn check_programs_resolve_from_the_config_folder() {
-        let settings = parsed("commit:\n  checks:\n    - bin/one --flag 'a b'\n    - /abs/two\n    - three\n", false).unwrap();
+        let settings = parsed("commit:\n  checks:\n    - bin/one --flag 'a b'\n    - /abs/two\n    - three\n", ConfigKind::Project).unwrap();
         let programs: Vec<&Path> = settings.checks.iter().map(|c| c.program.as_path()).collect();
         assert_eq!(programs, [Path::new("/ws/bin/one"), Path::new("/abs/two"), Path::new("/ws/three")]);
         assert_eq!(settings.checks[0].args, ["--flag", "a b"]);
+    }
+
+    #[test]
+    fn workbench_yaml_reads_senpai_section_and_ignores_other_tools() {
+        let sketch_example = "\
+# ~/work/shop/.workbench.yaml
+senpai:
+  require_review: true
+  checks: [bin/commit-checks/comment-claims, bin/commit-checks/test-quality, bin/commit-checks/copy-glossary]
+galdr:
+  ask_before_push: true
+  ui_copy:
+    shop-web:
+      paths: [\"public/locales/*.json\", \"features/**/*.tsx\"]   # comment
+      guides: [\"locales/style.*.md\", \"locales/glossary.*.json\"]
+      min_words: 8
+ckdev:
+  services:
+    dashboard: {repo: shop-web, port: 0, alias: [dash, d]}
+    backend: {repo: shop-api, port: 1, alias: [be, b]}
+empty_galdr:
+";
+        let settings = parsed(sketch_example, ConfigKind::Workbench).unwrap();
+        assert!(settings.has_senpai);
+        assert_eq!(settings.require_review, Some(true));
+        let programs: Vec<&Path> = settings.checks.iter().map(|c| c.program.as_path()).collect();
+        assert_eq!(
+            programs,
+            [
+                Path::new("/ws/bin/commit-checks/comment-claims"),
+                Path::new("/ws/bin/commit-checks/test-quality"),
+                Path::new("/ws/bin/commit-checks/copy-glossary"),
+            ]
+        );
+
+        let no_senpai = parsed("galdr:\n  ask_before_push: true\nckdev:\n", ConfigKind::Workbench).unwrap();
+        assert!(!no_senpai.has_senpai);
+        assert_eq!(no_senpai.require_review, None);
+        assert!(no_senpai.checks.is_empty());
     }
 
     #[test]
@@ -218,8 +417,72 @@ mod tests {
             "trusted_roots: [relative]\n",
             "- x\n",
         ] {
-            assert!(parsed(bad, true).is_err(), "{bad:?}");
+            assert!(parsed(bad, ConfigKind::Global).is_err(), "{bad:?}");
         }
-        assert!(parsed("trusted_roots: []\n", false).unwrap_err().contains("trusted_roots"));
+        assert!(parsed("trusted_roots: []\n", ConfigKind::Project).unwrap_err().contains("trusted_roots"));
+
+        for bad_wb in [
+            "senpai:\n",
+            "senpai: true\n",
+            "senpai: [1]\n",
+            "senpai:\nrequire_review: true\n",
+            "senpai:\n  check: [x]\n",
+            "senpai:\n  trusted_roots: [/]\n",
+            "senpai:\n  require_review: 'no'\n",
+            "senpai:\n  checks: x\n",
+            "senpai:\n  checks: ['ok && ./fail']\n",
+            "senpai:\n  checks: ['']\n",
+            "guard:\n  require_review: true\n",
+            "commit:\n  checks: [x]\n",
+            "require_review: true\n",
+            "checks: [x]\n",
+            "trusted_roots: [/]\n",
+            "- x\n",
+            "galdr:\n\tbad: 1\n",
+        ] {
+            assert!(parsed(bad_wb, ConfigKind::Workbench).is_err(), "{bad_wb:?}");
+        }
+    }
+
+    #[test]
+    fn require_review_tightens_only_and_deduplicates_nested_roots() {
+        let base = std::env::temp_dir().join(format!("senpai-cfg-{}", os::uuid4_hex()));
+        let ws = base.join("ws");
+        let sub = ws.join("sub");
+        let repo = sub.join("repo");
+        let other = base.join("other");
+        let missing = base.join("missing");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let ws_real = real(&ws);
+        let sub_real = real(&sub);
+        let other_real = real(&other);
+        let missing_real = real(&missing);
+
+        std::fs::write(ws.join(".workbench.yaml"), "senpai:\n  require_review: true\n").unwrap();
+        std::fs::write(sub.join(".workbench.yaml"), "senpai:\n  require_review: false\n").unwrap();
+        std::fs::write(other.join(".workbench.yaml"), "senpai:\n  require_review: true\n").unwrap();
+
+        let cfg = Config {
+            global: Settings {
+                trusted_roots: vec![sub_real.clone(), ws_real.clone(), other_real.clone(), missing_real.clone()],
+                checks: Vec::new(),
+                require_review: None,
+                has_senpai: true,
+            },
+            home: Some(real(&base)),
+        };
+        assert!(cfg.require_review_for(&repo).unwrap());
+
+        std::fs::write(sub.join(".workbench.yaml"), "senpai:\n  require_review: true\n").unwrap();
+        let policy = cfg.review_policy().unwrap();
+        let mut expected_roots = vec![other_real.clone(), ws_real.clone()];
+        expected_roots.sort();
+        assert_eq!(policy, ReviewPolicy { global: false, roots: expected_roots, missing_roots: vec![missing_real] });
+
+        std::fs::write(ws.join("senpai.yaml"), "guard:\n  require_review: true\n").unwrap();
+        assert!(cfg.require_review_for(&repo).unwrap_err().message().contains("keep one"));
+        assert!(cfg.review_policy().unwrap_err().message().contains("keep one"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

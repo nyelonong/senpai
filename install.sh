@@ -69,7 +69,7 @@ main() {
     *":$dir:"*) ;;
     *) echo "add $dir to your PATH to run senpai by name" ;;
   esac
-  echo "next: senpai skill install   (teaches your coding agents to use it)"
+  echo "next: senpai install   (installs Git hooks and the agent skill)"
 }
 
 main "$@"

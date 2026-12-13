@@ -13,6 +13,7 @@ mod client;
 mod commit;
 mod fakes;
 mod inbox;
+mod install;
 mod page;
 mod skill;
 mod support;
@@ -28,7 +29,7 @@ fn main() {
     }
     let args = Arguments::from_args();
     let mut trials = Vec::new();
-    for (module, tests) in [("client", client::TESTS), ("commit", commit::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("skill", skill::TESTS)] {
+    for (module, tests) in [("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("skill", skill::TESTS)] {
         for &(name, test) in tests {
             trials.push(Trial::test(format!("{module}::{name}"), move || {
                 test();
