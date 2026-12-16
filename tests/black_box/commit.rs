@@ -863,7 +863,7 @@ fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
     );
     write(
         &ws.join(".workbench.yaml"),
-        "senpai:\n  require_review: true\n  checks: [bin/check-args]\ngaldr:\n  ask_before_push: true\n  ui_copy:\n    dash:\n      paths: [\"src/**/*.tsx\"] # comment\n      min_words: 8\nckdev:\n  services:\n    dash: {repo: shop-web, port: 0, alias: [d]}\n",
+        "senpai:\n  require_review: true\n  checks: [bin/check-args]\nlinter:\n  strict: true\n  rules:\n    web:\n      paths: [\"src/**/*.tsx\"] # comment\n      max_lines: 8\nrunner:\n  services:\n    web: {repo: shop-web, port: 0, alias: [w]}\n",
     );
     let global = tmp.path().join("global.yaml");
     write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
@@ -919,14 +919,14 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
     assert!(!marker.exists());
     assert_eq!((head(&repo), status(&repo)), before);
 
-    write(&ws.join(".workbench.yaml"), "galdr:\n  ask_before_push: true\nckdev:\n  port: 0\n");
+    write(&ws.join(".workbench.yaml"), "linter:\n  strict: true\nrunner:\n  port: 0\n");
     let allowed = client_with_config(&["commit", "--repo", &s(&repo), "--message", "no senpai section"], APPROVE, &fake_rdg, &empty_global);
     assert_eq!(allowed.code, EXIT_OK, "{}", allowed.stderr);
 
     let trusted_global = tmp.path().join("trusted.yaml");
     write(&trusted_global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
     for bad in [
-        "galdr:\n\tbad: 1\n",
+        "linter:\n\tbad: 1\n",
         "senpai:\nrequire_review: true\n",
         "checks: [evil.sh]\n",
         "commit:\n  checks: [evil.sh]\n",

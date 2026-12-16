@@ -86,7 +86,7 @@ fn install_sets_up_git_hooks_and_skills_from_workbench_and_senpai_yaml() {
     let repo_off = make_repo(&ws_off, "repo");
     let repo_out = make_repo(&outside, "repo");
 
-    write(&ws_wb.join(".workbench.yaml"), "senpai:\n  require_review: true\ngaldr:\n  ask_before_push: true\n");
+    write(&ws_wb.join(".workbench.yaml"), "senpai:\n  require_review: true\nlinter:\n  strict: true\n");
     write(&ws_legacy.join("senpai.yaml"), "guard:\n  require_review: true\n");
     write(&ws_off.join(".workbench.yaml"), "senpai:\n  require_review: false\n");
 

@@ -9,7 +9,7 @@ DIRECT LIBRARIES AND FONTS
 markdown-it 14.1.0: assets/vendor/LICENSE.markdown-it.txt (MIT)
 markdown-it-task-lists 2.1.0: assets/vendor/LICENSE.markdown-it-task-lists.txt (ISC)
 markdown-it-footnote 4.0.0: assets/vendor/LICENSE.markdown-it-footnote.txt (MIT)
-highlight.js cdn-assets 11.10.0: assets/vendor/LICENSE.highlight.js.txt (BSD-3-Clause)
+highlight.js cdn-assets 11.10.0, with the protobuf grammar: assets/vendor/LICENSE.highlight.js.txt (BSD-3-Clause)
 Mermaid 11.4.1: assets/vendor/LICENSE.mermaid.txt (MIT; bundled notices below)
 Inter: assets/fonts/OFL-inter.txt (SIL OFL 1.1)
 Source Serif 4: assets/fonts/OFL-source-serif-4.txt (SIL OFL 1.1; Reserved Font Name Source)

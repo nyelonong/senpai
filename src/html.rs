@@ -59,11 +59,12 @@ pub(crate) fn font(name: &str) -> Option<&'static [u8]> {
     FONTS.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
 }
 
-const VENDOR: [(&str, &[u8]); 5] = [
+const VENDOR: [(&str, &[u8]); 6] = [
     ("markdown-it.min.js", include_bytes!("../assets/vendor/markdown-it.min.js")),
     ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js")),
     ("markdown-it-footnote.min.js", include_bytes!("../assets/vendor/markdown-it-footnote.min.js")),
     ("highlight.min.js", include_bytes!("../assets/vendor/highlight.min.js")),
+    ("highlight-protobuf.min.js", include_bytes!("../assets/vendor/highlight-protobuf.min.js")),
     ("mermaid.min.js", MERMAID),
 ];
 
@@ -232,6 +233,7 @@ pub fn language_for(path: &PyStr) -> Option<&'static str> {
         "ts" | "tsx" => "typescript",
         "rs" => "rust",
         "go" => "go",
+        "proto" => "protobuf",
         "yml" => "yaml",
         "sh" | "bash" | "zsh" => "bash",
         "md" | "markdown" => "markdown",
@@ -1387,6 +1389,7 @@ mod tests {
     fn languages_follow_extensions_and_names() {
         assert_eq!(language_for(&PyStr::from("src/Main.RS")), Some("rust"));
         assert_eq!(language_for(&PyStr::from("Makefile")), Some("makefile"));
+        assert_eq!(language_for(&PyStr::from("api/ping.proto")), Some("protobuf"));
         assert_eq!(language_for(&PyStr::from(".bashrc")), None);
         assert_eq!(language_for(&PyStr::from("notes.txt")), None);
     }

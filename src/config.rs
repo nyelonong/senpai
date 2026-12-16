@@ -366,19 +366,19 @@ mod tests {
 # ~/work/shop/.workbench.yaml
 senpai:
   require_review: true
-  checks: [bin/commit-checks/comment-claims, bin/commit-checks/test-quality, bin/commit-checks/copy-glossary]
-galdr:
-  ask_before_push: true
-  ui_copy:
+  checks: [bin/check-comments, bin/check-tests, bin/check-copy]
+linter:
+  strict: true
+  rules:
     shop-web:
-      paths: [\"public/locales/*.json\", \"features/**/*.tsx\"]   # comment
-      guides: [\"locales/style.*.md\", \"locales/glossary.*.json\"]
-      min_words: 8
-ckdev:
+      paths: [\"public/*.json\", \"src/**/*.tsx\"]   # comment
+      ignore: [\"src/*.gen.ts\", \"src/*.snap\"]
+      max_lines: 8
+runner:
   services:
-    dashboard: {repo: shop-web, port: 0, alias: [dash, d]}
-    backend: {repo: shop-api, port: 1, alias: [be, b]}
-empty_galdr:
+    web: {repo: shop-web, port: 0, alias: [w, site]}
+    api: {repo: shop-api, port: 1, alias: [a, rest]}
+empty_tool:
 ";
         let settings = parsed(sketch_example, ConfigKind::Workbench).unwrap();
         assert!(settings.has_senpai);
@@ -387,13 +387,13 @@ empty_galdr:
         assert_eq!(
             programs,
             [
-                Path::new("/ws/bin/commit-checks/comment-claims"),
-                Path::new("/ws/bin/commit-checks/test-quality"),
-                Path::new("/ws/bin/commit-checks/copy-glossary"),
+                Path::new("/ws/bin/check-comments"),
+                Path::new("/ws/bin/check-tests"),
+                Path::new("/ws/bin/check-copy"),
             ]
         );
 
-        let no_senpai = parsed("galdr:\n  ask_before_push: true\nckdev:\n", ConfigKind::Workbench).unwrap();
+        let no_senpai = parsed("linter:\n  strict: true\nrunner:\n", ConfigKind::Workbench).unwrap();
         assert!(!no_senpai.has_senpai);
         assert_eq!(no_senpai.require_review, None);
         assert!(no_senpai.checks.is_empty());
@@ -438,7 +438,7 @@ empty_galdr:
             "checks: [x]\n",
             "trusted_roots: [/]\n",
             "- x\n",
-            "galdr:\n\tbad: 1\n",
+            "linter:\n\tbad: 1\n",
         ] {
             assert!(parsed(bad_wb, ConfigKind::Workbench).is_err(), "{bad_wb:?}");
         }

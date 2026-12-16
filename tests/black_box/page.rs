@@ -109,6 +109,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_page_declares_no_top_level_binding_twice", the_page_declares_no_top_level_binding_twice),
     // DiffRowContentTests
     ("every_highlighted_row_shows_its_own_line", every_highlighted_row_shows_its_own_line),
+    ("a_proto_file_is_highlighted_by_the_scripts_the_page_loads", a_proto_file_is_highlighted_by_the_scripts_the_page_loads),
     (
         "the_page_reports_a_closing_window_and_never_cancels_from_pagehide",
         the_page_reports_a_closing_window_and_never_cancels_from_pagehide,
@@ -1790,6 +1791,32 @@ fn every_highlighted_row_shows_its_own_line() {
     for row in &rows {
         assert_eq!(row["text"], row["shown"], "type={} text={}", row["type"], row["text"]);
     }
+}
+
+fn a_proto_file_is_highlighted_by_the_scripts_the_page_loads() {
+    require_node();
+    let case = Case::new();
+    write(&case.root.join("a.proto"), "syntax = \"proto3\";\nmessage Ping {\n  string id = 1;\n}\n");
+    let mut session = case.session();
+    let file = case.file(&session.payload(), "a.proto");
+    let page = String::from_utf8(get(&session.url).body).expect("UTF-8");
+    let mut program = String::new();
+    for src in find_all(r#"<script src="(vendor/highlight[^"]+)"></script>"#, &page) {
+        let response = get(&format!("{}{src}", session.url));
+        assert_eq!(200, response.status, "{src}");
+        program.push_str(&String::from_utf8(response.body).expect("UTF-8"));
+        program.push('\n');
+    }
+    case.keep(session);
+    program.push_str(
+        "const file = JSON.parse(require(\"fs\").readFileSync(0, \"utf8\"));\n\
+         process.stdout.write(hljs.highlight(file.text, {language: file.language}).value);",
+    );
+    let mut command = Command::new("node");
+    command.args(["-e", &program]);
+    let completed = run_with(&mut command, Some(file.to_string().as_bytes()), 30);
+    assert_eq!(0, completed.code, "{}", completed.stderr);
+    assert!(completed.stdout.contains(r#"<span class="hljs-type">string</span> id"#), "{}", completed.stdout);
 }
 
 fn the_page_reports_a_closing_window_and_never_cancels_from_pagehide() {
