@@ -7,6 +7,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("tasks_are_files_with_a_status_and_a_reason", tasks_are_files_with_a_status_and_a_reason),
     ("a_status_that_needs_a_reason_is_refused_without_one", a_status_that_needs_a_reason_is_refused_without_one),
     ("a_new_status_drops_the_old_reason", a_new_status_drops_the_old_reason),
+    ("the_next_step_stays_until_the_task_is_done", the_next_step_stays_until_the_task_is_done),
     ("parallel_writers_never_share_an_id_or_lose_a_task", parallel_writers_never_share_an_id_or_lose_a_task),
     ("a_sketch_keeps_its_old_version_and_a_status_change_keeps_the_sketch", a_sketch_keeps_its_old_version_and_a_status_change_keeps_the_sketch),
     ("a_status_change_keeps_the_approval_of_a_sketch", a_status_change_keeps_the_approval_of_a_sketch),
@@ -27,6 +28,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_attachment_name_can_be_long", an_attachment_name_can_be_long),
     ("a_relative_home_keeps_its_history", a_relative_home_keeps_its_history),
     ("names_that_are_one_file_on_this_disk_never_lose_content", names_that_are_one_file_on_this_disk_never_lose_content),
+    ("a_work_keeps_the_main_folder_of_its_repository", a_work_keeps_the_main_folder_of_its_repository),
     ("help_and_usage_errors", help_and_usage_errors),
 ];
 
@@ -159,6 +161,28 @@ fn a_new_status_drops_the_old_reason() {
     assert_eq!((&doing["waits"], &doing["note"]), (&Value::Null, &Value::Null));
     desk.ok(&["task", "set", "1", "--status", "waiting", "--waits", "task force"]);
     assert_eq!(desk.task(1)["waits"], json!("task force"));
+}
+
+fn the_next_step_stays_until_the_task_is_done() {
+    let desk = Desk::new();
+    desk.ok(&["task", "add", "One", "--next", "Read the notes"]);
+    desk.ok(&["task", "add", "Two"]);
+    assert_eq!((&desk.task(1)["next"], &desk.task(2)["next"]), (&json!("Read the notes"), &Value::Null));
+    let long = "é".repeat(1000);
+    desk.ok(&["task", "set", "1", "--next", &long]);
+    desk.ok(&["task", "set", "1", "--status", "waiting", "--waits", "me"]);
+    assert_eq!(desk.task(1)["next"], json!(long));
+    assert_eq!(desk.task(1)["waits"], json!("me"));
+
+    desk.refused(&["task", "set", "1", "--next", &"e".repeat(1001)], "1000 characters");
+    desk.refused(&["task", "set", "1", "--next", "two\nlines"], "one line");
+    desk.refused(&["task", "set", "1", "--next", " "], "empty");
+    desk.refused(&["task", "set", "1", "--status", "done", "--next", "More"], "--next");
+    desk.refused(&["task", "add", "Three", "--status", "done", "--next", "More"], "--next");
+
+    desk.ok(&["task", "set", "1", "--status", "done"]);
+    assert_eq!(desk.task(1)["next"], Value::Null);
+    desk.refused(&["task", "set", "1", "--next", "More"], "--next");
 }
 
 fn parallel_writers_never_share_an_id_or_lose_a_task() {
@@ -425,15 +449,34 @@ fn the_work_log_takes_one_line_for_each_entry() {
     desk.refused(&["work", "log", " "], "text");
 }
 
+fn a_work_keeps_the_main_folder_of_its_repository() {
+    let desk = Desk::new();
+    let base = std::fs::canonicalize(desk.tmp.path()).unwrap();
+    let (main, tree, plain) = (base.join("main"), base.join("tree"), base.join("plain/sub"));
+    for dir in [&main.join("src"), &plain] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    git(&main, &["init", "-q"]);
+    git(&main, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&main, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    std::fs::create_dir(tree.join("deep")).unwrap();
+    for (title, repo, kept) in [("a", &main, &main), ("b", &main.join("src"), &main), ("c", &tree, &main), ("d", &tree.join("deep"), &main), ("e", &plain, &plain)] {
+        desk.ok(&["work", "new", title, "--repo", repo.to_str().unwrap()]);
+        let works = desk.ok(&["work", "list", "--json"]);
+        let work = works["works"].as_array().unwrap().iter().find(|w| w["id"] == json!(title)).unwrap().clone();
+        assert_eq!(work["repos"], json!([kept.to_str().unwrap()]), "{title}");
+    }
+}
+
 fn help_and_usage_errors() {
     let tmp = TempDir::new();
     let call = |args: &[&str]| run(senpai(args).env(HOME_ENV, tmp.path().join("senpai")).env_remove("SENPAI_WORK"));
-    for args in [&["work", "--help"][..], &["task", "-h"]] {
+    for args in [&["work", "--help"][..], &["task", "-h"], &["work", "new", "--help"], &["task", "sketch", "--help"]] {
         let help = call(args);
         assert_eq!(help.code, EXIT_OK);
         assert!(help.stdout.starts_with(&format!("usage: senpai {}", args[0])), "{help:?}");
     }
-    for args in [&["work"][..], &["task"], &["work", "drop"], &["task", "add"], &["task", "add", "a", "b"], &["task", "add", "a", "--color", "red"], &["task", "add", "a", "--status"], &["work", "new", "a", "--status", "done"], &["task", "add", "a", "--status", "todo", "--status", "done"]] {
+    for args in [&["work"][..], &["task"], &["work", "drop"], &["task", "bogus", "--help"], &["task", "add"], &["task", "add", "a", "b"], &["task", "add", "a", "--color", "red"], &["task", "add", "a", "--status"], &["work", "new", "a", "--status", "done"], &["task", "add", "a", "--status", "todo", "--status", "done"]] {
         let done = call(args);
         assert_eq!(done.code, EXIT_ERROR, "{args:?}: {done:?}");
         assert!(done.stderr.contains("usage: senpai "), "{args:?}: {done:?}");

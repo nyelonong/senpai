@@ -13,6 +13,7 @@ use crate::{diag, inbox, os, yaml};
 const WORK_ENV: &str = "SENPAI_WORK";
 const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "done"];
 const MAX_TEXT_CHARS: usize = 200;
+const MAX_NEXT_CHARS: usize = 1000;
 const MAX_SKETCH_BYTES: u64 = 256 * 1024;
 pub(crate) const LONG_SKETCH_LINES: usize = 60;
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
@@ -33,16 +34,19 @@ const TASK_HELP: &str = "usage: senpai task {add,set,sketch,attach,list} ... [--
 
 Change or list the tasks of one piece of work. --work defaults to SENPAI_WORK.
 
-  add NAME [--status S] [--waits W] [--note TEXT]              print the id of the new task
-  set ID [--name NAME] [--status S] [--waits W] [--note TEXT]  change a task
-  sketch ID FILE                                               save its sketch; - reads stdin
-  attach ID FILE...                                            copy mockups or proof into it
-  list [--json]                                                every task and its status
+  add NAME [FIELD]...              print the id of the new task
+  set ID [--name NAME] [FIELD]...  change a task
+  sketch ID FILE                   save its sketch; - reads stdin
+  attach ID FILE...                copy mockups or proof into it
+  list [--json]                    every task and its status
+
+fields: --status S, --waits W, --note TEXT, --next TEXT
 
 statuses: todo, doing, waiting, blocked, later, done
   waiting needs --waits: a name, \"me\" for the person who reads the page, or \"task 2\"
   blocked needs --note, the reason
   a new status drops the old --waits and --note
+--next is what the next session does first; it stays until the task is done
 ";
 
 pub(crate) type Outcome<T> = Result<T, String>;
@@ -135,6 +139,10 @@ pub(crate) fn task_id(text: &str) -> Outcome<u32> {
 }
 
 fn one_line(what: &str, text: &str) -> Outcome<String> {
+    line_of(what, text, MAX_TEXT_CHARS)
+}
+
+fn line_of(what: &str, text: &str, most: usize) -> Outcome<String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(format!("the {what} is empty"));
@@ -142,8 +150,8 @@ fn one_line(what: &str, text: &str) -> Outcome<String> {
     if text.chars().any(char::is_control) {
         return Err(format!("the {what} must be one line of text"));
     }
-    if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!("the {what} is longer than {MAX_TEXT_CHARS} characters; put details in the sketch"));
+    if text.chars().count() > most {
+        return Err(format!("the {what} is longer than {most} characters; put details in the sketch"));
     }
     Ok(text.to_string())
 }
@@ -153,6 +161,7 @@ pub(crate) struct Task {
     pub(crate) status: String,
     pub(crate) waits: Option<String>,
     note: Option<String>,
+    next: Option<String>,
     updated: Option<String>,
 }
 
@@ -160,6 +169,9 @@ impl Task {
     fn check(&self) -> Outcome<()> {
         if !STATUSES.contains(&self.status.as_str()) {
             return Err(format!("unknown status {:?}; use one of {}", self.status, STATUSES.join(", ")));
+        }
+        if self.status == "done" && self.next.is_some() {
+            return Err("a task that is done takes no --next".into());
         }
         match (self.status.as_str(), &self.waits, &self.note) {
             ("waiting", None, _) => Err("the status waiting needs --waits: a name, \"me\" or \"task 2\"".into()),
@@ -177,7 +189,7 @@ impl Task {
     fn parse(text: &str) -> Outcome<Self> {
         let value = yaml::parse(text)?;
         let object = value.as_object().ok_or("expected `key: value` lines")?;
-        if let Some(key) = object.keys().find(|key| !["name", "status", "waits", "note", "updated"].iter().any(|known| *key == known)) {
+        if let Some(key) = object.keys().find(|key| !["name", "status", "waits", "note", "next", "updated"].iter().any(|known| *key == known)) {
             return Err(format!("unknown key {}", key.display()));
         }
         let text = |key: &str| match object.get(key) {
@@ -189,6 +201,7 @@ impl Task {
             status: text("status")?.ok_or("status is missing")?,
             waits: text("waits")?,
             note: text("note")?,
+            next: text("next")?,
             updated: text("updated")?,
         };
         task.check()?;
@@ -197,7 +210,7 @@ impl Task {
 
     fn to_yaml(&self) -> String {
         let mut out = format!("name: {}\nstatus: {}\n", quoted(&self.name), self.status);
-        for (key, value) in [("waits", &self.waits), ("note", &self.note), ("updated", &self.updated)] {
+        for (key, value) in [("waits", &self.waits), ("note", &self.note), ("next", &self.next), ("updated", &self.updated)] {
             if let Some(value) = value {
                 out.push_str(&format!("{key}: {}\n", quoted(value)));
             }
@@ -381,6 +394,7 @@ impl Work {
             .with("status", task.status.as_str())
             .with("waits", task.waits.clone())
             .with("note", task.note.clone())
+            .with("next", task.next.clone())
             .with("updated", task.updated.clone())
             .with("sketch", self.sketch(id).is_file())
             .with("files", files))
@@ -519,6 +533,20 @@ enum Reply {
     Text(String),
 }
 
+fn main_checkout(folder: &Path) -> PathBuf {
+    let Some(root) = folder.ancestors().find(|dir| dir.join(".git").exists()) else {
+        return folder.to_path_buf();
+    };
+    let main_of_worktree = || {
+        let link = fs::read_to_string(root.join(".git")).ok()?;
+        let git_dir = root.join(link.strip_prefix("gitdir:")?.trim());
+        let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+        let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
+        common.ends_with(".git").then(|| common.parent().map(Path::to_path_buf)).flatten()
+    };
+    main_of_worktree().unwrap_or_else(|| root.to_path_buf())
+}
+
 fn work_new(argv: &[String]) -> Outcome<Reply> {
     let args = Arguments::parse(argv, &["--repo", "--label"], &[]).map_err(usage(WORK_USAGE))?;
     let [title] = args.exactly(["TITLE"]).map_err(usage(WORK_USAGE))?;
@@ -532,6 +560,7 @@ fn work_new(argv: &[String]) -> Outcome<Reply> {
         details.push_str("repos:\n");
         for repo in repos {
             let path = fs::canonicalize(repo).map_err(|e| failed("find", Path::new(repo), &e))?;
+            let path = main_checkout(&path);
             let path = path.to_str().ok_or("a repository path must be UTF-8")?;
             details.push_str(&format!("  - {}\n", quoted(&one_line("repository path", path)?)));
         }
@@ -581,7 +610,11 @@ fn work_log(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("work", id))))
 }
 
-const TASK_FIELDS: [&str; 5] = ["--work", "--name", "--status", "--waits", "--note"];
+const TASK_FIELDS: [&str; 6] = ["--work", "--name", "--status", "--waits", "--note", "--next"];
+
+fn next_step(args: &Arguments) -> Outcome<Option<String>> {
+    args.option("--next").map(|text| line_of("--next text", text, MAX_NEXT_CHARS)).transpose()
+}
 
 fn reason(args: &Arguments) -> Outcome<(Option<String>, Option<String>)> {
     let waits = args.option("--waits").map(|text| one_line("--waits text", text)).transpose()?;
@@ -590,7 +623,7 @@ fn reason(args: &Arguments) -> Outcome<(Option<String>, Option<String>)> {
 }
 
 fn task_add(argv: &[String]) -> Outcome<Reply> {
-    let args = Arguments::parse(argv, &["--work", "--status", "--waits", "--note"], &[]).map_err(usage(TASK_USAGE))?;
+    let args = Arguments::parse(argv, &["--work", "--status", "--waits", "--note", "--next"], &[]).map_err(usage(TASK_USAGE))?;
     let [name] = args.exactly(["NAME"]).map_err(usage(TASK_USAGE))?;
     let (waits, note) = reason(&args)?;
     let mut task = Task {
@@ -598,6 +631,7 @@ fn task_add(argv: &[String]) -> Outcome<Reply> {
         status: args.option("--status").unwrap_or("todo").to_string(),
         waits,
         note,
+        next: next_step(&args)?,
         updated: None,
     };
     let id = args.work()?;
@@ -614,9 +648,10 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     let [task_text] = args.exactly(["ID"]).map_err(usage(TASK_USAGE))?;
     let task_id = task_id(task_text)?;
     if !TASK_FIELDS[1..].iter().any(|name| args.option(name).is_some()) {
-        return Err("there is nothing to change; give --name, --status, --waits or --note".into());
+        return Err("there is nothing to change; give --name, --status, --waits, --note or --next".into());
     }
     let (waits, note) = reason(&args)?;
+    let next = next_step(&args)?;
     let id = args.work()?;
     let store = Store::open()?;
     let work = store.work(&id)?;
@@ -628,9 +663,13 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
         task.status = status.to_string();
         task.waits = None;
         task.note = None;
+        if status == "done" {
+            task.next = None;
+        }
     }
     task.waits = waits.or(task.waits);
     task.note = note.or(task.note);
+    task.next = next.or(task.next);
     work.save(task_id, &mut task)?;
     store.record(&format!("{id}: task {task_id}"))?;
     Ok(Reply::Json(work.changed(task_id)))
@@ -730,13 +769,17 @@ fn run(command: &str, help: &str, usage_text: &'static str, actions: &[(&str, Ac
             .map(|a| a.as_str().map(str::to_string).ok_or_else(|| "an argument is not UTF-8".to_string()))
             .collect::<Outcome<_>>()?;
         let first = argv.first().ok_or_else(|| usage(usage_text)("name an action".into()))?;
-        if first == "-h" || first == "--help" {
+        let asks_help = |argument: Option<&String>| argument.is_some_and(|text| text == "-h" || text == "--help");
+        if asks_help(Some(first)) {
             return Ok(Reply::Text(help.to_string()));
         }
         let (_, action) = actions
             .iter()
             .find(|(name, _)| name == first)
             .ok_or_else(|| usage(usage_text)(format!("unknown action {first:?}")))?;
+        if asks_help(argv.get(1)) {
+            return Ok(Reply::Text(help.to_string()));
+        }
         action(&argv[1..])
     };
     let written = outcome().and_then(|reply| {

@@ -306,7 +306,8 @@ function taskView(task) {
   const reason = why(task);
   return [
     link("back", "#" + task.work.id, "‹ " + task.work.title),
-    el("div", "head", heading(task.name), el("p", "", "Task " + task.id + " · " + LABELS[task.group] + (reason ? " · " + reason : ""))),
+    el("div", "head", heading(task.name), el("p", "", "Task " + task.id + " · " + LABELS[task.group] + (reason ? " · " + reason : "")),
+      task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
     sketchCard(task.sketch),
     filesCard(task.files),
   ];

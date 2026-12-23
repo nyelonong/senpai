@@ -168,8 +168,9 @@ fn a_damaged_file_does_not_hide_the_other_tasks() {
 
 fn a_task_shows_its_sketch_and_files() {
     let page = Page::new();
-    page.desk.ok(&["task", "add", "One", "--status", "doing"]);
+    page.desk.ok(&["task", "add", "One", "--status", "doing", "--next", "Draw it"]);
     let bare = page.task(1);
+    assert_eq!(bare["next"], json!("Draw it"));
     assert_eq!((&bare["sketch"], &bare["files"]), (&Value::Null, &json!([])));
     assert_eq!(bare["work"], json!({"id": "build-with-ai", "title": "Build with AI"}));
 
