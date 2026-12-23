@@ -1265,6 +1265,12 @@ fn rex_shows_the_real_page_with_terminal_browser() {
     let (host, rest) = opened.strip_prefix("http://r").and_then(|o| o.split_once(".localhost:")).unwrap();
     assert!(host.len() == 16 && host.bytes().all(|b| b.is_ascii_hexdigit()), "{opened}");
     assert_eq!(Some(rest), url.strip_prefix("http://127.0.0.1:"));
+    let received = case.temp().join("browser-args");
+    let recorder = script(&case.bin_dir().join("record-args"), &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", received.display()));
+    let ran = std::process::Command::new("/bin/sh").args(["-c", &calls[0][expected.len()], "sh"]).arg(&recorder).arg(opened)
+        .stdin(std::process::Stdio::null()).status().expect("run the pane's script");
+    assert!(ran.success());
+    assert_eq!(std::fs::read_to_string(&received).unwrap(), format!("open\n{opened}\n"));
     assert_eq!(calls[1], strings(&["block", "ls", "-s", "block:page", "--json"]));
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     assert_eq!(process.finish().0, EXIT_OK);

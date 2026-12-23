@@ -541,7 +541,7 @@ fn terminal_browser() -> Option<PathBuf> {
 /// terminal-browser takes the later change to the real cell size for a
 /// terminal font zoom and zooms the page to match.
 const OPEN_WHEN_SHOWN: &str =
-    r#"while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 0.2; done; exec "$1" open "$2" --no-merge"#;
+    r#"while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 0.2; done; exec "$1" open "$2""#;
 
 /// Moves a loopback page to a host of its own under `.localhost`, which
 /// Chromium resolves to loopback. terminal-browser follows every change of
