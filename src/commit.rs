@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 
 use crate::commands::emit;
-use crate::config::{Check, Config};
+use crate::config::{interruption, Check, Config};
 use crate::error::{os_error, Error, Result};
 use crate::git::{self, Git};
 use crate::json::{Object, Value};
@@ -16,14 +16,17 @@ use crate::ledger::{self, approval_state, Entry};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
+use crate::reviewer::{interrupted, SignalGuard};
 use crate::snapshot::{
     absolute_path, collect_snapshot, committed_content_hash, hash_working_path, is_reviewed, raw_changes, FileSnapshot,
-    RepositorySnapshot, StatusEntry,
+    RepositorySnapshot, Snapshot, StatusEntry,
 };
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
 const PASS_NAME: &str = "senpai-commit-tree";
 const PATHS_PER_CALL: usize = 500;
+const CHECK_TIMEOUT_ENV: &str = "SENPAI_CHECK_TIMEOUT";
+const CHECK_TIMEOUT_SECONDS: u64 = 600;
 
 fn line(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end_matches(['\n', '\r']).to_string()
@@ -76,9 +79,16 @@ fn paths_of<'a>(files: impl Iterator<Item = &'a FileSnapshot>) -> Result<Vec<Vec
     files.flat_map(|f| f.old_path.iter().chain([&f.path])).map(encode_path).collect()
 }
 
+fn check_timeout() -> Result<u64> {
+    let Some(text) = std::env::var_os(CHECK_TIMEOUT_ENV) else { return Ok(CHECK_TIMEOUT_SECONDS) };
+    text.to_str().and_then(|t| t.parse().ok()).filter(|&seconds| seconds > 0).ok_or_else(|| {
+        Error::Usage(format!("{CHECK_TIMEOUT_ENV} must be a positive number of seconds"))
+    })
+}
+
 /// Reads every config before the first check starts, so a refused config runs
 /// nothing. False when no check is configured.
-fn run_checks(snapshots: &[RepositorySnapshot]) -> Result<bool> {
+fn run_checks(snapshots: &[RepositorySnapshot], outcome: &str) -> Result<bool> {
     let config = Config::load()?;
     let mut runs: Vec<(Vec<u8>, Vec<OsString>, Vec<Check>)> = Vec::new();
     for snapshot in snapshots.iter().filter(|s| !s.files.is_empty()) {
@@ -87,12 +97,31 @@ fn run_checks(snapshots: &[RepositorySnapshot]) -> Result<bool> {
         let paths = paths_of(snapshot.files.iter())?.into_iter().map(os::os_string).collect();
         runs.push((root, paths, checks));
     }
+    let timeout = check_timeout()?;
+    let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
     for (root, paths, checks) in &runs {
         for check in checks {
-            check.run(os::os_path(root), paths)?;
+            check.run(os::os_path(root), paths, timeout, outcome)?;
+            if interrupted() {
+                return Err(interruption(outcome));
+            }
         }
     }
     Ok(runs.iter().any(|(_, _, checks)| !checks.is_empty()))
+}
+
+pub fn check_before_review(git: &dyn Git, repositories: &[Repository], snapshot: &Snapshot) -> Result<()> {
+    if repositories.iter().any(|r| r.base.is_some() || r.pr.is_some()) {
+        return Ok(());
+    }
+    let ran = run_checks(
+        &snapshot.repositories,
+        "the review did not open; fix the cause, repeat `senpai preflight` until it passes, then review again",
+    )?;
+    if ran && collect_snapshot(git, repositories)?.fingerprint != snapshot.fingerprint {
+        return Err(Error::Result("a commit check changed the files under review; run the review again".into()));
+    }
+    Ok(())
 }
 
 struct Prepared<'a> {
@@ -234,7 +263,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
             repositories.len()
         )));
     }
-    if run_checks(&snapshot.repositories)? {
+    if run_checks(&snapshot.repositories, "nothing was committed; the approval still stands")? {
         if collect_snapshot(git, &repositories)?.fingerprint != snapshot.fingerprint {
             return refuse("a commit check changed the reviewed state; review it again".into());
         }

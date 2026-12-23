@@ -3,6 +3,7 @@
 
 use std::io::Write;
 
+use crate::commit::check_before_review;
 use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::json::{self, Object, Value};
@@ -65,6 +66,7 @@ pub fn review_snapshot(git: &dyn Git, request: &ReviewRequest, launcher: &str) -
         }
         validate_guide_snapshot(guide, &snapshot)?;
     }
+    check_before_review(git, &request.repositories, &snapshot)?;
     Ok(snapshot)
 }
 

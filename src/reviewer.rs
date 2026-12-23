@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -217,31 +217,20 @@ pub struct Launch<'a> {
     pub rex_block: Option<&'a str>,
 }
 
-/// Runs the reviewer in its own session, relays its stderr live, and kills
-/// its whole process group when it ends, so nothing it started outlives it.
-pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> Result<()>) -> Result<Vec<u8>> {
-    let argv = resolve_launcher_command(launch.launcher)?;
-    let mut command_line = argv.clone();
-    command_line.push(launch.flag.into());
-    command_line.push(launch.request_json.into());
-    if let Some(directory) = launch.screenshot_dir {
-        if launch.launcher != HTML_REVIEWER || launch.flag != "--review" {
-            return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
-        }
-        command_line.extend(["--ui-screenshots".into(), directory.into()]);
-    }
-    if let Some(block) = launch.rex_block {
-        command_line.extend(["--rex-block".into(), block.into()]);
-    }
-    let mut command = Command::new(&command_line[0]);
-    command
-        .args(&command_line[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(path) = &launch.url_file {
-        command.env(URL_FILE_ENV, os::os_path(path));
-    }
+pub struct Finished {
+    pub status: ExitStatus,
+    pub output: Vec<u8>,
+    pub diagnostics: Vec<u8>,
+}
+
+pub enum Ended {
+    Interrupted,
+    TimedOut,
+    Failed(Error),
+}
+
+pub fn start(command: &mut Command) -> std::io::Result<Child> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // SAFETY: setsid is async-signal-safe and touches no Rust state.
     unsafe {
         command.pre_exec(|| {
@@ -251,16 +240,18 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
             Ok(())
         });
     }
-    let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
-    if interrupted() {
-        return Err(Error::Launcher("the review was interrupted; no approval was returned".into()));
-    }
-    let mut child = command.spawn().map_err(|e| {
-        Error::Launcher(format!("unable to run the reviewer: {}", os_error(&e, Some(command_line[0].as_bytes()))))
-    })?;
+    command.spawn()
+}
+
+/// Needs a `SignalGuard`: without one, an interrupt ends senpai and leaves the child running.
+pub fn watch(
+    mut child: Child,
+    timeout: Option<u64>,
+    started: impl FnOnce(u32) -> Result<()>,
+) -> std::result::Result<Finished, Ended> {
     let pid = child.id();
     let kill_group = || {
-        // SAFETY: signals the process group this function created; a group
+        // SAFETY: signals the process group that `start` created; a group
         // that is already gone only returns ESRCH.
         unsafe {
             libc::killpg(pid as libc::pid_t, libc::SIGKILL);
@@ -293,26 +284,26 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
         collected
     });
 
-    let outcome: Result<()> = (|| {
-        started(pid, &command_line)?;
-        let deadline = launch.timeout.map(|s| Instant::now() + Duration::from_secs(s));
+    let outcome: std::result::Result<(), Ended> = (|| {
+        started(pid).map_err(Ended::Failed)?;
+        let deadline = timeout.map(|s| Instant::now() + Duration::from_secs(s));
         loop {
-            if child.try_wait().map_err(|e| Error::Launcher(e.to_string()))?.is_some() {
+            if child.try_wait().map_err(|e| Ended::Failed(Error::Launcher(e.to_string())))?.is_some() {
                 return Ok(());
             }
             if interrupted() {
-                return Err(Error::Launcher("the review was interrupted; no approval was returned".into()));
+                return Err(Ended::Interrupted);
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(Error::Launcher(launch.timed_out.into()));
+                return Err(Ended::TimedOut);
             }
             thread::sleep(Duration::from_millis(20));
         }
     })();
     if outcome.is_err() {
-        // A reviewer that is still running gets a moment to tidy up, such as
+        // A child that is still running gets a moment to tidy up, such as
         // closing a pane it opened, before its whole group is killed.
-        // SAFETY: signals the reviewer process this function started.
+        // SAFETY: signals the process `start` created.
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGTERM);
         }
@@ -322,10 +313,48 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
         }
     }
     kill_group();
-    let status = child.wait().map_err(|e| Error::Launcher(e.to_string()))?;
+    let status = child.wait().map_err(|e| Ended::Failed(Error::Launcher(e.to_string())))?;
     let output = reader.join().unwrap_or_default();
     let diagnostics = relay.join().unwrap_or_default();
     outcome?;
+    Ok(Finished { status, output, diagnostics })
+}
+
+/// Runs the reviewer in its own session, relays its stderr live, and kills
+/// its whole process group when it ends, so nothing it started outlives it.
+pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> Result<()>) -> Result<Vec<u8>> {
+    let argv = resolve_launcher_command(launch.launcher)?;
+    let mut command_line = argv.clone();
+    command_line.push(launch.flag.into());
+    command_line.push(launch.request_json.into());
+    if let Some(directory) = launch.screenshot_dir {
+        if launch.launcher != HTML_REVIEWER || launch.flag != "--review" {
+            return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
+        }
+        command_line.extend(["--ui-screenshots".into(), directory.into()]);
+    }
+    if let Some(block) = launch.rex_block {
+        command_line.extend(["--rex-block".into(), block.into()]);
+    }
+    let mut command = Command::new(&command_line[0]);
+    command.args(&command_line[1..]);
+    if let Some(path) = &launch.url_file {
+        command.env(URL_FILE_ENV, os::os_path(path));
+    }
+    let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
+    let interruption = "the review was interrupted; no approval was returned";
+    if interrupted() {
+        return Err(Error::Launcher(interruption.into()));
+    }
+    let child = start(&mut command).map_err(|e| {
+        Error::Launcher(format!("unable to run the reviewer: {}", os_error(&e, Some(command_line[0].as_bytes()))))
+    })?;
+    let Finished { status, output, diagnostics } =
+        watch(child, launch.timeout, |pid| started(pid, &command_line)).map_err(|ended| match ended {
+            Ended::Interrupted => Error::Launcher(interruption.into()),
+            Ended::TimedOut => Error::Launcher(launch.timed_out.into()),
+            Ended::Failed(error) => error,
+        })?;
     let code = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
     if code != 0 {
         let text = String::from_utf8_lossy(&diagnostics);

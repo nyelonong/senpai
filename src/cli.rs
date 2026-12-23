@@ -62,7 +62,7 @@ pub fn subcommands() -> Vec<Subcommand> {
         Subcommand { name: "review", help: "open a review and wait for a human decision", options: review },
         Subcommand {
             name: "preflight",
-            help: "validate scope and guide without opening a review or changing approval",
+            help: "validate scope and guide and run the checks without opening a review or changing approval",
             options: preflight,
         },
         Subcommand {

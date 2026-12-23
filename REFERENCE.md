@@ -105,8 +105,8 @@ repositories and client recovery artifacts. Obtain the fingerprint using the
   --guide /absolute/private/path/guide.json
 ```
 
-`preflight` returns 0 only for valid scope/guide inputs; it opens no browser and
-does not change any approval ledger. Duplicate, stale or out-of-scope guide
+`preflight` returns 0 only for valid scope/guide inputs whose [checks](README.md#checks-before-a-commit)
+pass; it opens no browser and does not change any approval ledger. Duplicate, stale or out-of-scope guide
 references fail. The best-effort runtime workflow skips a guide that still fails
 after one correction and preflights the unchanged base request without one; it
 does not weaken validation or retry a failed review. Manually supplied `--guide` requests still fail strictly.
@@ -229,9 +229,10 @@ retires the approval. If a Git hook fails before the first commit, the index and
 the approval stay as they were. `verify` and `consume` remain for range and pull
 request reviews.
 
-Before it stages anything, `commit` runs the checks of the global config and
+`preflight` and `review` of uncommitted changes run the checks before the page opens.
+Before it stages anything, `commit` runs them again: the checks of the global config and
 of every `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository; see [Checks before a commit](README.md#checks-before-a-commit).
-A failed check commits nothing and keeps the approval. The global config is the file
+A failed check keeps the review closed; in `commit` it commits nothing and keeps the approval. The global config is the file
 in `SENPAI_CONFIG`, else `$XDG_CONFIG_HOME/senpai/config.yaml`, else
 `~/.config/senpai/config.yaml`.
 

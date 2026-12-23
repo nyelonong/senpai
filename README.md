@@ -40,8 +40,11 @@ To review and commit only part of a file, stage that part and pass `--staged FIL
 
 ## Checks before a commit
 
-`senpai commit` can run your own scripts first. If one fails, nothing is committed
-and the approval stays valid. There are two config files:
+senpai can run your own scripts on the changes. `senpai preflight` and `senpai review`
+run them before the page opens, so you never read a diff that a check refuses.
+`senpai commit` runs them again; if one fails there, nothing is committed and the
+approval stays valid. Reviews of a commit range, a pull request or a document run
+no checks. There are two config files:
 
 ```yaml
 # ~/.config/senpai/config.yaml (or the file that SENPAI_CONFIG names)
@@ -60,18 +63,20 @@ senpai:
 
 - Every `.workbench.yaml` (`senpai:` section) or `senpai.yaml` from the repository up to your home folder (or up to
   `/` for a repository outside it) applies. Each one with senpai settings
-  must be under a `trusted_roots` folder; otherwise `senpai commit` stops and runs
-  nothing. Keeping both files in one folder, or putting corrupt YAML in either, stops the commit.
+  must be under a `trusted_roots` folder; otherwise senpai stops and runs
+  nothing. Keeping both files in one folder, or putting corrupt YAML in either, stops it too.
 - In `.workbench.yaml`, senpai ignores other top-level tool sections and refuses misplaced keys at the top level.
 - Global checks run first, then those of the highest folder, down to the repository.
   A nearer file can add checks but cannot remove one.
 - A program path starts at the folder of its config file; `PATH` is not searched.
   A check runs without a shell, so `&&`, `|`, `$VAR` and the like are refused.
-- Each check runs once for each repository, in that repository, with the committed
+- Each check runs once for each repository, in that repository, with the changed
   paths as arguments. These include deleted files and the old name of a renamed
   file, and a path can start with `-`. `SENPAI_ROOT` is the config folder and `SENPAI_REPO` the repository.
 - Every check runs before the first commit. A check that edits a reviewed file stops
-  the commit.
+  the review or the commit.
+- A check has 600 seconds, or `SENPAI_CHECK_TIMEOUT` seconds. When it ends, senpai also
+  stops every program that it left running in its process group.
 - `senpai.require_review: true` (or `guard.require_review: true` in `senpai.yaml` or global config)
   tells `senpai install` to enable the `senpai gate` pre-commit hook for that folder
   (requires Git 2.54 or later). `senpai install` checks each listed `trusted_roots` folder directly

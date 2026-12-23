@@ -6,12 +6,12 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::error::{os_error, Error, Result};
 use crate::json::{Object, Value};
 use crate::os;
-use crate::reviewer::shlex_split;
+use crate::reviewer::{self, shlex_split, Ended};
 use crate::yaml;
 
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
@@ -314,32 +314,38 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
     Ok(settings)
 }
 
+pub fn interruption(outcome: &str) -> Error {
+    Error::Launcher(format!("the checks were interrupted\n{outcome}"))
+}
+
 impl Check {
-    pub fn run(&self, repository: &Path, paths: &[OsString]) -> Result<()> {
+    pub fn run(&self, repository: &Path, paths: &[OsString], timeout: u64, outcome: &str) -> Result<()> {
         let fail = |reason: String| {
             Error::Result(format!(
-                "the check `{}` failed in {}: {reason}\nnothing was committed; the approval still stands",
+                "the check `{}` failed in {}: {reason}\n{outcome}",
                 self.command,
                 repository.display()
             ))
         };
-        let output = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(&self.args)
             .args(paths)
             .current_dir(repository)
             .env("SENPAI_ROOT", &self.directory)
-            .env("SENPAI_REPO", repository)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| fail(os_error(&e, Some(&os::path_bytes(&self.program)))))?;
+            .env("SENPAI_REPO", repository);
+        let child = reviewer::start(&mut command).map_err(|e| fail(os_error(&e, Some(&os::path_bytes(&self.program)))))?;
+        let finished = reviewer::watch(child, Some(timeout), |_| Ok(())).map_err(|ended| match ended {
+            Ended::Interrupted => interruption(outcome),
+            Ended::TimedOut => fail(format!("no result after {timeout} seconds")),
+            Ended::Failed(error) => fail(error.message()),
+        })?;
         // senpai's stdout carries only the JSON result.
-        for stream in [&output.stdout, &output.stderr] {
-            crate::diag::write(&String::from_utf8_lossy(stream));
-        }
-        if output.status.success() {
+        crate::diag::write(&String::from_utf8_lossy(&finished.output));
+        if finished.status.success() {
             Ok(())
         } else {
-            Err(fail(output.status.to_string()))
+            Err(fail(finished.status.to_string()))
         }
     }
 }

@@ -145,7 +145,8 @@ Run the client directly as a foreground command with `--recovery-dir PATH`; it
 owns the request, process, diagnostic and decision files. Do not write launcher
 scripts, PID files, output redirection, process substitution or detached
 processes. Give the command a deadline longer than the client's own review
-timeout (`TASK_REVIEW_TIMEOUT`, default 3600 seconds). A command still open while
+timeout (`TASK_REVIEW_TIMEOUT`, default 3600 seconds) plus the time of the checks
+(`SENPAI_CHECK_TIMEOUT`, default 600 seconds for each); `state.json` says `starting` while they run. A command still open while
 `state.json` says `reviewing` is a human deciding, not a stuck review; check the
 recovery files before interrupting it. While it waits, live stderr and
 `browser-url.txt` give the review URL. A report from whoever ran the command never
@@ -173,7 +174,8 @@ The command exits 0 only for `approve`.
 
 Every other outcome is an error: a failed reviewer, a malformed result, a
 timeout, or a repository state that changed under the reviewer. Report it and
-stop. Never route around a failed gate.
+stop. Never route around a failed gate. The one exception is a failed check before
+the page opens: fix its cause as the Commit section says.
 
 ## Reviewers
 
@@ -191,9 +193,14 @@ the captured state.
   (`git add -p`) and review it with `--staged FILE`, alone or beside `--paths` for
   whole files. The review shows the staged part, and `commit` commits that part and
   leaves the rest of the file uncommitted. Do not stage the file again after approval.
-- `commit` first runs the checks of the global config and of every
-  `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository. A failed check commits nothing and keeps the approval; fix the cause,
-  then review again if the fix changed a reviewed file. Never edit a config or set
+- `preflight`, `review` and `commit` run the checks of the global config and of every
+  `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository.
+  Run `preflight` without `--guide` first, because a fix changes the fingerprint of the guide.
+  A failed check keeps the review closed: fix the cause, repeat `preflight` until it passes, then
+  run `review` with a new recovery directory. A `review` ends an earlier approval even when a
+  check fails; `preflight` does not. In `commit`, a failed
+  check commits nothing and keeps the approval; review again if the fix changed a reviewed file.
+  Range, pull request and document reviews run no checks. Never edit a config or set
   `SENPAI_CONFIG` to get past a check.
 - Exit 1 means that the state is not the approved one. Any change to the reviewed
   paths since approval causes it; that failure is real and must be re-reviewed,
@@ -251,7 +258,7 @@ The client is the installed `senpai` binary, never a script in the repository un
 - `review-doc --criterion TEXT --doc PATH --recovery-dir PATH` does the same for
   the technical plan.
 - `preflight --criterion TEXT --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N] [--guide PATH]`
-  checks inputs without opening a review or changing an approval.
+  checks inputs and runs the checks without opening a review or changing an approval.
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
 - `verify --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.

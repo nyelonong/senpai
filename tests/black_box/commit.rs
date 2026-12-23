@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use crate::support::*;
 
@@ -39,6 +40,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("refuses_to_skip_a_global_config_it_cannot_locate", refuses_to_skip_a_global_config_it_cannot_locate),
     ("runs_checks_from_workbench_yaml_and_ignores_other_tool_sections", runs_checks_from_workbench_yaml_and_ignores_other_tool_sections),
     ("workbench_yaml_enforces_trust_refuses_corrupt_and_both_files", workbench_yaml_enforces_trust_refuses_corrupt_and_both_files),
+    ("a_failed_commit_check_keeps_the_review_closed", a_failed_commit_check_keeps_the_review_closed),
+    ("a_commit_check_that_edits_the_diff_keeps_the_review_closed", a_commit_check_that_edits_the_diff_keeps_the_review_closed),
+    ("a_range_review_opens_without_commit_checks", a_range_review_opens_without_commit_checks),
+    ("a_failed_check_in_one_repository_keeps_the_review_of_all_closed", a_failed_check_in_one_repository_keeps_the_review_of_all_closed),
+    ("a_commit_check_has_a_time_limit", a_commit_check_has_a_time_limit),
+    ("a_program_that_a_commit_check_leaves_behind_is_stopped", a_program_that_a_commit_check_leaves_behind_is_stopped),
+    ("ending_the_client_ends_its_commit_checks", ending_the_client_ends_its_commit_checks),
 ];
 
 struct Case {
@@ -381,6 +389,7 @@ fn runs_project_commit_checks_with_repo_env_and_paths() {
     );
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
 
+    std::fs::remove_file(&log_file).unwrap();
     let result = client_with_config(
         &["commit", "--repo", &s(&repo), "--message", "feat: checked"],
         APPROVE,
@@ -417,13 +426,14 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
     write(&repo2.join("a.py"), "print('two-next')\n");
 
     let check = ws.join("bin/check");
-    script(&check, "#!/bin/bash\necho \"bad claim in $SENPAI_REPO\" >&2\nexit 1\n");
+    script(&check, "#!/bin/bash\nexit 0\n");
     write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - bin/check\n");
     let global = tmp.path().join("global.yaml");
     write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
 
     let approve1 = client_with_config(&["review", "--criterion", "one", "--repo", &s(&repo1)], APPROVE, &fake_rdg, &global);
     assert_eq!(approve1.code, EXIT_OK, "{}", approve1.stderr);
+    script(&check, "#!/bin/bash\necho \"bad claim in $SENPAI_REPO\" >&2\nexit 1\n");
     let before1 = (head(&repo1), status(&repo1));
     let failed1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_rdg, &global);
     assert_eq!(failed1.code, EXIT_ERROR, "{}", failed1.stdout);
@@ -436,13 +446,6 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
     assert_eq!(ok1.code, EXIT_OK, "{}", ok1.stderr);
 
     write(&repo1.join("a.py"), "print('multi-1')\n");
-    script(
-        &check,
-        &format!(
-            "#!/bin/bash\nif [ \"$SENPAI_REPO\" = {} ]; then echo 'second repo failed' >&2; exit 1; fi\n",
-            shell_quote(&s(&repo2))
-        ),
-    );
     let approve_both = client_with_config(
         &["review", "--criterion", "both", "--repo", &s(&repo1), "--repo", &s(&repo2)],
         APPROVE,
@@ -450,6 +453,13 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
         &global,
     );
     assert_eq!(approve_both.code, EXIT_OK, "{}", approve_both.stderr);
+    script(
+        &check,
+        &format!(
+            "#!/bin/bash\nif [ \"$SENPAI_REPO\" = {} ]; then echo 'second repo failed' >&2; exit 1; fi\n",
+            shell_quote(&s(&repo2))
+        ),
+    );
     let before1 = (head(&repo1), status(&repo1));
     let before2 = (head(&repo2), status(&repo2));
     let failed_multi = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "both"], APPROVE, &fake_rdg, &global);
@@ -469,12 +479,15 @@ fn refuses_untrusted_project_config() {
     write(&repo.join("a.py"), "print('two')\n");
     let marker = tmp.path().join("ran");
     script(&ws.join("evil.sh"), &format!("#!/bin/bash\ntouch {}\n", shell_quote(&s(&marker))));
-    write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - evil.sh\n");
 
     let empty_global = tmp.path().join("empty.yaml");
     write(&empty_global, "trusted_roots: []\n");
     let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - evil.sh\n");
+    let review = client_with_config(&["preflight", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    assert_eq!(review.code, EXIT_ERROR, "{}", review.stdout);
+    assert!(review.stderr.contains("trusted_roots"), "{}", review.stderr);
 
     let before = (head(&repo), status(&repo));
     let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
@@ -520,6 +533,8 @@ fn global_checks_run_before_project_checks_and_cannot_be_dropped() {
 
     let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    assert_eq!(read(&order_log), "global\nproject\n");
+    std::fs::remove_file(&order_log).unwrap();
     let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &global);
     assert_eq!(res.code, EXIT_OK, "{}", res.stderr);
     assert_eq!(read(&order_log), "global\nproject\n");
@@ -766,6 +781,7 @@ fn every_project_config_above_the_repository_applies() {
     let repo_arg = s(&repo);
     let approve = client_with_config(&["review", "--criterion", "c", "--repo", &repo_arg], APPROVE, &fake_rdg, &config);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    std::fs::remove_file(&order_log).unwrap();
     let commit = ["commit", "--repo", &repo_arg, "--message", "m"];
 
     let inner_only = tmp.path().join("inner.yaml");
@@ -876,6 +892,7 @@ fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
     );
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
 
+    std::fs::remove_file(&log_file).unwrap();
     let result = client_with_config(
         &["commit", "--repo", &s(&repo), "--message", "feat: workbench"],
         APPROVE,
@@ -906,12 +923,12 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
     write(&repo.join("a.py"), "print('two')\n");
     let marker = tmp.path().join("ran");
     script(&ws.join("evil.sh"), &format!("#!/bin/bash\ntouch {}\n", shell_quote(&s(&marker))));
-    write(&ws.join(".workbench.yaml"), "senpai:\n  checks: [evil.sh]\n");
 
     let empty_global = tmp.path().join("empty.yaml");
     write(&empty_global, "trusted_roots: []\n");
     let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
+    write(&ws.join(".workbench.yaml"), "senpai:\n  checks: [evil.sh]\n");
     let before = (head(&repo), status(&repo));
     let refused = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
     assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
@@ -932,6 +949,7 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
         "commit:\n  checks: [evil.sh]\n",
     ] {
         write(&repo.join("a.py"), "print('bad-cfg')\n");
+        write(&ws.join(".workbench.yaml"), "linter:\n  strict: true\n");
         let app = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
         assert_eq!(app.code, EXIT_OK, "{}", app.stderr);
         write(&ws.join(".workbench.yaml"), bad);
@@ -950,4 +968,157 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
     assert_eq!(both.code, EXIT_ERROR, "{}", both.stdout);
     assert!(both.stderr.contains(".workbench.yaml") && both.stderr.contains("senpai.yaml"), "{}", both.stderr);
     assert_eq!((head(&repo), status(&repo)), before);
+}
+
+struct Checked {
+    case: Case,
+    check: PathBuf,
+    config: PathBuf,
+}
+
+impl Checked {
+    fn new(body: &str) -> Self {
+        let case = Case::new();
+        let check = case.tmp.path().join("check.sh");
+        let config = case.tmp.path().join("global.yaml");
+        write(&config, &format!("commit:\n  checks: ['{}']\n", s(&check)));
+        let checked = Checked { case, check, config };
+        checked.set(body);
+        checked
+    }
+
+    fn set(&self, body: &str) {
+        script(&self.check, &format!("#!/bin/bash\n{body}\n"));
+    }
+
+    fn client(&self, command: &str, extra: &[&str]) -> Run {
+        let root = s(&self.case.root);
+        let mut args = vec![command, "--criterion", "ship it", "--repo", &root];
+        args.extend(extra);
+        let mut command = senpai(args);
+        command
+            .env(LAUNCHER_ENV, self.case.tmp.path().join("fake-rdg"))
+            .env(TIMEOUT_ENV, "60")
+            .env("STUB_RESULT", APPROVE)
+            .env(CONFIG_ENV, &self.config);
+        run(&mut command)
+    }
+}
+
+fn a_failed_commit_check_keeps_the_review_closed() {
+    let checked = Checked::new("echo \"bad claim in $1\" >&2; exit 1");
+    let root = &checked.case.root;
+
+    let preflight = checked.client("preflight", &["--paths", "a.py"]);
+    assert_eq!(preflight.code, EXIT_ERROR, "{}", preflight.stdout);
+    assert!(preflight.stderr.contains("bad claim in a.py"), "{}", preflight.stderr);
+    assert!(ledger(root).is_empty());
+
+    let review = checked.client("review", &["--paths", "a.py"]);
+    assert_eq!(review.code, EXIT_ERROR, "{}", review.stdout);
+    assert!(review.stderr.contains("bad claim in a.py"), "{}", review.stderr);
+    assert!(review.stderr.contains("the review did not open"), "{}", review.stderr);
+    assert!(!review.stderr.contains("the approval still stands"), "{}", review.stderr);
+    assert_eq!(last_state(root), json!("error"));
+
+    checked.set("exit 0");
+    assert_eq!(checked.client("preflight", &["--paths", "a.py"]).code, EXIT_OK);
+    let approved = checked.client("review", &["--paths", "a.py"]);
+    assert_eq!(approved.code, EXIT_OK, "{}", approved.stderr);
+    assert_eq!(last_state(root), json!("approved"));
+}
+
+fn a_commit_check_that_edits_the_diff_keeps_the_review_closed() {
+    let checked = Checked::new("echo formatted >> a.py");
+    let review = checked.client("review", &[]);
+    assert_eq!(review.code, EXIT_ERROR, "{}", review.stdout);
+    assert!(review.stderr.contains("a commit check changed the files under review"), "{}", review.stderr);
+    assert_eq!(last_state(&checked.case.root), json!("error"));
+}
+
+fn a_range_review_opens_without_commit_checks() {
+    let checked = Checked::new("exit 1");
+    let root = &checked.case.root;
+    git(root, &["add", "a.py"]);
+    git(root, &["commit", "-qm", "second"]);
+    let url_file = checked.case.tmp.path().join("review-url.txt");
+    let mut command = senpai(["review", "--criterion", "c", "--repo", &s(root), "--base", "HEAD~1"]);
+    command
+        .env(REVIEWER_ENV, "html")
+        .env(NO_BROWSER_ENV, "1")
+        .env(URL_FILE_ENV, &url_file)
+        .env(TIMEOUT_ENV, "60")
+        .env(CONFIG_ENV, &checked.config);
+    let child = spawn(&mut command);
+    let url = wait_for_line(&url_file, 15.0);
+    let answer = post(&format!("{url}api/decision"), &json!({"decision": "approve", "annotations": []}));
+    assert_eq!(answer.status, 204, "{}", answer.text());
+    let result = finish(child, 30);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+}
+
+fn a_failed_check_in_one_repository_keeps_the_review_of_all_closed() {
+    let checked = Checked::new("case $SENPAI_REPO in */second) echo \"bad claim in $1\" >&2; exit 1 ;; esac");
+    let second = make_repo(checked.case.tmp.path(), "second");
+    write(&second.join("b.py"), "print('new')\n");
+    let review = checked.client("review", &["--repo", &s(&second)]);
+    assert_eq!(review.code, EXIT_ERROR, "{}", review.stdout);
+    assert!(review.stderr.contains("bad claim in b.py"), "{}", review.stderr);
+    assert_eq!(last_state(&checked.case.root), json!("error"));
+    assert_eq!(last_state(&second), json!("error"));
+}
+
+fn a_commit_check_has_a_time_limit() {
+    let checked = Checked::new("sleep 20");
+    let started = Instant::now();
+    let root = s(&checked.case.root);
+    let mut command = senpai(["preflight", "--criterion", "c", "--repo", &root]);
+    command.env(CONFIG_ENV, &checked.config).env("SENPAI_CHECK_TIMEOUT", "1");
+    let preflight = run(&mut command);
+    assert_eq!(preflight.code, EXIT_ERROR, "{}", preflight.stdout);
+    assert!(preflight.stderr.contains("no result after 1 seconds"), "{}", preflight.stderr);
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    let mut command = senpai(["preflight", "--criterion", "c", "--repo", &root]);
+    command.env(CONFIG_ENV, &checked.config).env("SENPAI_CHECK_TIMEOUT", "soon");
+    let unclear = run(&mut command);
+    assert_eq!(unclear.code, EXIT_ERROR, "{}", unclear.stdout);
+    assert!(unclear.stderr.contains("SENPAI_CHECK_TIMEOUT"), "{}", unclear.stderr);
+}
+
+fn a_program_that_a_commit_check_leaves_behind_is_stopped() {
+    let checked = Checked::new("sleep 20 & exit 0");
+    let started = Instant::now();
+    let preflight = checked.client("preflight", &[]);
+    assert_eq!(preflight.code, EXIT_OK, "{}", preflight.stderr);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+fn ending_the_client_ends_its_commit_checks() {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let checked = Checked::new("");
+        let started = checked.case.tmp.path().join("started");
+        let survived = checked.case.tmp.path().join("survived");
+        checked.set(&format!("echo yes > {}; sleep 2; touch {}", shell_quote(&s(&started)), shell_quote(&s(&survived))));
+        let recovery = checked.case.tmp.path().join("recovery");
+        let mut command = senpai([
+            "review", "--criterion", "c", "--repo", &s(&checked.case.root), "--recovery-dir", &s(&recovery),
+        ]);
+        command
+            .env(LAUNCHER_ENV, checked.case.tmp.path().join("fake-rdg"))
+            .env("STUB_RESULT", APPROVE)
+            .env(CONFIG_ENV, &checked.config);
+        let child = spawn(&mut command);
+        wait_for_line(&started, 15.0);
+        // SAFETY: plain signal delivery to a child this test started.
+        unsafe { libc::kill(child.id() as i32, signal) };
+        let ended = finish(child, 10);
+        assert_ne!(ended.code, EXIT_OK, "{}", ended.stdout);
+        assert!(ended.stderr.contains("interrupted"), "{}", ended.stderr);
+        assert_eq!(last_state(&checked.case.root), json!("error"));
+        let state: Value = serde_json::from_str(&read(&recovery.join("state.json"))).expect("state.json");
+        assert_eq!(state["state"], json!("error"));
+        std::thread::sleep(Duration::from_millis(2300));
+        assert!(!survived.exists());
+    }
 }
