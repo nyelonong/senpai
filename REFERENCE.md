@@ -315,6 +315,39 @@ with nothing waiting.
 - **Files.** `~/Library/Application Support/senpai/` (mode 0700): `senpai.sock`, `serve.lock`, `serve.log`. `SENPAI_HOME` moves them; a Unix socket path must stay under 104 bytes. `SENPAI_SERVE_IDLE` sets the idle exit in seconds.
 - **Updates.** After an update, an idle service from the old build restarts on the next request. One with items still waiting keeps running, and new requests fail until those items finish or you run `senpai serve --stop`.
 
+## Work and tasks
+
+`senpai work` and `senpai task` keep the tasks of each piece of work outside your
+repositories, so an agent can update a status without a change in the code.
+
+```sh
+senpai work new "Checkout redesign" --repo ~/work/shop --label shop   # prints {"work": "checkout-redesign"}
+export SENPAI_WORK=checkout-redesign                                  # or pass --work to each command
+senpai task add "Pay button"                                          # prints {"work": "checkout-redesign", "task": 1}
+senpai task set 1 --status waiting --waits "Alex" --note "The pull request is open"
+senpai task sketch 1 sketch.md
+senpai task attach 1 mockup.html after.png
+senpai work log "The trial passed"
+senpai task list
+```
+
+- A status is `todo`, `doing`, `waiting`, `blocked`, `later` or `done`. `waiting`
+  needs `--waits`: a name, `me` for the person who reads the page, or `task 2`.
+  `blocked` needs `--note` with the reason. A new status drops the old reason.
+- The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
+  `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
+  `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
+- The status and the sketch are separate files, because `review-doc` approves the
+  exact bytes of a document.
+- `work/` is a Git repository of its own with one commit for each change, so an
+  old sketch stays readable with `git log -p`. It has no remote and ignores your
+  Git configuration and hooks. Only read it with Git: a senpai command removes a
+  Git lock that it finds there.
+- Commands can run at the same time; each waits for the one before it.
+- `work list` and `task list` take `--json`. Exit 2 means that the command refused
+  or failed; when the message says that a change is saved, do not repeat it.
+- An attachment can be up to 20 MiB, and its content stays in the history.
+
 ## Tern
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the

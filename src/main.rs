@@ -28,6 +28,7 @@ mod reviewer;
 mod screenshots;
 mod snapshot;
 mod tui;
+mod work;
 mod yaml;
 
 use std::process::ExitCode;
@@ -58,6 +59,8 @@ fn main() -> ExitCode {
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),
         Some("install") => Some(install::main),
+        Some("work") => Some(work::work_main),
+        Some("task") => Some(work::task_main),
         _ => None,
     };
     if let Some(command) = service_command {

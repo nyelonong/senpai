@@ -1734,7 +1734,7 @@ fn an_explicit_launcher_path_still_wins() {
 // DocumentCommandTests
 // ---------------------------------------------------------------------------
 
-const DOC_APPROVE: &str = APPROVE;
+pub const DOC_APPROVE: &str = APPROVE;
 const DOC_COMMENT: &str = r#"{"version":"1","review_id":"__REVIEW_ID__","decision":"request-changes","annotations":[{"text":"name the failure mode","target":{"scope":"line","path":"__DOC__","start_line":5,"end_line":5}}]}"#;
 
 /// `DocumentCommandTests`: a specification reviewed, approved, then spent.

@@ -17,6 +17,7 @@ mod install;
 mod page;
 mod skill;
 mod support;
+mod work;
 
 use libtest_mimic::{Arguments, Trial};
 
@@ -29,7 +30,7 @@ fn main() {
     }
     let args = Arguments::from_args();
     let mut trials = Vec::new();
-    for (module, tests) in [("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("skill", skill::TESTS)] {
+    for (module, tests) in [("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("skill", skill::TESTS), ("work", work::TESTS)] {
         for &(name, test) in tests {
             trials.push(Trial::test(format!("{module}::{name}"), move || {
                 test();

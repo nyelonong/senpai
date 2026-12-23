@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -274,6 +274,29 @@ pub fn token_urlsafe(n: usize) -> String {
         }
     }
     out
+}
+
+pub const STAGING_PREFIX: &str = ".senpai-";
+
+/// Replaces `path` in one step, so a reader never sees a part of the content.
+pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("unable to create {}: {e}", parent.display()))?;
+    let staging = parent.join(format!("{STAGING_PREFIX}{}", uuid4_hex()));
+    let outcome = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .and_then(|mut file| {
+            file.write_all(content)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&staging, path));
+    if let Err(err) = outcome {
+        let _ = fs::remove_file(&staging);
+        return Err(format!("unable to write {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -3,8 +3,7 @@
 //! Nothing senpai does not own is overwritten or deleted, and any unreadable
 //! config fails closed without touching existing hooks.
 
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -290,27 +289,6 @@ fn git_config_unset_include(cfg: &Path) -> Result<(), String> {
     }
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("unable to create {}: {e}", parent.display()))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let staging = parent.join(format!(".{name}.{}", os::uuid4_hex()));
-    let outcome = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)
-        .and_then(|mut file| {
-            file.write_all(content.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&staging, path));
-    if let Err(err) = outcome {
-        let _ = std::fs::remove_file(&staging);
-        return Err(format!("unable to write {}: {err}", path.display()));
-    }
-    Ok(())
-}
-
 fn remove_file(path: &Path) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| format!("unable to remove {}: {e}", path.display()))
 }
@@ -395,10 +373,10 @@ fn apply_hooks(action: Action, policy: Option<&ReviewPolicy>, git_config: Option
     }
 
     if !gate_ok {
-        write_atomic(&gate_path, &desired_gate)?;
+        os::write_atomic(&gate_path, desired_gate.as_bytes())?;
     }
     if !inc_ok {
-        write_atomic(&inc_path, &desired_inc)?;
+        os::write_atomic(&inc_path, desired_inc.as_bytes())?;
     }
     if !has_inc {
         git_config_add_include(cfg)?;
