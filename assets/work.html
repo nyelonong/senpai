@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>senpai</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --font:"Nunito","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  --bg:#f6f8fc; --surface:#ffffff; --fg:#16233b; --muted:#5b6b85; --line:#c9d3e3;
+  --accent:#1352bf; --soft:#e4edfc; --ok:#1c7447; --red:#b3382f; --red-bg:#fdecec;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0e1626; --surface:#162136; --fg:#e6ecf7; --muted:#9aa9c2; --line:#33425e;
+    --accent:#7fa8f5; --soft:#1b2c4d; --ok:#7fd0a3; --red:#f2a19a; --red-bg:#3a1a1c;
+  }
+}
+@font-face{font-family:"Nunito";src:url("__SENPAI_BASE__font/nunito-latin-var.woff2") format("woff2");font-weight:200 1000;font-style:normal;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("__SENPAI_BASE__font/jetbrains-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--font)}
+main{max-width:860px;margin:0 auto;padding:26px 18px 60px;overflow-wrap:anywhere}
+a{color:var(--accent)}
+h1{font-size:22px;line-height:1.3;font-weight:800;margin:0;text-wrap:balance}
+h1:focus{outline:none}
+.count{color:var(--muted);margin:2px 0 12px}
+.count b{color:var(--fg);font-variant-numeric:tabular-nums}
+.bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+h2,summary{font-size:14px;font-weight:800;margin:24px 0 6px}
+h2 span{color:var(--muted);font-weight:700;margin-left:4px}
+summary{cursor:pointer;padding:4px 0}
+.list{background:var(--surface);border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
+.row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:44px;padding:10px 14px;color:inherit;text-decoration:none;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row:hover{background:var(--soft)}
+.row.wide{grid-template-columns:minmax(0,1fr) auto}
+.row .bar{grid-column:1/-1;height:6px}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.id{color:var(--muted);font:12.5px var(--mono)}
+.name{display:block;font-weight:700}
+.why{display:block;color:var(--muted);font-size:13.5px}
+.tag{font-size:12.5px;font-weight:700;color:var(--accent);white-space:nowrap}
+.idle{margin:18px 0 0;font-weight:700;color:var(--ok)}
+.you .list{border-color:var(--accent)}
+.blocked .list,.damaged .list{border-color:var(--red)}
+.blocked h2,.damaged h2,.red{color:var(--red)}
+.notice{display:block;background:var(--soft);border-radius:8px;padding:9px 12px;margin:0 0 16px;font-weight:700}
+.offline{color:var(--red);background:var(--red-bg)}
+.back{display:inline-block;padding:4px 0;font-weight:800;text-decoration:none}
+.head{margin:8px 0 18px}
+.head p{margin:4px 0 0;color:var(--muted)}
+.card{background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
+.card h2{margin:0;font-size:16px}
+.meta{font-size:13px;font-weight:700;color:var(--muted);margin:2px 0 12px}
+.meta .ok{color:var(--ok)}
+.none{border:1.5px dashed var(--line);border-radius:10px;padding:34px 18px;text-align:center;color:var(--muted);margin:18px 0}
+.diagram{overflow-x:auto;margin:0 0 12px}
+.diagram iframe{display:block;width:100%;height:120px;border:0}
+.diagram.undrawn{white-space:pre;font:13px/1.5 var(--mono)}
+.text>:last-child{margin-bottom:0}
+.text ul,.text ol{padding-left:22px}
+.text h1,.text h2,.text h3{font-size:15px;margin:16px 0 6px}
+.text table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:13.5px}
+.text td,.text th{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;overflow-wrap:normal}
+.text code{font:.86em var(--mono);background:var(--soft);padding:1px 4px;border-radius:4px}
+.text pre{overflow-x:auto;background:var(--bg);border-radius:8px;padding:10px 12px}
+.text pre code{background:none;padding:0}
+.shots{display:grid;gap:12px;margin-top:12px}
+.shots a{display:block;font-weight:700;font-size:13.5px}
+.shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:8px;margin-top:4px}
+.files{list-style:none;padding:0;margin:8px 0 0}
+.files a{display:block;padding:9px 0;font-weight:700}
+@media (max-width:480px){
+  main{padding:18px 12px 48px}
+  .row{padding:10px 12px;gap:8px;grid-template-columns:26px minmax(0,1fr) auto}
+  .card{padding:14px 12px}
+}
+</style>
+</head>
+<body>
+<main>
+  <p class="notice offline" id="offline" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
+  <div id="app"></div>
+</main>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it.min.js"></script>
+<script nonce="__SENPAI_NONCE__">
+"use strict";
+const BASE = "__SENPAI_BASE__";
+const GROUPS = [
+  ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
+  ["people", "Waiting for others"], ["tasks", "Waiting for a task"], ["todo", "To do"], ["later", "Later"],
+];
+const LABELS = Object.fromEntries([...GROUPS, ["done", "Done"]]);
+const app = document.getElementById("app");
+const offline = document.getElementById("offline");
+
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter(child => child !== null && child !== ""));
+  return node;
+}
+
+function link(className, href, ...children) {
+  const node = el("a", className, ...children);
+  node.href = href;
+  return node;
+}
+
+function outside(node) {
+  node.target = "_blank";
+  node.rel = "noopener noreferrer";
+  return node;
+}
+
+function date(value) {
+  return new Date(value).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
+}
+
+function heading(text) {
+  const node = el("h1", "", text);
+  node.tabIndex = -1;
+  return node;
+}
+
+const isDone = task => task.group === "done";
+
+function why(task) {
+  let first = "";
+  if (task.group === "people") first = task.waits;
+  if (task.after) first = "After task " + task.after.id + (task.after.name ? ", " + task.after.name : "") + (task.after.done ? " (done)" : "");
+  return [first, task.note].filter(Boolean).join(": ");
+}
+
+function bar(tasks) {
+  const fill = el("i");
+  fill.style.width = (tasks.length ? 100 * tasks.filter(isDone).length / tasks.length : 0) + "%";
+  return el("div", "bar", fill);
+}
+
+function taskRow(work, task, place) {
+  const reason = [place, why(task)].filter(Boolean).join(" · ");
+  const text = el("span", "", el("span", "name", task.name), reason ? el("span", "why", reason) : null);
+  return link("row", "#" + work.id + "/" + task.id, el("span", "id", String(task.id)), text,
+    el("span", "tag", task.sketch ? "Sketch" : ""));
+}
+
+function section(group, count, rows) {
+  return el("section", group, el("h2", "", LABELS[group], el("span", "", String(count))), el("div", "list", ...rows));
+}
+
+function doneList(key, label, rows) {
+  if (!rows.length) return null;
+  const node = el("details", "", el("summary", "", label + " " + rows.length), el("div", "list", ...rows));
+  node.dataset.key = key;
+  return node;
+}
+
+function inboxNotice(waiting) {
+  if (!waiting) return null;
+  return link("notice", BASE, waiting + (waiting === 1 ? " review or question waits" : " reviews and questions wait") + " in the inbox ›");
+}
+
+function broken(work) {
+  return el("div", "row wide", el("span", "", el("span", "name", work.id), el("span", "why red", work.error)));
+}
+
+function workView(work, data) {
+  if (work.error) return [el("div", "list", broken(work))];
+  const done = work.tasks.filter(isDone);
+  const parts = [
+    data.works.length > 1 ? link("back", "#", "‹ All work") : null,
+    inboxNotice(data.waiting),
+    heading(work.title),
+    el("p", "count", el("b", "", done.length + " of " + work.tasks.length), " tasks done, ",
+      el("b", "", String(work.tasks.length - done.length)), " left"),
+    bar(work.tasks),
+  ];
+  for (const [group] of GROUPS) {
+    const tasks = work.tasks.filter(task => task.group === group);
+    if (tasks.length) parts.push(section(group, tasks.length, tasks.map(task => taskRow(work, task))));
+    else if (group === "you") parts.push(el("p", "idle", "Nothing is waiting for you."));
+  }
+  parts.push(doneList("done", "Done", done.map(task => taskRow(work, task))));
+  return parts;
+}
+
+function workRow(work) {
+  if (work.error) return broken(work);
+  const count = group => work.tasks.filter(task => task.group === group).length;
+  const state = [work.label, work.tasks.filter(isDone).length + " of " + work.tasks.length + " done",
+    count("doing") ? count("doing") + " in progress" : ""].filter(Boolean).join(" · ");
+  const blocked = count("blocked") + count("damaged");
+  return link("row wide", "#" + work.id,
+    el("span", "", el("span", "name", work.title), el("span", "why", state)),
+    el("span", "tag red", blocked ? blocked + " blocked" : ""), bar(work.tasks));
+}
+
+function homeView(data) {
+  if (!data.works.length) return [inboxNotice(data.waiting), heading("Work"),
+    el("p", "none", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), ".")];
+  if (data.works.length === 1) return workView(data.works[0], data);
+  const finished = work => !work.error && work.tasks.length > 0 && work.tasks.every(isDone);
+  const mine = data.works.flatMap(work => (work.tasks || []).filter(task => task.group === "you").map(task => taskRow(work, task, work.title)));
+  const open = data.works.filter(work => !finished(work));
+  return [
+    inboxNotice(data.waiting),
+    heading("Work"),
+    mine.length ? section("you", mine.length, mine) : el("p", "idle", "Nothing is waiting for you."),
+    open.length ? el("section", "", el("h2", "", "Open", el("span", "", String(open.length))), el("div", "list", ...open.map(workRow))) : null,
+    doneList("finished", "Finished", data.works.filter(finished).map(workRow)),
+  ];
+}
+
+const md = markdownit({html: false, linkify: true}).disable("image");
+const fence = md.renderer.rules.fence;
+const isDiagram = token => token.type === "fence" && token.info.trim() === "mermaid";
+md.renderer.rules.fence = (tokens, index, ...rest) => isDiagram(tokens[index])
+  ? '<div class="diagram">' + md.utils.escapeHtml(tokens[index].content) + "</div>"
+  : fence(tokens, index, ...rest);
+
+// A sketch can put HTML and CSS in a diagram, so each diagram is drawn in a
+// sandboxed frame that knows no token.
+function drawDiagram(box) {
+  const source = box.textContent;
+  const frame = el("iframe");
+  frame.title = "Diagram";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.addEventListener("load", () => {
+    frame.contentWindow.postMessage({type: "senpai-diagram", diagram: {kind: "sketch", title: "Diagram", source}}, "*");
+  }, {once: true});
+  frame.src = "/senpai-diagram/";
+  const failed = () => {
+    if (!frame.isConnected) return;
+    box.replaceChildren(source);
+    box.classList.add("undrawn");
+  };
+  frames.set(frame, failed);
+  setTimeout(() => { if (!frame.style.height) failed(); }, 8000);
+  box.replaceChildren(frame);
+}
+
+const frames = new Map();
+addEventListener("message", event => {
+  if (event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
+  for (const [frame, failed] of frames) {
+    if (!frame.isConnected) { frames.delete(frame); continue; }
+    if (event.source !== frame.contentWindow) continue;
+    const {error, height} = event.data;
+    if (error === true) failed();
+    else if (Number.isSafeInteger(height) && height > 0) frame.style.height = Math.min(height, 1600) + "px";
+  }
+});
+
+function markdown(tokens, env) {
+  const node = el("div", "text");
+  node.innerHTML = md.renderer.render(tokens, md.options, env);
+  for (const anchor of node.querySelectorAll("a")) {
+    if (/^https?:/i.test(anchor.getAttribute("href"))) outside(anchor);
+    else anchor.replaceWith(...anchor.childNodes);
+  }
+  return node;
+}
+
+function sketchCard(sketch) {
+  if (!sketch) return el("p", "none", "This task has no sketch yet.");
+  const state = sketch.approved ? el("span", "ok", "Approved " + date(sketch.approved)) : "Not approved";
+  const card = el("article", "card", el("h2", "", "Sketch"),
+    el("p", "meta", state, sketch.saved ? " · saved " + date(sketch.saved * 1000) : ""));
+  const env = {};
+  const tokens = md.parse(sketch.text, env);
+  const drawings = tokens.filter(isDiagram);
+  if (!sketch.long || !drawings.length) {
+    card.append(markdown(tokens, env));
+    return card;
+  }
+  const full = el("details", "", el("summary", "", "Full text"), markdown(tokens.filter(token => !isDiagram(token)), env));
+  full.dataset.key = "full";
+  card.append(markdown(drawings, env), full);
+  return card;
+}
+
+function filesCard(files) {
+  if (!files.length) return null;
+  const open = (file, ...children) => outside(link("", file.url, file.name, ...children));
+  const shots = files.filter(file => file.image).map(file => {
+    const image = el("img");
+    image.src = file.url;
+    image.alt = "";
+    return open(file, image);
+  });
+  const others = files.filter(file => !file.image).map(file => el("li", "", open(file)));
+  return el("section", "card", el("h2", "", "Files"),
+    others.length ? el("ul", "files", ...others) : null, shots.length ? el("div", "shots", ...shots) : null);
+}
+
+function taskView(task) {
+  const reason = why(task);
+  return [
+    link("back", "#" + task.work.id, "‹ " + task.work.title),
+    el("div", "head", heading(task.name), el("p", "", "Task " + task.id + " · " + LABELS[task.group] + (reason ? " · " + reason : ""))),
+    sketchCard(task.sketch),
+    filesCard(task.files),
+  ];
+}
+
+function route() {
+  const [work, task] = location.hash.slice(1).split("/");
+  return {work, task, key: location.hash || "#"};
+}
+
+function problem(text) {
+  return [link("back", "#", "‹ All work"), el("p", "none", text)];
+}
+
+let shown = {key: null, body: null};
+let turn = 0;
+const scrolls = new Map();
+
+async function refresh() {
+  const mine = ++turn;
+  const {work, task, key} = route();
+  let status, body;
+  try {
+    const response = await fetch(BASE + "api/works" + (task ? "/" + work + "/" + task : ""), {cache: "no-store"});
+    status = response.status;
+    body = await response.text();
+  } catch (failure) {
+    if (mine === turn) offline.hidden = false;
+    return;
+  }
+  if (mine !== turn) return;
+  offline.hidden = true;
+  if (shown.key === key && shown.body === body) return;
+  const data = JSON.parse(body);
+  let parts;
+  if (status !== 200) parts = problem(data.error);
+  else if (task) parts = taskView(data);
+  else if (!work) parts = homeView(data);
+  else {
+    const found = data.works.find(entry => entry.id === work);
+    parts = found ? workView(found, data) : problem("There is no work with the id " + work + ".");
+  }
+  const moved = shown.key !== key;
+  const first = shown.key === null;
+  const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
+  shown = {key, body};
+  app.replaceChildren(...parts.filter(Boolean));
+  app.querySelectorAll(".diagram").forEach(drawDiagram);
+  for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
+  const title = app.querySelector("h1");
+  document.title = (title ? title.textContent + " · " : "") + "senpai";
+  if (!moved) return;
+  scrollTo(0, scrolls.get(key) || 0);
+  if (!first && title) title.focus({preventScroll: true});
+}
+
+history.scrollRestoration = "manual";
+addEventListener("scroll", () => { if (shown.key === route().key) scrolls.set(shown.key, scrollY); }, {passive: true});
+addEventListener("hashchange", refresh);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+refresh();
+</script>
+</body>
+</html>

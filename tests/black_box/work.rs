@@ -30,32 +30,32 @@ pub const TESTS: &[(&str, fn())] = &[
     ("help_and_usage_errors", help_and_usage_errors),
 ];
 
-struct Desk {
-    tmp: TempDir,
+pub struct Desk {
+    pub tmp: TempDir,
 }
 
 impl Desk {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let desk = Self { tmp: TempDir::new() };
         assert_eq!(desk.ok(&["work", "new", "Build with AI"]), json!({"work": "build-with-ai"}));
         desk
     }
 
-    fn home(&self) -> PathBuf {
+    pub fn home(&self) -> PathBuf {
         self.tmp.path().join("senpai")
     }
 
-    fn root(&self) -> PathBuf {
+    pub fn root(&self) -> PathBuf {
         self.home().join("work")
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut command = senpai(args);
         command.env(HOME_ENV, self.home()).env("SENPAI_WORK", "build-with-ai").current_dir(self.tmp.path());
         command
     }
 
-    fn ok(&self, args: &[&str]) -> Value {
+    pub fn ok(&self, args: &[&str]) -> Value {
         let done = run(&mut self.command(args));
         assert_eq!(done.code, EXIT_OK, "{args:?}: {done:?}");
         done.json()
@@ -79,8 +79,26 @@ impl Desk {
         list["tasks"].as_array().unwrap().iter().find(|t| t["id"] == json!(id)).unwrap_or_else(|| panic!("task {id}: {list}")).clone()
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.root().join("build-with-ai").join(name)
+    }
+
+    pub fn sketch(&self, task: usize, text: &str) {
+        let source = self.tmp.path().join("sketch.md");
+        write(&source, text);
+        self.ok(&["task", "sketch", &task.to_string(), "sketch.md"]);
+    }
+
+    pub fn document(&self, command: &str, task: usize) -> i32 {
+        let sketch = self.file(&format!("sketches/{task}.md"));
+        let sketch = sketch.to_str().unwrap();
+        let reviewer = self.tmp.path().join("reviewer");
+        let exe = std::env::current_exe().unwrap();
+        let role = format!("{}reviewer", crate::fakes::ROLE_FLAG);
+        script(&reviewer, &format!("#!/bin/sh\nexec {} {} \"$@\"\n", shell_quote(&exe.to_string_lossy()), shell_quote(&role)));
+        let mut call = self.command(&[command, "--criterion", "Sketch", "--doc", sketch]);
+        call.env(REVIEWER_ENV, &reviewer).env("STUB_RESULT", crate::client::DOC_APPROVE.replace("__DOC__", sketch));
+        run(&mut call).code
     }
 }
 
@@ -188,24 +206,12 @@ fn a_sketch_keeps_its_old_version_and_a_status_change_keeps_the_sketch() {
 fn a_status_change_keeps_the_approval_of_a_sketch() {
     let desk = Desk::new();
     desk.ok(&["task", "add", "One"]);
-    write(&desk.tmp.path().join("sketch.md"), "first\n");
-    desk.ok(&["task", "sketch", "1", "sketch.md"]);
-    let sketch = desk.file("sketches/1.md");
-    let reviewer = desk.tmp.path().join("reviewer");
-    let exe = std::env::current_exe().unwrap();
-    let role = format!("{}reviewer", crate::fakes::ROLE_FLAG);
-    script(&reviewer, &format!("#!/bin/sh\nexec {} {} \"$@\"\n", shell_quote(&exe.to_string_lossy()), shell_quote(&role)));
-    let document = |command: &str| {
-        let mut call = desk.command(&[command, "--criterion", "Sketch", "--doc", sketch.to_str().unwrap()]);
-        call.env(REVIEWER_ENV, &reviewer).env("STUB_RESULT", crate::client::DOC_APPROVE.replace("__DOC__", sketch.to_str().unwrap()));
-        run(&mut call).code
-    };
-    assert_eq!(document("review-doc"), EXIT_OK);
+    desk.sketch(1, "first\n");
+    assert_eq!(desk.document("review-doc", 1), EXIT_OK);
     desk.ok(&["task", "set", "1", "--status", "doing"]);
-    assert_eq!(document("verify-doc"), EXIT_OK);
-    write(&desk.tmp.path().join("sketch.md"), "second\n");
-    desk.ok(&["task", "sketch", "1", "sketch.md"]);
-    assert_eq!(document("verify-doc"), EXIT_NOT_APPROVED);
+    assert_eq!(desk.document("verify-doc", 1), EXIT_OK);
+    desk.sketch(1, "second\n");
+    assert_eq!(desk.document("verify-doc", 1), EXIT_NOT_APPROVED);
 }
 
 fn attachments_are_copied_into_the_task() {

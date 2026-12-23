@@ -14,7 +14,7 @@ const WORK_ENV: &str = "SENPAI_WORK";
 const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "done"];
 const MAX_TEXT_CHARS: usize = 200;
 const MAX_SKETCH_BYTES: u64 = 256 * 1024;
-const LONG_SKETCH_LINES: usize = 60;
+pub(crate) const LONG_SKETCH_LINES: usize = 60;
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 
 const WORK_USAGE: &str = "usage: senpai work {new,list,log} ...\n";
@@ -45,7 +45,7 @@ statuses: todo, doing, waiting, blocked, later, done
   a new status drops the old --waits and --note
 ";
 
-type Outcome<T> = Result<T, String>;
+pub(crate) type Outcome<T> = Result<T, String>;
 
 struct Arguments {
     positional: Vec<String>,
@@ -105,11 +105,16 @@ impl Arguments {
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| format!("name the work with --work ID or {WORK_ENV}; `senpai work list` shows the ids"))?,
         };
-        if slug(&id).as_deref() != Some(id.as_str()) {
-            return Err(format!("{id:?} is not a work id"));
-        }
+        check_work_id(&id)?;
         Ok(id)
     }
+}
+
+pub(crate) fn check_work_id(id: &str) -> Outcome<()> {
+    if slug(id).as_deref() != Some(id) {
+        return Err(format!("{id:?} is not a work id"));
+    }
+    Ok(())
 }
 
 fn slug(text: &str) -> Option<String> {
@@ -122,7 +127,7 @@ fn slug(text: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 80).then_some(id)
 }
 
-fn task_id(text: &str) -> Outcome<u32> {
+pub(crate) fn task_id(text: &str) -> Outcome<u32> {
     text.parse::<u32>()
         .ok()
         .filter(|id| *id > 0 && id.to_string() == text)
@@ -143,10 +148,10 @@ fn one_line(what: &str, text: &str) -> Outcome<String> {
     Ok(text.to_string())
 }
 
-struct Task {
-    name: String,
-    status: String,
-    waits: Option<String>,
+pub(crate) struct Task {
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) waits: Option<String>,
     note: Option<String>,
     updated: Option<String>,
 }
@@ -164,7 +169,7 @@ impl Task {
         }
     }
 
-    fn waits_for_task(&self) -> Outcome<Option<u32>> {
+    pub(crate) fn waits_for_task(&self) -> Outcome<Option<u32>> {
         let number = self.waits.as_deref().and_then(|waits| waits.strip_prefix("task "));
         number.filter(|text| text.bytes().all(|b| b.is_ascii_digit())).map(task_id).transpose()
     }
@@ -286,7 +291,30 @@ impl Store {
     }
 
     fn work(&self, id: &str) -> Outcome<Work> {
-        let dir = self.root.join(id);
+        Work::read(&self.root, id)
+    }
+
+    fn works(&self) -> Outcome<Vec<Work>> {
+        work_ids(&self.root)?.iter().map(|id| self.work(id)).collect()
+    }
+}
+
+pub(crate) fn work_ids(root: &Path) -> Outcome<Vec<String>> {
+    let mut ids = visible_names(root)?;
+    ids.retain(|id| root.join(id).join("work.yaml").is_file());
+    Ok(ids)
+}
+
+pub(crate) struct Work {
+    pub(crate) id: String,
+    dir: PathBuf,
+    pub(crate) title: String,
+    pub(crate) details: Value,
+}
+
+impl Work {
+    pub(crate) fn read(root: &Path, id: &str) -> Outcome<Self> {
+        let dir = root.join(id);
         let path = dir.join("work.yaml");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -296,39 +324,22 @@ impl Store {
         let bad = |e: &str| format!("{}: {e}", path.display());
         let details = yaml::parse(&text).map_err(|e| bad(&e))?;
         let title = details.get("title").and_then(Value::as_pystr).ok_or_else(|| bad("title is missing"))?.display();
-        Ok(Work { id: id.to_string(), dir, title, details })
+        Ok(Self { id: id.to_string(), dir, title, details })
     }
 
-    fn works(&self) -> Outcome<Vec<Work>> {
-        visible_names(&self.root)?
-            .into_iter()
-            .filter(|name| self.root.join(name).join("work.yaml").is_file())
-            .map(|name| self.work(&name))
-            .collect()
-    }
-}
-
-struct Work {
-    id: String,
-    dir: PathBuf,
-    title: String,
-    details: Value,
-}
-
-impl Work {
     fn path(&self, task: u32) -> PathBuf {
         self.dir.join(format!("tasks/{task}.yaml"))
     }
 
-    fn sketch(&self, task: u32) -> PathBuf {
+    pub(crate) fn sketch(&self, task: u32) -> PathBuf {
         self.dir.join(format!("sketches/{task}.md"))
     }
 
-    fn files(&self, task: u32) -> PathBuf {
+    pub(crate) fn files(&self, task: u32) -> PathBuf {
         self.dir.join(format!("files/{task}"))
     }
 
-    fn ids(&self) -> Outcome<Vec<u32>> {
+    pub(crate) fn ids(&self) -> Outcome<Vec<u32>> {
         let mut ids: Vec<u32> = visible_names(&self.dir.join("tasks"))?
             .iter()
             .filter_map(|name| name.strip_suffix(".yaml").and_then(|id| task_id(id).ok()))
@@ -337,7 +348,7 @@ impl Work {
         Ok(ids)
     }
 
-    fn task(&self, id: u32) -> Outcome<Task> {
+    pub(crate) fn task(&self, id: u32) -> Outcome<Task> {
         let path = self.path(id);
         match fs::read_to_string(&path) {
             Ok(text) => Task::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
@@ -362,19 +373,17 @@ impl Work {
         os::write_atomic(&self.path(id), task.to_yaml().as_bytes())
     }
 
-    fn task_value(&self, id: u32, task: &Task) -> Outcome<Value> {
+    pub(crate) fn task_value(&self, id: u32, task: &Task) -> Outcome<Object> {
         let files = visible_names(&self.files(id))?.into_iter().map(Value::from).collect::<Vec<_>>();
-        Ok(Value::Object(
-            Object::new()
-                .with("id", id)
-                .with("name", task.name.as_str())
-                .with("status", task.status.as_str())
-                .with("waits", task.waits.clone())
-                .with("note", task.note.clone())
-                .with("updated", task.updated.clone())
-                .with("sketch", self.sketch(id).is_file())
-                .with("files", files),
-        ))
+        Ok(Object::new()
+            .with("id", id)
+            .with("name", task.name.as_str())
+            .with("status", task.status.as_str())
+            .with("waits", task.waits.clone())
+            .with("note", task.note.clone())
+            .with("updated", task.updated.clone())
+            .with("sketch", self.sketch(id).is_file())
+            .with("files", files))
     }
 
     fn summary(&self, tasks: &[(u32, Task)]) -> Object {
@@ -439,7 +448,7 @@ fn inherit(file: &File) -> std::io::Result<()> {
     Ok(())
 }
 
-fn failed(action: &str, path: &Path, error: &std::io::Error) -> String {
+pub(crate) fn failed(action: &str, path: &Path, error: &std::io::Error) -> String {
     format!("unable to {action} {}: {error}", path.display())
 }
 
@@ -447,7 +456,7 @@ fn make_dir(path: &Path) -> Outcome<()> {
     fs::create_dir_all(path).map_err(|e| failed("create", path, &e))
 }
 
-fn visible_names(dir: &Path) -> Outcome<Vec<String>> {
+pub(crate) fn visible_names(dir: &Path) -> Outcome<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -696,7 +705,7 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
     let work = store.work(&id)?;
     let tasks = work.tasks()?;
     if args.option("--json").is_some() {
-        let values = tasks.iter().map(|(id, task)| work.task_value(*id, task)).collect::<Outcome<Vec<_>>>()?;
+        let values = tasks.iter().map(|(id, task)| work.task_value(*id, task).map(Value::Object)).collect::<Outcome<Vec<_>>>()?;
         return Ok(Reply::Json(Value::Object(work.summary(&tasks).with("tasks", values))));
     }
     let mut text = work.progress(&tasks) + "\n";

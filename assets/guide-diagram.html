@@ -10,6 +10,9 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,sans-serif}
 #canvas{overflow:auto;padding:12px;background-image:radial-gradient(var(--grid) 1px,transparent 1px);background-size:15px 15px;text-align:center}
+body.sketch{background:var(--surface)}
+body.sketch #canvas{background:none;padding:0 0 4px}
+body.sketch #canvas>svg{min-width:calc(var(--diagram-width,480px)*.6)}
 #canvas>svg{display:block;min-width:min(480px,var(--diagram-width,480px));width:auto;height:auto;margin:0 auto}
 #trace{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:7px 10px;border-top:1px solid var(--line);background:var(--surface)}
 #trace[hidden]{display:none}
@@ -114,12 +117,14 @@ async function draw(event) {
   try {
     const {source, title, kind} = event.data.diagram;
     const starter = typeof source === "string" ? source.trimStart().split(/\s/, 1)[0] : "";
-    if (!validText(title, 160) || !grammars.get(kind)?.includes(starter) || source.length > 8192 ||
+    const sketch = kind === "sketch";
+    if (sketch) document.body.classList.add("sketch");
+    else if (!validText(title, 160) || !grammars.get(kind)?.includes(starter) || source.length > 8192 ||
         new TextEncoder().encode(source).length > 8192 || source.includes("%%{")) throw new Error();
     const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-    mermaid.initialize({startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, maxEdges: 80,
-      theme: dark ? "dark" : "base", flowchart: {htmlLabels: false},
-      themeVariables: {fontFamily: "system-ui, sans-serif", fontSize: "15px",
+    mermaid.initialize({startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, maxEdges: sketch ? 500 : 80,
+      theme: dark && !sketch ? "dark" : "base", flowchart: {htmlLabels: false},
+      themeVariables: {darkMode: dark, fontFamily: "system-ui, sans-serif", fontSize: "15px",
         primaryColor: dark ? "#203558" : "#e4edfc", primaryTextColor: dark ? "#e6ecf7" : "#16233b",
         primaryBorderColor: dark ? "#61769b" : "#7395ce", lineColor: dark ? "#a2b0c7" : "#53647f"}});
     const {svg} = await mermaid.render("guide-graph", source, canvas);

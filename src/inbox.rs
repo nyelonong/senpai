@@ -27,6 +27,7 @@ use crate::json::{self, Object, Value};
 use crate::os;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
+use crate::work_page;
 
 const HOME_ENV: &str = "SENPAI_HOME";
 const INBOX_ENV: &str = "SENPAI_INBOX";
@@ -787,6 +788,9 @@ struct Inbox {
 
 struct Service {
     token: String,
+    /// The token for the files of tasks. A script in such a file can read its
+    /// own address, so that address must not hold `token`.
+    file_token: String,
     url: String,
     build: String,
     socket: PathBuf,
@@ -819,6 +823,10 @@ impl Service {
         }
         diag::write("senpai serve: stopped\n");
         std::process::exit(crate::EXIT_OK);
+    }
+
+    fn keep_running(&self) {
+        self.lock().last_activity = Instant::now();
     }
 
     fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
@@ -1201,6 +1209,9 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     let Some(first) = parts.first().copied() else {
         return html::fail(request, 404, "not found");
     };
+    if html::constant_time_eq(first, &service.file_token) {
+        return work_page::serve_file(request, &parts[1..]);
+    }
     if !html::constant_time_eq(first, &service.token) {
         return match service.session(first) {
             Some(session) => html::handle(&session, request),
@@ -1213,6 +1224,23 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
             let page = INBOX_PAGE.replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
             html::respond(request, 200, page.into_bytes(), "text/html; charset=utf-8");
         }
+        (tiny_http::Method::Get, ["work"]) => {
+            service.keep_running();
+            work_page::serve_page(request, &service.token);
+        }
+        (tiny_http::Method::Get, ["api", "works"]) => {
+            service.keep_running();
+            let waiting = service.lock().items.len();
+            work_page::serve_works(request, waiting);
+        }
+        (tiny_http::Method::Get, ["api", "works", work, task]) => {
+            service.keep_running();
+            work_page::serve_task(request, work, task, &service.file_token);
+        }
+        (tiny_http::Method::Get, ["vendor", name]) => match html::vendor(name) {
+            Some(data) => html::respond(request, 200, data.to_vec(), "text/javascript; charset=utf-8"),
+            None => html::fail(request, 404, "not found"),
+        },
         (tiny_http::Method::Get, ["font", name]) => match html::font(name) {
             Some(data) => html::respond(request, 200, data.to_vec(), "font/woff2"),
             None => html::fail(request, 404, "not found"),
@@ -1272,6 +1300,7 @@ fn run_service() -> Result<()> {
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
     let token = os::token_urlsafe(24);
     let service = Arc::new(Service {
+        file_token: os::token_urlsafe(24),
         url: format!("http://127.0.0.1:{port}/{token}/"),
         token,
         build: build_id(),
@@ -1458,6 +1487,37 @@ pub fn inbox_main(argv: &[PyStr]) -> i32 {
         }
         Err(error) => {
             diag::write(&format!("senpai inbox: {}\n", error.message()));
+            crate::EXIT_ERROR
+        }
+    }
+}
+
+pub fn open_main(argv: &[PyStr]) -> i32 {
+    let usage = "usage: senpai open\n";
+    match argv {
+        [] => {}
+        [flag] if *flag == "-h" || *flag == "--help" => {
+            print!("{usage}\nOpen the page with your work and its tasks, starting the service when needed.\n");
+            return crate::EXIT_OK;
+        }
+        _ => {
+            eprintln!("{usage}senpai open: error: unrecognized arguments");
+            return crate::EXIT_ERROR;
+        }
+    }
+    let url = request(Object::new().with("op", "status").with("browser", false))
+        .and_then(|reply| text_field(&reply, "inbox").ok_or_else(|| Error::Launcher("the senpai service sent a malformed reply".into())))
+        .map(|inbox| work_page::url(&inbox.display()));
+    match url {
+        Ok(url) => {
+            print_json(Object::new().with("url", url.as_str()));
+            if browser_allowed() {
+                html::open_browser(&url);
+            }
+            crate::EXIT_OK
+        }
+        Err(error) => {
+            diag::write(&format!("senpai open: {}\n", error.message()));
             crate::EXIT_ERROR
         }
     }

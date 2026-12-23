@@ -1,0 +1,203 @@
+//! The page that shows the work and its tasks. It only reads, and without
+//! `work.lock`, because senpai replaces each file there in one step.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::json::{self, Object, Value};
+use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
+use crate::{html, inbox, ledger, os, request};
+
+const PAGE: &str = include_str!("../assets/work.html");
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
+/// Agents write these files. The sandbox gives each an origin of its own, and
+/// without `connect-src` a script in it cannot use `fetch`.
+const FILE_POLICY: &str = "default-src 'none'; sandbox allow-scripts; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'";
+
+pub(crate) fn url(inbox: &str) -> String {
+    format!("{inbox}work/")
+}
+
+pub(crate) fn serve_page(request: tiny_http::Request, token: &str) {
+    let nonce = os::token_urlsafe(24);
+    let body = PAGE.replace("__SENPAI_BASE__", &format!("/{token}/")).replace("__SENPAI_NONCE__", &nonce).into_bytes();
+    let policy = format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'");
+    html::respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
+}
+
+pub(crate) fn serve_works(request: tiny_http::Request, waiting: usize) {
+    let answer = root().and_then(|root| {
+        let works = work_ids(&root)?
+            .into_iter()
+            .map(|id| {
+                let shown = Work::read(&root, &id).and_then(|work| work_value(&work));
+                Value::Object(shown.unwrap_or_else(|error| Object::new().with("id", id).with("error", error)))
+            })
+            .collect::<Vec<_>>();
+        Ok(Object::new().with("works", works).with("waiting", waiting))
+    });
+    reply(request, answer, 500);
+}
+
+pub(crate) fn serve_task(request: tiny_http::Request, work: &str, task: &str, file_token: &str) {
+    reply(request, task_page(work, task, file_token), 404);
+}
+
+pub(crate) fn serve_file(request: tiny_http::Request, path: &[&str]) {
+    let found = match (request.method(), path) {
+        (tiny_http::Method::Get, [work, task, name]) => read_file(work, task, &html::percent_decode(name)).ok(),
+        _ => None,
+    };
+    match found {
+        Some((body, kind)) => html::respond_with_policy(request, 200, body, kind, FILE_POLICY),
+        None => html::fail(request, 404, "not found"),
+    }
+}
+
+fn reply(request: tiny_http::Request, answer: Outcome<Object>, failure: u16) {
+    match answer {
+        Ok(value) => {
+            let body = json::dumps(&Value::Object(value), json::COMPACT).into_bytes();
+            html::respond(request, 200, body, "application/json; charset=utf-8");
+        }
+        Err(error) => html::fail(request, failure, &error),
+    }
+}
+
+fn root() -> Outcome<PathBuf> {
+    Ok(inbox::home().map_err(|e| e.message())?.join("work"))
+}
+
+fn work_value(work: &Work) -> Outcome<Object> {
+    let tasks = work.ids()?.into_iter().map(|id| Value::Object(list_value(work, id))).collect::<Vec<_>>();
+    Ok(Object::new()
+        .with("id", work.id.as_str())
+        .with("title", work.title.as_str())
+        .with("label", work.details.get("label").cloned().unwrap_or(Value::Null))
+        .with("tasks", tasks))
+}
+
+fn list_value(work: &Work, id: u32) -> Object {
+    let shown = work.task(id).and_then(|task| task_value(work, id, &task));
+    shown.unwrap_or_else(|error| {
+        Object::new().with("id", id).with("name", format!("Task {id}")).with("group", "damaged").with("note", error)
+    })
+}
+
+fn task_value(work: &Work, id: u32, task: &Task) -> Outcome<Object> {
+    let after = task.waits_for_task()?;
+    let group = match (task.status.as_str(), task.waits.as_deref()) {
+        ("waiting", Some("me")) => "you",
+        ("waiting", _) if after.is_some() => "tasks",
+        ("waiting", _) => "people",
+        (status, _) => status,
+    };
+    let after = after.map(|id| {
+        let first = work.task(id).ok();
+        Object::new()
+            .with("id", id)
+            .with("name", first.as_ref().map(|task| task.name.clone()))
+            .with("done", first.is_some_and(|task| task.status == "done"))
+    });
+    Ok(work.task_value(id, task)?.with("group", group).with("after", after.map_or(Value::Null, Value::Object)))
+}
+
+fn find(work: &str, task: &str) -> Outcome<(PathBuf, Work, u32)> {
+    check_work_id(work)?;
+    let id = task_id(task)?;
+    let root = root()?;
+    let work = Work::read(&root, work)?;
+    Ok((root, work, id))
+}
+
+fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
+    let (root, work, id) = find(work, task)?;
+    let files = visible_names(&work.files(id))?
+        .into_iter()
+        .map(|name| {
+            let url = format!("/{file_token}/{}/{id}/{}", work.id, percent_encode(&name));
+            let image = content_type(&name).starts_with("image/");
+            Value::Object(Object::new().with("name", name).with("url", url).with("image", image))
+        })
+        .collect::<Vec<_>>();
+    let mut value = task_value(&work, id, &work.task(id)?)?;
+    value.insert("work", Value::Object(Object::new().with("id", work.id.as_str()).with("title", work.title.as_str())));
+    value.insert("sketch", sketch_value(&root, &work.sketch(id))?);
+    value.insert("files", Value::Array(files));
+    Ok(value)
+}
+
+fn sketch_value(root: &Path, path: &Path) -> Outcome<Value> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Null),
+        Err(e) => return Err(failed("read", path, &e)),
+    };
+    let approved = approval_time(root, path, &text)?;
+    let saved = fs::metadata(path).and_then(|file| file.modified()).ok();
+    let saved = saved.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|age| Value::Int(age.as_secs() as i128));
+    let text = String::from_utf8_lossy(&text);
+    Ok(Value::Object(
+        Object::new()
+            .with("text", &*text)
+            .with("long", text.lines().count() > LONG_SKETCH_LINES)
+            .with("approved", approved.unwrap_or(Value::Null))
+            .with("saved", saved.unwrap_or(Value::Null)),
+    ))
+}
+
+/// When a person approved exactly this `text` of `sketch`. All sketches share
+/// one ledger, so its newest entry can be about another sketch. A `consumed`
+/// entry is skipped, because `consume-doc` writes one whether or not there was
+/// an approval.
+fn approval_time(root: &Path, sketch: &Path, text: &[u8]) -> Outcome<Option<Value>> {
+    let entries = ledger::read_entries(&os::path_bytes(&root.join(".git").join(ledger::LEDGER_NAME))).map_err(|e| e.message())?;
+    let sketch = os::realpath(&os::path_bytes(sketch));
+    let newest = entries.iter().rev().find_map(|entry| {
+        let document = request::encode_path(entry.get("document")?.as_pystr()?).ok()?;
+        let consumed = entry.get("state").is_some_and(|state| state.is_str("consumed"));
+        (!consumed && os::realpath(&document) == sketch).then_some((entry, document))
+    });
+    let Some((entry, document)) = newest else { return Ok(None) };
+    let Some(criterion) = entry.get("criterion").and_then(Value::as_pystr) else { return Ok(None) };
+    let fingerprint = ledger::text_fingerprint(&document, text, criterion).map_err(|e| e.message())?;
+    let (approved, _) = ledger::approval_state(Some(entry), &fingerprint);
+    Ok(entry.get("ts").filter(|_| approved).cloned())
+}
+
+fn read_file(work: &str, task: &str, name: &str) -> Outcome<(Vec<u8>, &'static str)> {
+    let (_, work, id) = find(work, task)?;
+    let folder = work.files(id);
+    if !visible_names(&folder)?.iter().any(|known| known == name) {
+        return Err(format!("no file {name:?}"));
+    }
+    let path = folder.join(name);
+    Ok((fs::read(&path).map_err(|e| failed("read", &path, &e))?, content_type(name)))
+}
+
+fn content_type(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref().unwrap_or_default() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "md" | "txt" | "log" | "json" | "jsonl" | "csv" | "yaml" | "yml" | "diff" | "patch" | "sql" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}

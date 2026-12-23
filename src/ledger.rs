@@ -94,6 +94,10 @@ pub fn document_ledger_path(git: &dyn Git, path: &[u8]) -> Result<Vec<u8>> {
 pub fn document_fingerprint(path: &[u8], criterion: &PyStr) -> Result<String> {
     let body = fs::read(os::os_path(path))
         .map_err(|e| Error::Document(format!("the document could not be read: {}", os_error(&e, Some(path)))))?;
+    text_fingerprint(path, &body, criterion)
+}
+
+pub fn text_fingerprint(path: &[u8], body: &[u8], criterion: &PyStr) -> Result<String> {
     let absolute = PyStr::decode_surrogateescape(&os::abspath(path));
     let strict = |value: &PyStr| {
         value
@@ -105,7 +109,7 @@ pub fn document_fingerprint(path: &[u8], criterion: &PyStr) -> Result<String> {
     digest.update(b"document\0");
     digest.update(strict(&absolute)?);
     digest.update(b"\0");
-    digest.update(sha256_hex(&body).as_bytes());
+    digest.update(sha256_hex(body).as_bytes());
     digest.update(b"\0");
     digest.update(strict(criterion)?);
     Ok(hex(&digest.finalize()))

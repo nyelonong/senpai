@@ -348,6 +348,24 @@ senpai task list
   or failed; when the message says that a change is saved, do not repeat it.
 - An attachment can be up to 20 MiB, and its content stays in the history.
 
+`senpai open` opens the page with your work and its tasks and prints
+`{"url": URL}`. `HTML_REVIEW_NO_BROWSER=1` only prints it. The page is part of the
+inbox service and also fits a phone screen.
+
+- The page only reads. It shows how many tasks are done, what waits for whom, and
+  the sketch and files of each task. An open page updates itself.
+- A sketch is **Approved** when the newest `review-doc` decision about that file
+  approved exactly its current text. `consume-doc` does not end the label. The label
+  is only information: `verify-doc` checks an approval.
+- Each diagram is drawn in a sandboxed frame without a token, so a sketch cannot reach
+  the inbox or change the label.
+- Of a sketch longer than 60 lines, the page shows the diagrams first and folds the
+  text.
+- An attached HTML or SVG file opens in a sandbox: its scripts run, but cannot
+  fetch data or reach the inbox. It can load images, styles and scripts from other attached
+  files, and nothing from the internet.
+- While the page is visible, the service keeps running.
+
 ## Tern
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the
@@ -407,7 +425,7 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 | Boundary | Rule |
 | --- | --- |
 | Browser | `127.0.0.1`, session token, same-origin JS/fonts; **keep the URL private** |
-| Inbox | Private directory and socket; client and service each refuse a peer run by another user; every review and the inbox page have their own random token |
+| Inbox | Private directory and socket; client and service each refuse a peer run by another user; every review, the inbox page (with the task page) and the attached files have their own random token |
 | Tern | The page opens in a browser block the agent's own `tern browser` commands can drive, so an agent could click it; like the URL itself, this is not a barrier against a local agent |
 | Data | Local by default, accessible to unrestricted local processes; custom reviewers must be trusted |
 | Ledger | `task-review-approval.jsonl` in Git metadata; document reviews use their resolved context; contains criteria, paths, comments/decisions |

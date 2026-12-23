@@ -29,6 +29,7 @@ mod screenshots;
 mod snapshot;
 mod tui;
 mod work;
+mod work_page;
 mod yaml;
 
 use std::process::ExitCode;
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         Some("html-review") => Some(html::main),
         Some("serve") => Some(inbox::serve_main),
         Some("inbox") => Some(inbox::inbox_main),
+        Some("open") => Some(inbox::open_main),
         Some("ask") => Some(inbox::ask_main),
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),

@@ -59,6 +59,10 @@ pub(crate) fn font(name: &str) -> Option<&'static [u8]> {
     FONTS.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
 }
 
+pub(crate) fn vendor(name: &str) -> Option<&'static [u8]> {
+    VENDOR.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+}
+
 const VENDOR: [(&str, &[u8]); 6] = [
     ("markdown-it.min.js", include_bytes!("../assets/vendor/markdown-it.min.js")),
     ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js")),
@@ -903,7 +907,7 @@ pub(crate) fn respond(request: tiny_http::Request, status: u16, body: Vec<u8>, c
     respond_with_policy(request, status, body, content_type, CONTENT_SECURITY_POLICY);
 }
 
-fn respond_with_policy(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str, policy: &str) {
+pub(crate) fn respond_with_policy(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str, policy: &str) {
     let mut headers = vec![
         ("Content-Security-Policy", policy),
         ("X-Content-Type-Options", "nosniff"),
@@ -948,26 +952,28 @@ pub(crate) fn split_target(target: &str) -> (String, String) {
     (path.to_string(), query.to_string())
 }
 
+pub(crate) fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The first non-blank value of `key`, decoded as `urllib.parse.parse_qs` does.
 fn query_value(query: &str, key: &str) -> Option<String> {
-    let decode = |part: &str| -> String {
-        let bytes = part.replace('+', " ").into_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push((high * 16 + low) as u8);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    };
+    let decode = |part: &str| percent_decode(&part.replace('+', " "));
     query.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
         (!value.is_empty() && decode(name) == key).then(|| decode(value))
