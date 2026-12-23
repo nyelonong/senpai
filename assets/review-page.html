@@ -485,9 +485,9 @@ body .md-diff .md ul{list-style:disc} body .md-diff .md :is(ul,ol){margin:0}
 .md-diff .lang{display:inline-block; margin-bottom:4px; font:800 11px/1.6 var(--font); text-transform:uppercase; letter-spacing:.08em; color:var(--faint)}
 .md-diff .lang + pre{margin:0}
 h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
-.diagram{margin:0 0 14px; padding:14px; background:var(--code-bg); border:1px solid var(--line);
+.diagram{margin:0 0 14px; padding:14px; background:var(--surface); border:1px solid var(--line);
   border-radius:8px; overflow-x:auto; text-align:center}
-.diagram.drawn svg{max-width:100%; height:auto}
+.diagram iframe{display:block; width:100%; height:120px; border:0; pointer-events:none}
 .diagram.undrawn{white-space:pre; text-align:left; font-family:var(--mono); font-size:12.5px; color:var(--muted)}
 /* the outline: every heading, with the one you are reading marked */
 #outline{display:flex; flex-direction:column; gap:2px}
@@ -676,17 +676,16 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   </div>
 </div>
 <div id="overlay" hidden>Decision sent. You can close this window.</div>
-<script type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
-<script src="vendor/markdown-it.min.js"></script>
-<script src="vendor/markdown-it-task-lists.min.js"></script>
-<script src="vendor/markdown-it-footnote.min.js"></script>
-<script src="vendor/highlight.min.js"></script>
-<script src="vendor/highlight-protobuf.min.js"></script>
-__HTML_DOCUMENT_DIAGRAMS__
-<script>
+<script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
+<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-footnote.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="vendor/highlight.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="vendor/highlight-protobuf.min.js"></script>
+<script nonce="__SENPAI_NONCE__">
 __HTML_DIFF_VIEW__
 </script>
-<script>
+<script nonce="__SENPAI_NONCE__">
 "use strict";
 const boot = JSON.parse(document.getElementById("boot").textContent);
 const el = (id) => document.getElementById(id);
@@ -1620,6 +1619,44 @@ function renderGuideScreenshots(ui) {
   return cards;
 }
 
+// Mermaid can turn a label into HTML and CSS, so it never runs in this page,
+// which holds the token that can approve.
+const diagramFrames = new Map();
+
+function diagramFrame(diagram, onSize, onFailure) {
+  const frame = document.createElement("iframe");
+  frame.title = "Diagram: " + diagram.title;
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  const fail = () => {
+    diagramFrames.delete(frame);
+    if (!frame.isConnected) return;
+    frame.remove();
+    onFailure();
+  };
+  // A diagram can hold a refresh that empties the frame after it was drawn.
+  frame.addEventListener("load", () => {
+    frame.addEventListener("load", fail);
+    frame.contentWindow.postMessage({type: "senpai-diagram", diagram}, "*");
+  }, {once: true});
+  frame.src = "/senpai-diagram/";
+  const timer = setTimeout(fail, 8000);
+  diagramFrames.set(frame, {fail, size: (size) => { clearTimeout(timer); onSize(size); }});
+  return frame;
+}
+
+function onDiagramMessage(event) {
+  if (event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
+  for (const [frame, {fail, size}] of diagramFrames) {
+    if (!frame.isConnected) { diagramFrames.delete(frame); continue; }
+    if (event.source !== frame.contentWindow) continue;
+    const {error, height, width} = event.data;
+    if (error === true) fail();
+    else if (Number.isSafeInteger(height) && height > 0) size({height, width});
+    return;
+  }
+}
+
 function renderGuideDiagram(diagram) {
   const card = document.createElement("section");
   card.className = "guide-visual";
@@ -1629,39 +1666,17 @@ function renderGuideDiagram(diagram) {
   status.className = "guide-diagram-status";
   status.textContent = "Loading diagram…";
   status.setAttribute("role", "status");
-  const frame = document.createElement("iframe");
-  frame.className = "guide-diagram-frame";
-  frame.title = "Diagram: " + diagram.title;
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.referrerPolicy = "no-referrer";
-  frame.addEventListener("load", () => {
-    frame.contentWindow.postMessage({type: "senpai-diagram", diagram}, "*");
-  }, {once: true});
-  frame.src = "/senpai-diagram/";
-  card.append(title, status, frame);
-  setTimeout(() => {
-    if (frame.isConnected && status.textContent === "Loading diagram…") guideDiagramFailed(frame, status);
-  }, 8000);
-  return card;
-}
-
-function guideDiagramFailed(frame, status) {
-  frame.remove();
-  status.textContent = "Diagram unavailable. Review the actual diff below.";
-}
-
-function onGuideDiagramMessage(event) {
-  if (boot.mode !== "diff" || event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
-  const frame = el("diff").querySelector(".guide-diagram-frame");
-  if (!frame || event.source !== frame.contentWindow) return;
-  const status = frame.parentElement.querySelector(".guide-diagram-status");
-  if (event.data.error === true) {
-    guideDiagramFailed(frame, status);
-  } else if (Number.isSafeInteger(event.data.height) && event.data.height > 0) {
-    frame.style.height = Math.min(event.data.height, 850) + 2 + "px";
+  const frame = diagramFrame(diagram, ({height}) => {
+    frame.style.height = Math.min(height, 850) + 2 + "px";
     status.textContent = "";
     status.hidden = true;
-  }
+  }, () => {
+    status.hidden = false;
+    status.textContent = "Diagram unavailable. Review the actual diff below.";
+  });
+  frame.className = "guide-diagram-frame";
+  card.append(title, status, frame);
+  return card;
 }
 
 function renderGuideOverview(host) {
@@ -2240,35 +2255,10 @@ function blockBody(block) {
   return block.html.replace(/\n/g, "<br>");
 }
 
-// The block's source still carries its fence lines; the body is between them.
-let mermaidReady = false;
-let mermaidId = 0;
-
 const DIAGRAM_KEYWORDS = ["graph", "flowchart", "sequenceDiagram", "classDiagram",
   "stateDiagram", "stateDiagram-v2", "erDiagram", "journey", "gantt", "pie",
   "gitGraph", "mindmap", "timeline", "quadrantChart", "requirementDiagram", "C4Context"];
 
-function prepareMermaid() {
-  if (mermaidReady || !window.mermaid) return mermaidReady;
-  try {
-    const dark = !!window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    window.mermaid.initialize({
-      startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "base",
-      themeVariables: dark
-        ? { fontFamily: "Nunito, sans-serif", primaryColor: "#1b2840", primaryTextColor: "#e6ecf7",
-            primaryBorderColor: "#33425e", lineColor: "#9aa9c2", textColor: "#e6ecf7" }
-        : { fontFamily: "Nunito, sans-serif", primaryColor: "#e4edfc", primaryTextColor: "#16233b",
-            primaryBorderColor: "#1352bf", lineColor: "#5b6b85", textColor: "#16233b" },
-      flowchart: { htmlLabels: false },
-    });
-  } catch (error) { return false; }
-  mermaidReady = true;
-  return true;
-}
-
-// Mermaid only draws what it recognises. No regex: the page lives inside a
-// non-raw Python string, where a backslash written for the browser arrives as
-// a control character.
 function isDiagramSource(source) {
   const body = String(source || "").trim();
   if (!body) return false;
@@ -2282,18 +2272,17 @@ function isDiagramSource(source) {
   });
 }
 
-async function drawDiagrams() {
-  if (!prepareMermaid()) return;
-  const nodes = [...document.querySelectorAll(".diagram")];
-  for (const node of nodes) {
-    const source = node.textContent;
-    try {
-      const drawn = await window.mermaid.render("m" + node.dataset.mermaid, source);
-      node.innerHTML = drawn.svg;
-      node.classList.add("drawn");
-    } catch (error) {
-      node.classList.add("undrawn");
-    }
+function drawDiagrams() {
+  for (const box of document.querySelectorAll(".diagram")) {
+    const source = box.textContent;
+    const frame = diagramFrame({kind: "sketch", title: "in this document", source}, ({height, width}) => {
+      frame.style.height = height + "px";
+      if (Number.isSafeInteger(width) && width > 0) frame.style.minWidth = width + "px";
+    }, () => {
+      box.textContent = source;
+      box.classList.add("undrawn");
+    });
+    box.replaceChildren(frame);
   }
 }
 
@@ -2315,7 +2304,7 @@ function codeBlockHtml(block) {
   const body = fenceBody(block);
   const language = (block.language || "").toLowerCase();
   if (language === "mermaid" && isDiagramSource(body)) {
-    return '<div class="diagram" data-mermaid="' + mermaidId++ + '">' + escapeHtml(body) + "</div>";
+    return '<div class="diagram">' + escapeHtml(body) + "</div>";
   }
   let code = escapeHtml(body);
   const engine = window.hljs;
@@ -2810,7 +2799,7 @@ el("diff").addEventListener("mousemove", extendDiffSelection);
 el("diff").addEventListener("keydown", onDiffKey);
 document.addEventListener("mouseup", () => { state.dragging = false; });
 window.addEventListener("blur", () => { state.dragging = false; });
-window.addEventListener("message", onGuideDiagramMessage);
+window.addEventListener("message", onDiagramMessage);
 
 // Arming: the diff arms the keyboard layer, any button parks it again.
 el("diff").addEventListener("mousedown", () => { state.armed = true; });

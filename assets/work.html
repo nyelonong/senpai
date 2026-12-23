@@ -232,15 +232,17 @@ function drawDiagram(box) {
   frame.title = "Diagram";
   frame.setAttribute("sandbox", "allow-scripts");
   frame.referrerPolicy = "no-referrer";
-  frame.addEventListener("load", () => {
-    frame.contentWindow.postMessage({type: "senpai-diagram", diagram: {kind: "sketch", title: "Diagram", source}}, "*");
-  }, {once: true});
-  frame.src = "/senpai-diagram/";
   const failed = () => {
     if (!frame.isConnected) return;
     box.replaceChildren(source);
     box.classList.add("undrawn");
   };
+  // A diagram can hold a refresh that empties the frame after it was drawn.
+  frame.addEventListener("load", () => {
+    frame.addEventListener("load", failed);
+    frame.contentWindow.postMessage({type: "senpai-diagram", diagram: {kind: "sketch", title: "Diagram", source}}, "*");
+  }, {once: true});
+  frame.src = "/senpai-diagram/";
   frames.set(frame, failed);
   setTimeout(() => { if (!frame.style.height) failed(); }, 8000);
   box.replaceChildren(frame);

@@ -129,8 +129,13 @@ async function draw(event) {
         primaryBorderColor: dark ? "#61769b" : "#7395ce", lineColor: dark ? "#a2b0c7" : "#53647f"}});
     const {svg} = await mermaid.render("guide-graph", source, canvas);
     canvas.innerHTML = svg;
-    for (const link of canvas.querySelectorAll("a")) link.replaceWith(...link.childNodes);
     const graph = canvas.querySelector("svg");
+    for (const link of canvas.querySelectorAll("a")) {
+      const group = document.createElementNS(graph.namespaceURI, "g");
+      if (link.hasAttribute("transform")) group.setAttribute("transform", link.getAttribute("transform"));
+      group.append(...link.childNodes);
+      link.replaceWith(...(link.namespaceURI === graph.namespaceURI ? [group] : group.childNodes));
+    }
     graph.setAttribute("aria-label", title);
     const width = graph.viewBox.baseVal.width;
     if (width) canvas.style.setProperty("--diagram-width", `${width}px`);
@@ -141,7 +146,8 @@ async function draw(event) {
         controls(traces, parsed.db.getEdges());
       } catch (ignored) { /* A missing trace must not hide a rendered diagram. */ }
     }
-    const measure = () => reply({height: Math.ceil(get("diagram").getBoundingClientRect().height)});
+    const measure = () => reply({height: Math.ceil(get("diagram").getBoundingClientRect().height),
+      ...(sketch && width ? {width: Math.ceil(parseFloat(getComputedStyle(graph).minWidth))} : {})});
     new ResizeObserver(measure).observe(get("diagram"));
     measure();
   } catch (error) {

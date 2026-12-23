@@ -425,6 +425,7 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 | Boundary | Rule |
 | --- | --- |
 | Browser | `127.0.0.1`, session token, same-origin JS/fonts; **keep the URL private** |
+| Reviewed text | The review page runs only its own scripts, and Mermaid draws each diagram in a sandboxed frame without the token, so a document or a guide cannot send a decision |
 | Inbox | Private directory and socket; client and service each refuse a peer run by another user; every review, the inbox page (with the task page) and the attached files have their own random token |
 | Tern | The page opens in a browser block the agent's own `tern browser` commands can drive, so an agent could click it; like the URL itself, this is not a barrier against a local agent |
 | Data | Local by default, accessible to unrestricted local processes; custom reviewers must be trusted |

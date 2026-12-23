@@ -29,6 +29,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("fails_closed_when_a_repository_is_not_a_worktree", fails_closed_when_a_repository_is_not_a_worktree),
     // ServerRouteTests
     ("serves_the_page_with_a_locked_down_policy", serves_the_page_with_a_locked_down_policy),
+    (
+        "a_document_diagram_is_drawn_only_in_the_sandboxed_frame",
+        a_document_diagram_is_drawn_only_in_the_sandboxed_frame,
+    ),
     ("every_route_is_behind_the_token", every_route_is_behind_the_token),
     ("serves_the_bundled_code_font", serves_the_bundled_code_font),
     ("the_page_uses_the_bundled_font_and_nerd_glyphs", the_page_uses_the_bundled_font_and_nerd_glyphs),
@@ -467,7 +471,7 @@ impl Case {
         let response = get(&session.url);
         assert_eq!(200, response.status);
         let page = response.text();
-        let start = page.find("<script>\n\"use strict\";").expect("the page script");
+        let start = page.find("\"use strict\";\nconst boot").expect("the page script");
         let end = start + page[start..].find("</script>").expect("the end of the page script");
         self.keep(session);
         page[start..end].to_string()
@@ -657,10 +661,13 @@ fn serves_the_page_with_a_locked_down_policy() {
     let policy = response.header("Content-Security-Policy").expect("a Content-Security-Policy").to_string();
     assert!(policy.contains("default-src 'none'"), "{policy}");
     assert!(policy.contains("style-src 'unsafe-inline'"), "{policy}");
-    // Same-origin vendored scripts are allowed now; nothing else is, and no
-    // directive may be declared twice (the last one silently wins).
-    assert!(policy.contains("script-src 'self' 'unsafe-inline'"), "{policy}");
-    for directive in ["default-src", "style-src", "script-src", "connect-src", "font-src"] {
+    // A script in reviewed text must not run, and no directive may be declared
+    // twice (a browser ignores the second one).
+    let script = policy.split("; ").find(|part| part.starts_with("script-src")).expect("a script policy");
+    let nonce = script.strip_prefix("script-src 'nonce-").and_then(|n| n.strip_suffix('\'')).expect("only a nonce");
+    assert_eq!(page.matches("<script").count(), page.matches(&format!("<script nonce=\"{nonce}\"")).count());
+    assert!(!get(&session.url).text().contains(nonce), "each answer has its own nonce");
+    for directive in ["default-src", "style-src", "script-src", "connect-src", "font-src", "frame-src", "base-uri", "form-action"] {
         assert_eq!(1, policy.matches(&format!("{directive} ")).count(), "{directive} must be declared once");
     }
     assert!(!policy.contains("http://"), "{policy}");
@@ -672,6 +679,19 @@ fn serves_the_page_with_a_locked_down_policy() {
     assert!(policy.contains("font-src 'self'"), "{policy}");
     assert!(!page.contains("prefers-color-scheme: light"), "light is the bare :root default, so only dark is a media query");
     assert!(page.contains("prefers-color-scheme: dark"), "the dark theme is kept");
+}
+
+fn a_document_diagram_is_drawn_only_in_the_sandboxed_frame() {
+    let case = Case::new();
+    write(&case.doc, "```mermaid\nflowchart LR\n  A --> B\n```\n");
+    let session = case.document_session();
+    let response = get(&session.url);
+    let policy = response.header("Content-Security-Policy").expect("a Content-Security-Policy");
+    assert!(policy.contains("script-src 'nonce-") && !policy.contains("script-src 'self'"), "{policy}");
+    assert!(policy.contains("frame-src 'self'"), "{policy}");
+    assert!(!response.text().contains("mermaid.min.js"), "the page that can approve never runs mermaid");
+    assert_eq!(404, get(&format!("{}vendor/mermaid.min.js", session.url)).status);
+    assert_eq!(200, get(&format!("{}/senpai-diagram/", session.base_url)).status);
 }
 
 fn every_route_is_behind_the_token() {
@@ -1801,7 +1821,7 @@ fn a_proto_file_is_highlighted_by_the_scripts_the_page_loads() {
     let file = case.file(&session.payload(), "a.proto");
     let page = String::from_utf8(get(&session.url).body).expect("UTF-8");
     let mut program = String::new();
-    for src in find_all(r#"<script src="(vendor/highlight[^"]+)"></script>"#, &page) {
+    for src in find_all(r#"<script [^>]*src="(vendor/highlight[^"]+)"></script>"#, &page) {
         let response = get(&format!("{}{src}", session.url));
         assert_eq!(200, response.status, "{src}");
         program.push_str(&String::from_utf8(response.body).expect("UTF-8"));

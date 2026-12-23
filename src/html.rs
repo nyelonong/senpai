@@ -43,6 +43,7 @@ const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
 const GUIDE_DIAGRAM: &str = include_str!("../assets/guide-diagram.html");
@@ -63,13 +64,12 @@ pub(crate) fn vendor(name: &str) -> Option<&'static [u8]> {
     VENDOR.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
 }
 
-const VENDOR: [(&str, &[u8]); 6] = [
+const VENDOR: [(&str, &[u8]); 5] = [
     ("markdown-it.min.js", include_bytes!("../assets/vendor/markdown-it.min.js")),
     ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js")),
     ("markdown-it-footnote.min.js", include_bytes!("../assets/vendor/markdown-it-footnote.min.js")),
     ("highlight.min.js", include_bytes!("../assets/vendor/highlight.min.js")),
     ("highlight-protobuf.min.js", include_bytes!("../assets/vendor/highlight-protobuf.min.js")),
-    ("mermaid.min.js", MERMAID),
 ];
 
 // ---------------------------------------------------------------------------
@@ -724,7 +724,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-pub fn render_page(token: &str, mode: &str, page: u64) -> Vec<u8> {
+pub fn render_page(token: &str, mode: &str, page: u64, nonce: &str) -> Vec<u8> {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -734,7 +734,7 @@ pub fn render_page(token: &str, mode: &str, page: u64) -> Vec<u8> {
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
         .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
     PAGE_TEMPLATE
-        .replace("__HTML_DOCUMENT_DIAGRAMS__", if diff { "" } else { r#"<script src="vendor/mermaid.min.js"></script>"# })
+        .replace("__SENPAI_NONCE__", nonce)
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .into_bytes()
@@ -1028,13 +1028,11 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request) {
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
                 let page = session.next_page();
-                let body = render_page(&session.token, session.mode, page);
-                if session.mode == "diff" {
-                    let policy = format!("{CONTENT_SECURITY_POLICY}; frame-src 'self'; img-src 'self'");
-                    respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
-                } else {
-                    respond(request, 200, body, "text/html; charset=utf-8");
-                }
+                let nonce = os::token_urlsafe(24);
+                let body = render_page(&session.token, session.mode, page, &nonce);
+                let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
+                let policy = format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'");
+                respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
             }
             Some("screenshot") => {
                 match session.screenshots.as_ref().and_then(|images| images.get(&last)) {
@@ -1402,9 +1400,9 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = String::from_utf8(render_page("tok", "document", 3)).unwrap();
+        let page = String::from_utf8(render_page("tok", "document", 3, "once")).unwrap();
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
-        assert!(!page.contains("__HTML_DIFF_VIEW__"));
+        assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__SENPAI_NONCE__"));
     }
 }
 
