@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::json::{self, Object, Value};
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
-use crate::{html, inbox, ledger, os, request};
+use crate::{agents, html, inbox, ledger, os, request};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -36,7 +36,7 @@ pub(crate) fn serve_works(request: tiny_http::Request, waiting: usize) {
                 Value::Object(shown.unwrap_or_else(|error| Object::new().with("id", id).with("error", error)))
             })
             .collect::<Vec<_>>();
-        Ok(Object::new().with("works", works).with("waiting", waiting))
+        Ok(Object::new().with("works", works).with("agents", agents::list(&root)?).with("waiting", waiting))
     });
     reply(request, answer, 500);
 }

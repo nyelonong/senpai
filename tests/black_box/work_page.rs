@@ -112,7 +112,7 @@ fn open_without_any_work_creates_no_work() {
     let desk = Desk::new();
     std::fs::remove_dir_all(desk.root()).unwrap();
     let page = Page::open(desk, &[]);
-    assert_eq!(page.works(), json!({"works": [], "waiting": 0}));
+    assert_eq!(page.works(), json!({"works": [], "agents": [], "waiting": 0}));
     assert!(!page.desk.root().exists());
 }
 

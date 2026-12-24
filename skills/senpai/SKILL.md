@@ -87,7 +87,10 @@ Before the user clears the session or moves to a new one:
 3. Tell the user the task and its next step. If no hook gives the task back, also give them a
    first message for the new session that names the work and the task.
 
-`senpai session hook` is for the settings of an agent. Do not run it yourself.
+`senpai session hook` and `senpai session report` are for the settings of an agent. Do not run
+them yourself. The page lists each running agent whose settings call `report`, with its project,
+its task and whether it needs the user; the task is the one that `senpai session set` recorded.
+REFERENCE.md of senpai has the settings. They change how the user's agents run, so ask first.
 
 # Review
 

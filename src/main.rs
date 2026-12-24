@@ -5,6 +5,7 @@
 //! no approval and a non-approval exit code.
 
 mod address;
+mod agents;
 mod cli;
 mod commands;
 mod commit;
@@ -20,6 +21,7 @@ mod json;
 mod ledger;
 mod markdown;
 mod os;
+mod process;
 mod pystr;
 mod recovery;
 mod request;

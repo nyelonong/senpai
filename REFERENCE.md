@@ -377,6 +377,62 @@ inbox service and also fits a phone screen.
   files, and nothing from the internet.
 - While the page is open, the service keeps running.
 
+### The agents that run now
+
+The page can also list the agents that run on this computer: the project, the task, and
+whether each one works, needs you or has finished its turn. Each agent reports that itself
+through its hooks, so nothing scans in the background. Without the hooks the list is empty.
+
+Install this version of senpai before you change the settings, and use its absolute path in the
+commands. An older senpai does not know `session report` and exits with 2, which Claude Code
+takes as a reason to stop a prompt. With that same
+path, `session report claude </dev/null` must exit with 0. Remove the hooks before you go back to
+an older senpai.
+
+Claude Code, in `~/.claude/settings.json`. `PostToolBatch` tells that a question was answered:
+
+```json
+{"hooks": {
+  "SessionStart": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "PreToolUse": [{"matcher": "AskUserQuestion|ExitPlanMode", "hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "PermissionRequest": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "PostToolBatch": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "Notification": [{"matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog", "hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "SubagentStop": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "Stop": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "StopFailure": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "Interrupt": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
+  "SessionEnd": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}]
+}}
+```
+
+Antigravity, in `~/.gemini/config/hooks.json`:
+
+```json
+{"senpai": {
+  "PreInvocation": [{"type": "command", "command": "senpai session report agy", "timeout": 5}],
+  "PreToolUse": [{"matcher": "ask_question", "hooks": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]}],
+  "PostToolUse": [{"matcher": "ask_question", "hooks": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]}],
+  "Stop": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]
+}}
+```
+
+Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/extensions/`.
+
+- A report keeps the name of the agent, its process and session, its folder, its state, the
+  time and its task, in `agents/` of the senpai folder. It keeps no text of the conversation, and it
+  tells the agent nothing.
+- An agent whose process ended is not shown. The next start of an agent removes its report.
+- The task is the one of `senpai session set`, or else of `SENPAI_WORK` and `SENPAI_TASK`.
+- Agents without a report for a day are folded together.
+- A subagent counts as a part of its parent.
+- One process shows one conversation, the newest.
+- Claude Code does not tell when you answer a permission question. The page says that the agent
+  needs you until that tool has finished.
+- Antigravity has no hook for a permission question, so it still shows as working then. It
+  shows up at its first message, not at its start, and works until its background tasks end.
+
 ### An address that stays the same
 
 `senpai address [--port PORT]` sets up `http://senpai.localhost:7367/` and prints

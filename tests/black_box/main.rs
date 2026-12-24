@@ -10,6 +10,7 @@
 //! fake that passes without testing anything.
 
 mod address;
+mod agents;
 mod client;
 mod commit;
 mod fakes;
@@ -33,7 +34,7 @@ fn main() {
     }
     let args = Arguments::from_args();
     let mut trials = Vec::new();
-    for (module, tests) in [("address", address::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
+    for (module, tests) in [("address", address::TESTS), ("agents", agents::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("page", page::TESTS), ("inbox", inbox::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
         for &(name, test) in tests {
             trials.push(Trial::test(format!("{module}::{name}"), move || {
                 test();

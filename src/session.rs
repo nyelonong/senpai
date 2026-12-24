@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::work::{self, failed, main_checkout, usage, Arguments, Outcome, Reply, Task, Work, WORK_ENV};
-use crate::{inbox, os};
+use crate::{agents, inbox, os};
 
 const TASK_ENV: &str = "SENPAI_TASK";
 const SESSION_ENV: [&str; 3] = ["PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID"];
@@ -14,8 +14,8 @@ const MAX_SHORT_CHARS: usize = 40;
 const MAX_TITLE_CHARS: usize = 30;
 const MAX_FOLLOWING: usize = 4;
 
-const USAGE: &str = "usage: senpai session {set,show,hook} ...\n";
-const HELP: &str = "usage: senpai session {set,show,hook} ...
+const USAGE: &str = "usage: senpai session {set,show,hook,report} ...\n";
+const HELP: &str = "usage: senpai session {set,show,hook,report} ...
 
 Remember which task an agent session works on.
 
@@ -23,6 +23,7 @@ Remember which task an agent session works on.
   show [--json] [--session ID] [--root DIR] [--label TEXT] [--context PERCENT]
                                        one line about the task, for a status line
   hook {claude,pi,agy}                 one event of that agent on stdin, the answer on stdout
+  report {claude,pi,agy}               one event of that agent on stdin, for the list of agents
 
 show uses the first that exists: the open work with --label; the task that the
 session recorded; SENPAI_WORK and SENPAI_TASK, unless --root is given without
@@ -33,12 +34,15 @@ or --context counts as not given.
 The hook gives the task back at a start, a clear and a compaction, and asks for the
 state once at 60 percent. A clear can give the session a new ID; the new one then
 has only SENPAI_WORK and SENPAI_TASK. Set or clear those two together.
+
+report keeps only which agent runs, its folder, its state and the time, and tells
+the agent nothing. The page of `senpai open` shows the agents that still run.
 ";
 
 #[derive(Clone)]
-struct Target {
-    work: String,
-    task: Option<u32>,
+pub(crate) struct Target {
+    pub(crate) work: String,
+    pub(crate) task: Option<u32>,
 }
 
 impl Target {
@@ -47,19 +51,19 @@ impl Target {
         Ok(Self { work: work.to_string(), task: task.map(work::task_id).transpose()? })
     }
 
-    fn parse(text: &str) -> Outcome<Self> {
+    pub(crate) fn parse(text: &str) -> Outcome<Self> {
         match text.trim().split_once('#') {
             Some((work, task)) => Self::new(work, Some(task)),
             None => Self::new(text.trim(), None),
         }
     }
 
-    fn from_environment() -> Outcome<Option<Self>> {
+    pub(crate) fn from_environment() -> Outcome<Option<Self>> {
         let value = |name| std::env::var(name).ok().filter(|text| !text.is_empty());
         value(WORK_ENV).map(|work| Self::new(&work, value(TASK_ENV).as_deref())).transpose()
     }
 
-    fn to_text(&self) -> String {
+    pub(crate) fn to_text(&self) -> String {
         match self.task {
             Some(task) => format!("{}#{task}", self.work),
             None => self.work.clone(),
@@ -74,17 +78,17 @@ impl Target {
     }
 }
 
-struct Session {
+pub(crate) struct Session {
     dir: PathBuf,
 }
 
 impl Session {
-    fn new(id: &str) -> Outcome<Self> {
+    pub(crate) fn new(id: &str) -> Outcome<Self> {
         let name: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         Ok(Self { dir: inbox::home().map_err(|e| e.message())?.join("sessions").join(name) })
     }
 
-    fn read(&self, name: &str) -> Outcome<Option<String>> {
+    pub(crate) fn read(&self, name: &str) -> Outcome<Option<String>> {
         let path = self.dir.join(name);
         match fs::read_to_string(&path) {
             Ok(text) => Ok(Some(text)),
@@ -452,7 +456,7 @@ On no, continue here."
     ))
 }
 
-fn text_of<'a>(event: &'a Object, key: &str) -> Option<&'a str> {
+pub(crate) fn text_of<'a>(event: &'a Object, key: &str) -> Option<&'a str> {
     event.get(key).and_then(Value::as_pystr).and_then(PyStr::as_str).filter(|text| !text.is_empty())
 }
 
@@ -538,26 +542,42 @@ fn agy_hook(event: &Object) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("injectSteps", vec![step]))))
 }
 
-fn hook(argv: &[String]) -> Outcome<Reply> {
-    let args = Arguments::parse(argv, &[], &[]).map_err(usage(USAGE))?;
-    let [harness] = args.exactly(["AGENT"]).map_err(usage(USAGE))?;
-    let answer = match harness {
-        "claude" => claude_hook,
-        "pi" => pi_hook,
-        "agy" => agy_hook,
-        _ => return Err(usage(USAGE)(format!("the agent of a hook is claude, pi or agy, not {harness:?}"))),
-    };
+fn read_event() -> Outcome<Object> {
     let mut input = Vec::new();
     std::io::stdin().lock().read_to_end(&mut input).map_err(|e| format!("unable to read stdin: {e}"))?;
     let event = json::loads_str(&String::from_utf8_lossy(&input)).ok();
-    answer(event.as_ref().and_then(Value::as_object).unwrap_or(&Object::new()))
+    Ok(event.as_ref().and_then(Value::as_object).cloned().unwrap_or_default())
+}
+
+fn harness_argument(argv: &[String]) -> Outcome<String> {
+    let args = Arguments::parse(argv, &[], &[]).map_err(usage(USAGE))?;
+    let [harness] = args.exactly(["AGENT"]).map_err(usage(USAGE))?;
+    if !["claude", "pi", "agy"].contains(&harness) {
+        return Err(usage(USAGE)(format!("the agent of a hook is claude, pi or agy, not {harness:?}")));
+    }
+    Ok(harness.to_string())
+}
+
+fn hook(argv: &[String]) -> Outcome<Reply> {
+    let answer = match harness_argument(argv)?.as_str() {
+        "claude" => claude_hook,
+        "pi" => pi_hook,
+        _ => agy_hook,
+    };
+    answer(&read_event()?)
+}
+
+fn report(argv: &[String]) -> Outcome<Reply> {
+    let harness = harness_argument(argv)?;
+    agents::report(&harness, &read_event()?)?;
+    Ok(if harness == "claude" { Reply::Text(String::new()) } else { Reply::Json(Value::Object(Object::new())) })
 }
 
 /// Claude Code gives the stderr of a hook that exits with 2 to the model, after each tool call.
 const EXIT_HOOK_FAILED: i32 = 1;
 
 pub fn main(argv: &[PyStr]) -> i32 {
-    let code = work::run("session", HELP, USAGE, &[("set", set), ("show", show), ("hook", hook)], argv);
-    let is_hook = argv.first().is_some_and(|action| action == "hook");
+    let code = work::run("session", HELP, USAGE, &[("set", set), ("show", show), ("hook", hook), ("report", report)], argv);
+    let is_hook = argv.first().is_some_and(|action| action == "hook" || action == "report");
     if is_hook && code != crate::EXIT_OK { EXIT_HOOK_FAILED } else { code }
 }

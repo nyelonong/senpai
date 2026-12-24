@@ -201,8 +201,9 @@ function stateText(work) {
   return name + (work.note ? ": " + work.note : "");
 }
 
-function workView(work, data) {
-  if (work.error) return [el("div", "list", broken(work))];
+function workView(work, data, agents) {
+  const asking = agents.filter(isAsking).map(agentRow);
+  if (work.error) return [el("div", "list", broken(work)), asking.length ? section("you", asking.length, asking) : null, ...agentParts(agents)];
   const done = work.tasks.filter(isDone);
   const parts = [
     data.works.length > 1 ? link("back", "#", "‹ All work") : null,
@@ -216,15 +217,16 @@ function workView(work, data) {
   ];
   if (work.state === "closed") {
     const left = work.tasks.filter(task => !isDone(task));
-    return [...parts, doneList("left", "Not done", left.map(task => taskRow(work, task))),
+    return [...parts, asking.length ? section("you", asking.length, asking) : null, ...agentParts(agents), doneList("left", "Not done", left.map(task => taskRow(work, task))),
       doneList("done", "Done", done.map(task => taskRow(work, task)))];
   }
   for (const [group] of GROUPS) {
-    const tasks = work.tasks.filter(task => task.group === group);
-    if (tasks.length) parts.push(section(group, tasks.length, tasks.map(task => taskRow(work, task))));
+    const rows = work.tasks.filter(task => task.group === group).map(task => taskRow(work, task));
+    if (group === "you") rows.unshift(...asking);
+    if (rows.length) parts.push(section(group, rows.length, rows));
     else if (group === "you" && work.state === "active") parts.push(el("p", "idle", "Nothing is waiting for you."));
   }
-  parts.push(doneList("done", "Done", done.map(task => taskRow(work, task))));
+  parts.push(...agentParts(agents), doneList("done", "Done", done.map(task => taskRow(work, task))));
   return parts;
 }
 
@@ -241,18 +243,54 @@ function workRow(work) {
     tag, bar(work.tasks));
 }
 
+const AGENT_STATES = {asking: "Needs you", working: "Working", done: "Your turn", ready: "Not started"};
+const QUIET_MINUTES = 24 * 60;
+
+function lastReport(minutes) {
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return minutes + " min ago";
+  if (minutes < QUIET_MINUTES) return Math.floor(minutes / 60) + " h ago";
+  const days = Math.floor(minutes / QUIET_MINUTES);
+  return days + (days === 1 ? " day ago" : " days ago");
+}
+
+function agentRow(agent) {
+  const name = agent.task ? agent.task.name : agent.work ? agent.work.title : "No task yet";
+  const place = [agent.project, agent.agent, lastReport(agent.minutes)].join(" · ");
+  const row = [el("span", "", el("span", "name", name), el("span", "why", place)),
+    el("span", agent.state === "asking" ? "tag red" : "tag", AGENT_STATES[agent.state])];
+  if (!agent.work) return el("div", "row wide", ...row);
+  return link("row wide", "#" + agent.work.id + (agent.task ? "/" + agent.task.id : ""), ...row);
+}
+
+const isAsking = agent => agent.state === "asking";
+
+function agentParts(agents) {
+  const isQuiet = agent => agent.minutes >= QUIET_MINUTES;
+  const order = Object.keys(AGENT_STATES);
+  const others = agents.filter(agent => !isAsking(agent));
+  const active = others.filter(agent => !isQuiet(agent)).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  return [
+    active.length ? el("section", "", el("h2", "", "Agents running", el("span", "", String(active.length))), el("div", "list", ...active.map(agentRow))) : null,
+    doneList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agentRow)),
+  ];
+}
+
 function homeView(data) {
+  const asking = data.agents.filter(isAsking).map(agentRow);
   if (!data.works.length) return [inboxNotice(data.waiting), heading("Work"),
+    asking.length ? section("you", asking.length, asking) : null, ...agentParts(data.agents),
     el("p", "none", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), ".")];
-  if (data.works.length === 1) return workView(data.works[0], data);
+  if (data.works.length === 1) return workView(data.works[0], data, data.agents);
   const inState = state => data.works.filter(work => !work.error && !work.over && work.state === state);
   const parked = inState("parked");
-  const mine = inState("active").flatMap(work => work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, work.title)));
+  const mine = [...asking, ...inState("active").flatMap(work => work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, work.title)))];
   const open = [...data.works.filter(work => work.error), ...inState("active")];
   return [
     inboxNotice(data.waiting),
     heading("Work"),
     mine.length ? section("you", mine.length, mine) : el("p", "idle", "Nothing is waiting for you."),
+    ...agentParts(data.agents),
     open.length ? el("section", "", el("h2", "", "Open", el("span", "", String(open.length))), el("div", "list", ...open.map(workRow))) : null,
     doneList("parked", "Parked", parked.map(workRow)),
     doneList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
@@ -422,7 +460,7 @@ async function refresh() {
   else if (!work) parts = homeView(data);
   else {
     const found = data.works.find(entry => entry.id === work);
-    parts = found ? workView(found, data) : problem("There is no work with the id " + work + ".");
+    parts = found ? workView(found, data, data.agents.filter(agent => agent.work?.id === work)) : problem("There is no work with the id " + work + ".");
   }
   const moved = shown.key !== key;
   const first = shown.key === null;
