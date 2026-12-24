@@ -4,6 +4,7 @@
 //! review id, or change to the reviewed state during the human review yields
 //! no approval and a non-approval exit code.
 
+mod address;
 mod cli;
 mod commands;
 mod commit;
@@ -58,6 +59,7 @@ fn main() -> ExitCode {
         Some("serve") => Some(inbox::serve_main),
         Some("inbox") => Some(inbox::inbox_main),
         Some("open") => Some(inbox::open_main),
+        Some("address") => Some(address::main),
         Some("ask") => Some(inbox::ask_main),
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),

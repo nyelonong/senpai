@@ -375,7 +375,39 @@ inbox service and also fits a phone screen.
 - An attached HTML or SVG file opens in a sandbox: its scripts run, but cannot
   fetch data or reach the inbox. It can load images, styles and scripts from other attached
   files, and nothing from the internet.
-- While the page is visible, the service keeps running.
+- While the page is open, the service keeps running.
+
+### An address that stays the same
+
+`senpai address [--port PORT]` sets up `http://senpai.localhost:7367/` and prints
+`{"address": URL, "state": "current"}`. It needs macOS. Without it nothing changes.
+
+- It writes a launchd agent, `~/Library/LaunchAgents/senpai.address.plist`, that holds the
+  port on `127.0.0.1` and `::1`, and starts `senpai serve --activated` at the first visit or
+  command. With `SENPAI_HOME` set, the agent has a name of its own and keeps that value.
+- `/` is the page with your work, and `/inbox/` the inbox. The addresses with a token work
+  as before.
+- `senpai open` then prints `{"url": URL, "address": URL}`. `url` signs one browser in: it works
+  once, for five minutes. A `#work/task` at its end is kept.
+- The browser keeps a key in the storage of this address and port, and the pages send it as
+  `X-Senpai-Key`. There is no cookie, because a cookie goes to every port. Without the
+  key the pages are empty. The service keeps the same key in the file `login`.
+- When another program holds the port on one of the two loopback addresses, the service
+  refuses to start and drops the key. A browser can show the page of that program then.
+- `--check` reports `current`, `stale`, `blocked` or `missing`, with exit 1 when it is not
+  `current`. It starts the service to see whether the address answers. After you move the binary
+  it is `stale`; run `senpai address` again. It is `blocked` when the service cannot answer,
+  such as when another program holds the port; end that program, then run `senpai address`.
+- Setup makes a new key when the address did not work before, so each browser signs in again.
+- When a senpai of another build has an item waiting, an open page says that it cannot be
+  updated and asks again every 30 seconds.
+- A senpai of another build, such as one in a checkout, starts a service of its own when it
+  needs one. The address takes over again once nothing waits there.
+- `--remove` ends the service, and deletes the agent, the port and the key, which signs
+  every browser out.
+- Setup and removal are refused while a review or a question waits. A change that fails
+  leaves the old address as it was.
+- An open page starts the service again after `senpai serve --stop`.
 
 ## Tern
 

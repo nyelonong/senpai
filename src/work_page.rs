@@ -11,7 +11,7 @@ use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outco
 use crate::{html, inbox, ledger, os, request};
 
 const PAGE: &str = include_str!("../assets/work.html");
-const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// Agents write these files. The sandbox gives each an origin of its own, and
 /// without `connect-src` a script in it cannot use `fetch`.
 const FILE_POLICY: &str = "default-src 'none'; sandbox allow-scripts; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'";
@@ -20,9 +20,9 @@ pub(crate) fn url(inbox: &str) -> String {
     format!("{inbox}work/")
 }
 
-pub(crate) fn serve_page(request: tiny_http::Request, token: &str) {
+pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, inbox_path: &str) {
     let nonce = os::token_urlsafe(24);
-    let body = PAGE.replace("__SENPAI_BASE__", &format!("/{token}/")).replace("__SENPAI_NONCE__", &nonce).into_bytes();
+    let body = PAGE.replace("__SENPAI_BASE__", base_path).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_NONCE__", &nonce).into_bytes();
     let policy = format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'");
     html::respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
 }

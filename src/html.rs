@@ -42,7 +42,7 @@ const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 
 const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
+pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");

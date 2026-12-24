@@ -106,6 +106,14 @@ main.sketch{max-width:1720px;padding:20px 28px 40px}
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 const BASE = "__SENPAI_BASE__";
+const INBOX = "__SENPAI_INBOX__";
+// Storage belongs to one address with its port; a cookie goes to every port.
+function keyHeader() {
+  try {
+    const key = localStorage.getItem("senpai-key");
+    return key ? {"X-Senpai-Key": key} : {};
+  } catch { return {}; }
+}
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
   ["people", "Waiting for others"], ["tasks", "Waiting for a task"], ["todo", "To do"], ["later", "Later"],
@@ -178,7 +186,7 @@ function doneList(key, label, rows) {
 
 function inboxNotice(waiting) {
   if (!waiting) return null;
-  return link("notice", BASE, waiting + (waiting === 1 ? " review or question waits" : " reviews and questions wait") + " in the inbox ›");
+  return link("notice", INBOX, waiting + (waiting === 1 ? " review or question waits" : " reviews and questions wait") + " in the inbox ›");
 }
 
 function broken(work) {
@@ -374,6 +382,16 @@ function problem(text) {
 
 let shown = {key: null, body: null};
 let turn = 0;
+let quietUntil = 0;
+const isQuiet = () => Date.now() < quietUntil;
+const stopped = offline.innerHTML;
+
+// Each request at an address that is not available starts a process.
+function pause() {
+  quietUntil = Date.now() + 30000;
+  offline.textContent = "This page cannot be updated now, and a review or a question can be waiting. Reload it to see why.";
+  offline.hidden = false;
+}
 const scrolls = new Map();
 
 async function refresh() {
@@ -381,7 +399,7 @@ async function refresh() {
   const {work, task, key} = route();
   let status, body;
   try {
-    const response = await fetch(BASE + "api/works" + (task ? "/" + work + "/" + task : ""), {cache: "no-store"});
+    const response = await fetch(BASE + "api/works" + (task ? "/" + work + "/" + task : ""), {cache: "no-store", headers: keyHeader()});
     status = response.status;
     body = await response.text();
   } catch (failure) {
@@ -389,11 +407,17 @@ async function refresh() {
     return;
   }
   if (mine !== turn) return;
+  if (status === 503) {
+    pause();
+    return;
+  }
   offline.hidden = true;
+  offline.innerHTML = stopped;
   if (shown.key === key && shown.body === body) return;
   const data = JSON.parse(body);
   let parts;
-  if (status !== 200) parts = problem(data.error);
+  if (status === 401) parts = [heading("Sign in to senpai"), el("p", "none", data.error)];
+  else if (status !== 200) parts = problem(data.error);
   else if (task) parts = taskView(data);
   else if (!work) parts = homeView(data);
   else {
@@ -419,9 +443,9 @@ history.scrollRestoration = "manual";
 addEventListener("scroll", () => { if (shown.key === route().key) scrolls.set(shown.key, scrollY); }, {passive: true});
 addEventListener("hashchange", refresh);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden) refresh(); }, 3000);
-const tell = event => fetch(BASE + "api/" + event, {cache: "no-store", keepalive: true}).catch(() => {});
-setInterval(() => tell("open"), 3000);
+setInterval(() => { if (!document.hidden && !isQuiet()) refresh(); }, 3000);
+const tell = event => fetch(BASE + "api/" + event, {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
+setInterval(() => { if (!isQuiet()) tell("open").then(answer => { if (answer?.status === 503) pause(); }); }, 3000);
 addEventListener("pageshow", () => tell("open"));
 addEventListener("pagehide", () => tell("closed"));
 refresh();

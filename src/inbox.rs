@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::address;
 use crate::diag;
 use crate::error::{os_error, Error, Result};
 use crate::html::{self, Prepared, Session};
@@ -29,9 +30,10 @@ use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
 use crate::work_page;
 
-const HOME_ENV: &str = "SENPAI_HOME";
+pub(crate) const HOME_ENV: &str = "SENPAI_HOME";
 const INBOX_ENV: &str = "SENPAI_INBOX";
-const IDLE_ENV: &str = "SENPAI_SERVE_IDLE";
+pub(crate) const IDLE_ENV: &str = "SENPAI_SERVE_IDLE";
+pub(crate) const LOG_FILE: &str = "serve.log";
 const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
 const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 const SURFACE_ENV: &str = "SENPAI_SURFACE";
@@ -41,6 +43,7 @@ const START_WAIT: Duration = Duration::from_secs(10);
 const TAB_ALIVE: Duration = Duration::from_secs(8);
 /// Chrome runs the timers of a background tab only once a minute.
 const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
+const SIGN_IN_LINK_ALIVE: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// `sockaddr_un.sun_path` holds 104 bytes on macOS, including the final NUL.
@@ -140,7 +143,7 @@ fn text_field(object: &Object, key: &str) -> Option<PyStr> {
 
 fn spawn_service(dir: &std::path::Path) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
-    let log_path = dir.join("serve.log");
+    let log_path = dir.join(LOG_FILE);
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -215,9 +218,27 @@ fn connect(socket: &std::path::Path) -> std::io::Result<UnixStream> {
     Ok(stream)
 }
 
+/// Only the holder may start a service. Dropping the file releases it.
+pub(crate) fn lock_start(dir: &std::path::Path) -> Result<std::fs::File> {
+    let path = dir.join("serve.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| Error::Launcher(format!("unable to open {}: {e}", path.display())))?;
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this function owns.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(Error::Launcher(format!("unable to lock {}", path.display())));
+    }
+    Ok(lock)
+}
+
 /// Connects to the service, starting it first when none is running. A lock
 /// file makes concurrent clients start at most one service.
-fn connect_or_start() -> Result<UnixStream> {
+fn connect_or_start(at_address: bool) -> Result<UnixStream> {
     let dir = ensure_home()?;
     let socket = dir.join("senpai.sock");
     if socket.as_os_str().len() >= MAX_SOCKET_PATH {
@@ -233,22 +254,19 @@ fn connect_or_start() -> Result<UnixStream> {
         }
         Err(_) => {}
     }
-    let lock_path = dir.join("serve.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&lock_path)
-        .map_err(|e| Error::Launcher(format!("unable to open {}: {e}", lock_path.display())))?;
-    use std::os::fd::AsRawFd;
-    // SAFETY: flock on a descriptor this function owns; the lock is released
-    // when `lock` is closed on return.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(Error::Launcher(format!("unable to lock {}", lock_path.display())));
-    }
+    let _lock = lock_start(&dir)?;
     if let Ok(stream) = connect(&socket) {
         return Ok(stream);
+    }
+    if let Some(_waiting) = at_address.then(|| address::wake(&dir)).flatten() {
+        let deadline = Instant::now() + START_WAIT / 2;
+        while Instant::now() < deadline {
+            if let Ok(stream) = connect(&socket) {
+                return Ok(stream);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        address::forget_sign_ins(&dir);
     }
     spawn_service(&dir)?;
     let deadline = Instant::now() + START_WAIT;
@@ -260,7 +278,7 @@ fn connect_or_start() -> Result<UnixStream> {
                 return Err(Error::Launcher(format!(
                     "the senpai service did not start ({}); see {}",
                     os_error(&error, None),
-                    dir.join("serve.log").display()
+                    dir.join(LOG_FILE).display()
                 )))
             }
         }
@@ -277,12 +295,15 @@ fn wait_for_exit() {
 
 /// Sends one request and returns its first reply with the open connection.
 /// A service that closes before replying showed nothing, so it is safe to
-/// retry; a service from another build restarts once it is idle.
+/// retry; a service from another build restarts once it is idle. The fixed
+/// address always starts the build that set it up, so after two restarts this
+/// build starts a service of its own.
 fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
     let message = Value::Object(message.with("build", build_id()));
     let mut last = String::from("the senpai service closed the connection before accepting the request");
-    for _ in 0..3 {
-        let stream = connect_or_start()?;
+    let mut restarts = 0;
+    for _ in 0..4 {
+        let stream = connect_or_start(restarts < 2)?;
         let mut writer = stream.try_clone().map_err(|e| Error::Launcher(e.to_string()))?;
         if let Err(error) = write_message(&mut writer, &message) {
             last = format!("unable to reach the senpai service: {}", os_error(&error, None));
@@ -295,6 +316,7 @@ fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
                 match reply.get("error").and_then(Value::as_pystr) {
                     Some(code) if code == "restart" => {
                         wait_for_exit();
+                        restarts += 1;
                         continue;
                     }
                     Some(text) => return Err(Error::Launcher(text.display())),
@@ -786,7 +808,13 @@ struct Inbox {
     last_activity: Instant,
     last_poll: Option<Instant>,
     work_tab_held_since: Option<Instant>,
+    sign_in_codes: Vec<(String, Instant)>,
     next_id: u64,
+}
+
+struct FixedAddress {
+    port: u16,
+    login: String,
 }
 
 struct Service {
@@ -795,6 +823,7 @@ struct Service {
     /// own address, so that address must not hold `token`.
     file_token: String,
     url: String,
+    fixed: Option<FixedAddress>,
     build: String,
     socket: PathBuf,
     socket_id: Option<(u64, u64)>,
@@ -845,6 +874,19 @@ impl Service {
             inbox.work_tab_held_since = Some(Instant::now());
         }
         !open
+    }
+
+    fn create_sign_in_link(&self, fixed: &FixedAddress) -> String {
+        let code = os::token_urlsafe(24);
+        self.lock().sign_in_codes.push((code.clone(), Instant::now()));
+        format!("{}sign-in/{code}", address::url(fixed.port))
+    }
+
+    fn use_sign_in_code(&self, code: &str) -> bool {
+        let mut inbox = self.lock();
+        inbox.sign_in_codes.retain(|(_, made)| made.elapsed() < SIGN_IN_LINK_ALIVE);
+        let found = inbox.sign_in_codes.iter().position(|(known, _)| html::constant_time_eq(known, code));
+        found.map(|index| inbox.sign_in_codes.remove(index)).is_some()
     }
 
     fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
@@ -1017,14 +1059,20 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         let _ = reply(&mut writer, Object::new().with("stopped", true));
         service.shutdown();
     }
-    if !matches!(text_field(&message, "build"), Some(b) if b == service.build.as_str()) {
+    if op == "yield" || !matches!(text_field(&message, "build"), Some(b) if b == service.build.as_str()) {
         let inbox = service.lock();
         if inbox.items.is_empty() && inbox.connections == 1 {
-            let _ = reply(&mut writer, Object::new().with("error", "restart"));
+            let agreed = if op == "yield" { Object::new().with("stopped", true) } else { Object::new().with("error", "restart") };
+            let _ = reply(&mut writer, agreed);
             service.shutdown();
         }
         let count = inbox.items.len();
         drop(inbox);
+        if op == "yield" {
+            let text = format!("{count} review(s) or question(s) are waiting in the inbox; finish them first");
+            let _ = reply(&mut writer, Object::new().with("error", text));
+            return;
+        }
         let text = format!(
             "a senpai service from another build is running with {count} pending item(s); \
              finish them or run `senpai serve --stop`"
@@ -1044,6 +1092,15 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             if browser {
                 html::open_browser(&service.url);
             }
+        }
+        "work-page" => {
+            let answer = match &service.fixed {
+                Some(fixed) => {
+                    Object::new().with("url", service.create_sign_in_link(fixed).as_str()).with("address", address::url(fixed.port).as_str())
+                }
+                None => Object::new().with("url", work_page::url(&service.url).as_str()),
+            };
+            let _ = reply(&mut writer, answer);
         }
         "claim-work-tab" => {
             let _ = reply(&mut writer, Object::new().with("claimed", service.claim_work_tab()));
@@ -1225,29 +1282,56 @@ fn parse_answer_value(value: &Value, service: &Service) -> std::result::Result<(
 
 fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     let (path, _) = html::split_target(request.url());
-    let Some(mut request) = html::diagram_asset(request, &path) else { return };
+    let Some(request) = html::diagram_asset(request, &path) else { return };
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    let Some(first) = parts.first().copied() else {
-        return html::fail(request, 404, "not found");
-    };
+    let first = parts.first().copied().unwrap_or_default();
     if html::constant_time_eq(first, &service.file_token) {
         return work_page::serve_file(request, &parts[1..]);
     }
     if !html::constant_time_eq(first, &service.token) {
-        return match service.session(first) {
-            Some(session) => html::handle(&session, request),
-            None => html::fail(request, 404, "not found"),
+        return match (service.session(first), &service.fixed) {
+            (Some(session), _) => html::handle(&session, request),
+            (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
+            _ => html::fail(request, 404, "not found"),
         };
     }
-    match (request.method(), &parts[1..]) {
+    let base = format!("/{}/", service.token);
+    serve_pages(service, request, &parts[1..], &base, &base);
+}
+
+fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Request, parts: &[&str]) {
+    if let ["sign-in", code] = parts {
+        if request.method() != &tiny_http::Method::Post {
+            return address::serve_sign_in_page(request);
+        }
+        if !service.use_sign_in_code(code) {
+            return address::refuse_signed_out(request);
+        }
+        let key = json::dumps(&Value::Object(Object::new().with("key", fixed.login.as_str())), json::COMPACT);
+        return html::respond(request, 200, key.into_bytes(), "application/json; charset=utf-8");
+    }
+    if parts.contains(&"api") && !address::is_signed_in(&request, &fixed.login) {
+        return address::refuse_signed_out(request);
+    }
+    let parts = match parts {
+        [] => &["work"],
+        ["inbox", rest @ ..] => rest,
+        _ => parts,
+    };
+    serve_pages(service, request, parts, "/", "/inbox/");
+}
+
+fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, inbox_path: &str) {
+    match (request.method(), parts) {
         (tiny_http::Method::Get, []) => {
             let boot = Object::new().with("itemsUrl", "api/items").with("answerUrl", "api/answer");
             let page = INBOX_PAGE.replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
-            html::respond(request, 200, page.into_bytes(), "text/html; charset=utf-8");
+            let policy = format!("{}; frame-ancestors 'none'", html::CONTENT_SECURITY_POLICY);
+            html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &policy);
         }
         (tiny_http::Method::Get, ["work"]) => {
             service.keep_running();
-            work_page::serve_page(request, &service.token);
+            work_page::serve_page(request, base_path, inbox_path);
         }
         (tiny_http::Method::Get, ["api", "works"]) => {
             service.keep_running();
@@ -1311,27 +1395,72 @@ fn idle_limit() -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(600))
 }
 
-fn run_service() -> Result<()> {
+pub(crate) fn stop_when_idle() -> Result<()> {
+    let Ok(mut stream) = connect(&socket_path()?) else { return Ok(()) };
+    let asked = Object::new().with("op", "yield").with("build", build_id());
+    let answer = write_message(&mut stream, &Value::Object(asked)).and_then(|()| read_message(&mut BufReader::new(stream)));
+    match answer.ok().flatten().as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_pystr) {
+        Some(error) if error != "restart" => Err(Error::Other(error.display())),
+        _ => {
+            wait_for_exit();
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn is_running() -> bool {
+    socket_path().is_ok_and(|socket| connect(&socket).is_ok())
+}
+
+/// Waits until the service that the system starts answers for `address`. This
+/// starts none itself, so the caller can hold the start lock.
+pub(crate) fn wait_for_address(address: &str) -> Result<()> {
+    let home = home()?;
+    let deadline = Instant::now() + START_WAIT / 2;
+    while Instant::now() < deadline {
+        let _waiting = address::wake(&home);
+        let answer = ask_same_build_service(&home.join("senpai.sock"), Object::new().with("op", "work-page"));
+        if answer.and_then(|answer| text_field(&answer, "address")).is_some_and(|found| found == address) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(Error::Other(format!("the service did not start at {address}")))
+}
+
+fn run_service(activated: bool) -> Result<()> {
+    let listeners = activated.then(address::activated_listeners).transpose()?;
     let dir = ensure_home()?;
     let socket = dir.join("senpai.sock");
+    if let Some(listeners) = &listeners {
+        stop_when_idle().inspect_err(|_| address::turn_away_while_busy(listeners))?;
+    }
     for _ in 0..3 {
+        if !socket.exists() {
+            break;
+        }
         if UnixStream::connect(&socket).is_ok() {
             return Err(Error::Other(format!("a senpai service is already running at {}", socket.display())));
         }
         thread::sleep(Duration::from_millis(100));
     }
     let _ = std::fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket)
+    let clients = UnixListener::bind(&socket)
         .map_err(|e| Error::Other(format!("unable to listen on {}: {}", socket.display(), os_error(&e, None))))?;
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
-    let server = tiny_http::Server::http("127.0.0.1:0")
-        .map_err(|e| Error::Other(format!("unable to start the inbox page: {e}")))?;
-    let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    let servers = match listeners {
+        Some(listeners) => listeners.into_iter().map(|listener| tiny_http::Server::from_listener(listener, None)).collect(),
+        None => tiny_http::Server::http("127.0.0.1:0").map(|server| vec![server]),
+    };
+    let servers: Vec<_> = servers.map_err(|e| Error::Other(format!("unable to start the inbox page: {e}")))?;
+    let port = servers.first().and_then(|server| server.server_addr().to_ip()).map(|a| a.port()).unwrap_or(0);
+    let fixed = if activated { Some(FixedAddress { port, login: address::load_or_create_login_secret(&dir)? }) } else { None };
     let token = os::token_urlsafe(24);
     let service = Arc::new(Service {
         file_token: os::token_urlsafe(24),
         url: format!("http://127.0.0.1:{port}/{token}/"),
         token,
+        fixed,
         build: build_id(),
         socket_id: file_id(&socket),
         socket,
@@ -1342,11 +1471,12 @@ fn run_service() -> Result<()> {
             last_activity: Instant::now(),
             last_poll: None,
             work_tab_held_since: None,
+            sign_in_codes: Vec::new(),
             next_id: 0,
         }),
     });
     diag::write(&format!("senpai serve: inbox {} (pid {})\n", service.url, std::process::id()));
-    {
+    for server in servers {
         let service = Arc::clone(&service);
         thread::spawn(move || {
             for request in server.incoming_requests() {
@@ -1365,7 +1495,7 @@ fn run_service() -> Result<()> {
             }
         });
     }
-    for stream in listener.incoming() {
+    for stream in clients.incoming() {
         let Ok(stream) = stream else { continue };
         if !same_user(&stream) {
             continue;
@@ -1426,7 +1556,7 @@ fn inbox_json() -> i32 {
     crate::EXIT_OK
 }
 
-fn print_json(value: Object) {
+pub(crate) fn print_json(value: Object) {
     println!("{}", json::dumps(&Value::Object(value), json::DEFAULT));
 }
 
@@ -1437,7 +1567,7 @@ fn browser_allowed() -> bool {
 /// `senpai serve [--stop]`.
 pub fn serve_main(argv: &[PyStr]) -> i32 {
     match argv.iter().map(PyStr::display).collect::<Vec<_>>().as_slice() {
-        [] => match run_service() {
+        args @ ([] | [_]) if args.first().is_none_or(|flag| flag == "--activated") => match run_service(!args.is_empty()) {
             Ok(()) => crate::EXIT_OK,
             Err(error) => {
                 diag::write(&format!("senpai serve: {}\n", error.message()));
@@ -1535,16 +1665,18 @@ pub fn open_main(argv: &[PyStr]) -> i32 {
             return crate::EXIT_ERROR;
         }
     }
-    let url = request(Object::new().with("op", "status").with("browser", false))
-        .and_then(|reply| text_field(&reply, "inbox").ok_or_else(|| Error::Launcher("the senpai service sent a malformed reply".into())))
-        .map(|inbox| work_page::url(&inbox.display()));
-    match url {
-        Ok(url) => {
-            print_json(Object::new().with("url", url.as_str()));
+    let page = request(Object::new().with("op", "work-page")).and_then(|reply| match text_field(&reply, "url") {
+        Some(url) => Ok((url.display(), reply)),
+        None => Err(Error::Launcher("the senpai service sent a malformed reply".into())),
+    });
+    match page {
+        Ok((url, page)) => {
+            print_json(page.clone());
             if browser_allowed() {
                 let claim = request(Object::new().with("op", "claim-work-tab"));
                 if claim.is_ok_and(|reply| matches!(reply.get("claimed"), Some(Value::Bool(false)))) {
-                    diag::write("senpai open: the page is already open in your browser and updates itself\n");
+                    let more = if page.get("address").is_some() { ". To sign another browser in, open the url in it" } else { "" };
+                    diag::write(&format!("senpai open: the page is already open in your browser and updates itself{more}\n"));
                 } else {
                     html::open_browser(&url);
                 }

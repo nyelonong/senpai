@@ -62,15 +62,24 @@ textarea::placeholder{color:var(--faint)}
     <p class="sub">Reviews and questions from your coding agents. They wait here until you decide.</p>
   </header>
   <p class="offline" id="offline" hidden>The senpai service is not running. Items will return when an agent asks again.</p>
+  <p class="offline" id="signed-out" hidden></p>
   <div id="items"></div>
   <p class="empty" id="empty">Nothing is waiting for you.</p>
 </main>
 <script>
 "use strict";
 const BOOT = __INBOX_BOOT__;
+// Storage belongs to one address with its port; a cookie goes to every port.
+function keyHeader() {
+  try {
+    const key = localStorage.getItem("senpai-key");
+    return key ? {"X-Senpai-Key": key} : {};
+  } catch { return {}; }
+}
 const list = document.getElementById("items");
 const empty = document.getElementById("empty");
 const offline = document.getElementById("offline");
+const signedOut = document.getElementById("signed-out");
 const shown = new Map();
 
 function age(seconds) {
@@ -120,7 +129,7 @@ function questionForm(item, card) {
     error.textContent = "";
     send.disabled = dismiss.disabled = true;
     try {
-      const response = await fetch(BOOT.answerUrl, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      const response = await fetch(BOOT.answerUrl, {method: "POST", headers: {"Content-Type": "application/json", ...keyHeader()}, body: JSON.stringify(body)});
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
         throw new Error(detail.error || "the answer was not accepted");
@@ -167,9 +176,27 @@ function refreshEmpty() {
   document.title = shown.size ? "(" + shown.size + ") senpai inbox" : "senpai inbox";
 }
 
+let quietUntil = 0;
+const stopped = offline.textContent;
+
 async function poll() {
+  if (Date.now() < quietUntil) return;
   try {
-    const response = await fetch(BOOT.itemsUrl, {cache: "no-store"});
+    const response = await fetch(BOOT.itemsUrl, {cache: "no-store", headers: keyHeader()});
+    signedOut.hidden = response.status !== 401;
+    if (response.status === 401) {
+      signedOut.textContent = (await response.json()).error;
+      offline.hidden = empty.hidden = true;
+      return;
+    }
+    if (response.status === 503) {
+      quietUntil = Date.now() + 30000;
+      offline.textContent = "This page cannot be updated now, and a review or a question can be waiting. Reload it to see why.";
+      offline.hidden = false;
+      empty.hidden = true;
+      return;
+    }
+    offline.textContent = stopped;
     if (!response.ok) throw new Error(String(response.status));
     const {items} = await response.json();
     offline.hidden = true;

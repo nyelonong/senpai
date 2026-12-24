@@ -113,6 +113,20 @@ work:
 - `close_questions`: `work close` needs one `--answer` for each, and the log of the work keeps them.
 - The rules, tasks and logs stay on your computer, outside your repositories.
 
+## An address to bookmark
+
+On macOS, `senpai address` gives the page one address that stays the same:
+
+```sh
+senpai address          # sets up http://senpai.localhost:7367/
+senpai open             # signs your browser in, once
+```
+
+- The system starts the service when you open the address, also after a restart of the computer.
+  Ten minutes after the last use it stops again, and nothing runs.
+- Only this computer can open it, and only a browser that you signed in sees your work.
+- `senpai address --remove` takes everything back and signs every browser out.
+
 ## Guided Diff
 
 When the agent supplies a guide, open **Guided** to explore the same diff with

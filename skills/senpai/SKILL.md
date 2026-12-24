@@ -70,7 +70,9 @@ senpai work set shop-checkout --goal "A buyer can pay by card or transfer"
 
 `senpai open` shows the works, tasks and sketches to the user. Run it once: an open page
 updates itself. When the user asks for the address again, `HTML_REVIEW_NO_BROWSER=1 senpai open`
-prints it and opens nothing.
+prints it and opens nothing. When the answer has an `address`, tell the user that one: it stays the
+same, and `url` only signs a browser in, once. `senpai address` sets such an address up on macOS.
+It adds a service to the user's system, so run it only when the user asks for it.
 
 # Sessions
 
