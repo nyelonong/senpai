@@ -6,112 +6,133 @@
 <title>senpai</title>
 <style>
 __SENPAI_LOOK__
-:root{--soft:var(--raised);--red:var(--hot);--red-bg:var(--hot-bg)}
 [hidden]{display:none !important}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--font)}
-main{max-width:860px;margin:0 auto;padding:26px 18px 60px;overflow-wrap:anywhere}
+main{max-width:1180px;margin:0 auto;padding:30px 28px 64px;overflow-wrap:anywhere}
 a{color:var(--accent)}
-h1{font-size:22px;line-height:1.3;font-weight:800;margin:0;text-wrap:balance}
+h1{font-size:28px;line-height:1.2;font-weight:700;letter-spacing:-.02em;margin:0;text-wrap:balance}
 h1:focus{outline:none}
-.count{color:var(--muted);margin:2px 0 12px}
-.count b{color:var(--fg);font-variant-numeric:tabular-nums}
-.places{display:flex;gap:6px;margin:0 0 14px}
-.places a{padding:7px 12px;border:1.5px solid var(--line);border-radius:8px;color:var(--muted);font-weight:700;font-size:13px;text-decoration:none}
-.places a[aria-current]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
-.total{font-size:32px;font-variant-numeric:tabular-nums}
+.lead{color:var(--muted);margin:6px 0 22px}
 .goal{margin:6px 0 2px;max-width:70ch}
-.bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}
-.bar i{display:block;height:100%;background:var(--ok)}
-h2,summary{font-size:14px;font-weight:800;margin:24px 0 6px}
-h2 span{color:var(--muted);font-weight:700;margin-left:4px}
-summary{cursor:pointer;padding:4px 0}
-.list{background:var(--surface);border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
-.row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:44px;padding:10px 14px;color:inherit;text-decoration:none;border-top:1px solid var(--line)}
-.row:first-child{border-top:0}
-.row:hover{background:var(--soft)}
-.row.wide{grid-template-columns:minmax(0,1fr) auto}
-.row .bar{grid-column:1/-1;height:6px}
-a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
-.id{color:var(--muted);font:12.5px var(--mono)}
-.name{display:block;font-weight:700}
-.why{display:block;color:var(--muted);font-size:13.5px}
-.tag{font-size:12.5px;font-weight:700;color:var(--accent);white-space:nowrap}
-.quiet{color:var(--muted);font-variant-numeric:tabular-nums}
-.row.act{grid-template-columns:minmax(0,1fr) auto auto}
-div.row:hover{background:none}
-button{font:700 13px var(--font);min-height:34px;padding:0 12px;border:1.5px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);cursor:pointer}
-button:hover{background:var(--soft)}
-button:disabled{color:var(--muted);cursor:default}
-.danger{color:var(--red);border-color:var(--red)}
+.count{color:var(--muted);margin:8px 0 10px}
+.count b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:6px;background:var(--raised);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:6px;background:var(--ok)}
+h2,summary{font-size:15px;font-weight:650;margin:26px 12px 4px}
+h2 span{color:var(--faint);font-weight:500;margin-left:6px}
+summary{cursor:pointer;padding:5px 0;width:fit-content;color:var(--muted)}
+.row{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,4fr) minmax(0,5fr) 56px 76px;gap:0 18px;align-items:center;min-height:42px;padding:8px 12px;border-radius:12px;color:inherit;text-decoration:none}
+a.row:hover{background:var(--raised)}
+.row.task{grid-template-columns:26px minmax(0,5fr) minmax(0,8fr) 56px 76px}
+.row.agent{grid-template-columns:minmax(0,5fr) minmax(0,4fr) 92px 82px}
+.row.work{grid-template-columns:minmax(0,5fr) minmax(0,5fr) minmax(0,4fr)}
+.row>*{min-width:0}
+.name{font-weight:600}
+.id{color:var(--faint);font-variant-numeric:tabular-nums}
+.why{color:var(--muted);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.end{text-align:right;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.tag{color:var(--muted);white-space:nowrap}
+.progress{display:flex;align-items:center;gap:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.progress .bar{flex:0 1 90px}
+.red{color:var(--hot)}
+.green{color:var(--ok)}
+.two>section{margin-top:26px}
+a:focus-visible,summary:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:-2px}
+button,select{font:600 14px/1.4 var(--font);min-height:32px;padding:4px 12px;border:0;border-radius:20px;background:var(--raised);color:var(--fg);cursor:pointer;white-space:nowrap}
+button:disabled{opacity:.6;cursor:default}
+.danger{background:var(--hot-bg);color:var(--hot)}
 .choices{display:flex;gap:8px;justify-content:flex-end}
-dialog{width:min(420px,calc(100vw - 24px));padding:18px;border:1.5px solid var(--line);border-radius:10px;background:var(--surface);color:var(--fg);overflow-wrap:anywhere}
-dialog::backdrop{background:rgb(0 0 0 / .45)}
-dialog h2{margin:0 0 6px;font-size:16px}
-dialog p{margin:0 0 16px}
-.project{margin:0 0 8px}
-.project summary{margin:0;padding:10px 14px;font-size:15px;font-weight:400;list-style:none}
-.project summary::-webkit-details-marker{display:none}
-.project details{border-top:1px solid var(--line)}
-.project details summary{color:var(--muted);font-size:13.5px}
-.project details summary::before{content:"▸ "}
-.project details[open] summary::before{content:"▾ "}
-.project .bar i{background:var(--accent)}
-.idle{margin:18px 0 0;font-weight:700;color:var(--ok)}
-.you .list{border-color:var(--accent)}
-.blocked .list,.damaged .list{border-color:var(--red)}
-.blocked h2,.damaged h2,.red{color:var(--red)}
-.notice{display:block;background:var(--soft);border-radius:8px;padding:9px 12px;margin:0 0 16px;font-weight:700}
-.offline{color:var(--red);background:var(--red-bg)}
+dialog{width:min(420px,calc(100vw - 24px));padding:22px;border:0;border-radius:18px;box-shadow:var(--shadow);background:var(--surface);color:var(--fg);overflow-wrap:anywhere}
+dialog::backdrop{background:rgb(20 18 15 / .45)}
+dialog h2{margin:0 0 6px;font-size:17px}
+dialog p{margin:0 0 18px;color:var(--muted)}
+.filters{display:flex;flex-wrap:wrap;gap:2px;margin:0 0 8px}
+.filters button,.filters select{font-weight:400;background:none;color:var(--muted)}
+.filters button[aria-pressed=true]{background:var(--raised);color:var(--fg);font-weight:600}
+.filters select{margin-left:auto;max-width:220px}
+table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.programs th{padding:4px 12px;text-align:left;font-weight:500;font-size:13px;color:var(--faint);white-space:nowrap}
+.programs th button{font:inherit;min-height:0;padding:2px 0;background:none;color:inherit;border-radius:4px}
+.programs th[aria-sort] button{color:var(--fg)}
+.programs td{height:42px;padding:4px 12px}
+.programs td:first-child{border-radius:12px 0 0 12px;font-weight:600}
+.programs td:last-child{border-radius:0 12px 12px 0}
+.programs .number{text-align:right;white-space:nowrap}
+.programs tbody tr:not(.group):hover td,.programs tbody tr:not(.group):focus-within td{background:var(--raised)}
+.programs .group th{padding:20px 12px 4px;font-size:15px;font-weight:650;color:var(--fg)}
+.programs .group span{color:var(--faint);font-weight:500;margin-left:6px}
+.programs .soft{color:var(--muted)}
+.programs small{display:none;font-size:13.5px;font-weight:400;color:var(--muted)}
+.programs .choices{gap:2px}
+.programs .choices button{background:none;color:var(--muted)}
+.programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
+.more{margin:8px 12px}
+.idle{margin:18px 0 0;color:var(--ok)}
+.notice{background:var(--raised);border-radius:14px;padding:10px 16px;margin:0 0 16px;font-weight:500}
+.offline{color:var(--hot);background:var(--hot-bg)}
 .stay{position:sticky;top:8px;z-index:1}
 #offline:not([hidden])~#app .stay{position:static}
-.back{display:inline-block;padding:4px 0;font-weight:800;text-decoration:none}
-.head{margin:8px 0 18px}
-.head p{margin:4px 0 0;color:var(--muted)}
-.card{background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
-.card h2{margin:0;font-size:16px}
-main.sketch{max-width:1720px;padding:20px 28px 40px}
-.sketch .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:4px 0 14px}
+.back{display:inline-block;padding:4px 0;margin-bottom:6px;color:var(--muted);text-decoration:none}
+.back:hover{color:var(--fg)}
+.head{margin:0 0 18px}
+.head p{margin:6px 0 0;color:var(--muted)}
+.card{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:18px 22px;margin-bottom:16px}
+.card h2{margin:0;font-size:17px}
+main.sketch{max-width:1720px;padding:22px 28px 40px}
+.sketch .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:0 0 14px}
 .sketch .head p{margin:0}
-.sketch .head b{color:var(--accent)}
-.sketch .head .ok{color:var(--ok)}
+.head b{font-weight:600;color:var(--fg)}
+.head .ok{color:var(--ok)}
 .parts{display:grid;gap:14px;margin-bottom:14px}
 .parts .card{margin:0;min-width:0}
-.pick{border-color:var(--accent)}
-.none{border:1.5px dashed var(--line);border-radius:10px;padding:34px 18px;text-align:center;color:var(--muted);margin:18px 0}
+.pick{outline:2px solid var(--accent)}
+.none{padding:26px 0;color:var(--muted);margin:0}
 .diagram{overflow-x:auto;margin:0 0 12px}
 .diagram iframe{display:block;width:100%;height:120px;border:0}
 .diagram.undrawn{white-space:pre;font:13px/1.5 var(--mono)}
+code{font-family:var(--mono);font-size:.88em}
 .text>:last-child{margin-bottom:0}
 .text ul,.text ol{padding-left:22px}
-.text h1,.text h2,.text h3{font-size:15px;margin:16px 0 6px}
+.text h1,.text h2,.text h3{font-size:16px;margin:16px 0 6px}
 .text>:first-child{margin-top:0}
-.text table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:13.5px}
-.text td,.text th{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;overflow-wrap:normal}
-.text code{font:.86em var(--mono);background:var(--soft);padding:1px 4px;border-radius:4px}
-.text pre{overflow-x:auto;background:var(--bg);border-radius:8px;padding:10px 12px}
+.text table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:14px}
+.text td,.text th{border-bottom:1px solid var(--line-soft);padding:6px 16px 6px 0;text-align:left;vertical-align:top;overflow-wrap:normal}
+.text th{color:var(--muted);font-weight:500}
+.text code{background:var(--raised);padding:1px 5px;border-radius:5px}
+.text pre{overflow-x:auto;background:var(--sunken);border-radius:12px;padding:12px 14px}
 .text pre code{background:none;padding:0}
 .shots{display:grid;gap:12px;margin-top:12px}
-.shots a{display:block;font-weight:700;font-size:13.5px}
-.shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:8px;margin-top:4px}
+.shots a{display:block;font-weight:500;font-size:14px}
+.shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:12px;margin-top:4px}
 .files{list-style:none;padding:0;margin:8px 0 0}
-.files a{display:block;padding:9px 0;font-weight:700}
+.files a{display:block;padding:8px 0;font-weight:500}
 @media (min-width:1000px){
+  .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}
   .parts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .full{grid-column:1/-1}
   .full .text>p{max-width:100ch}
   .full .text>ul{columns:2;column-gap:44px}
   .full .text>ul>li{break-inside:avoid}
 }
-@media (max-width:480px){
-  main,main.sketch{padding:18px 12px 48px}
-  .row{padding:10px 12px;gap:8px;grid-template-columns:26px minmax(0,1fr) auto}
-  .card{padding:14px 12px}
-  .blocked .row.act{grid-template-columns:minmax(0,1fr) auto}
-  .blocked .row.act .choices{grid-column:1/-1}
+@media (max-width:760px){
+  main,main.sketch{padding:22px 12px 48px}
+  h1{font-size:24px}
+  .card{padding:16px 14px}
+  .row,.row.task,.row.agent,.row.work{grid-template-columns:minmax(0,1fr) auto;gap:0 12px}
+  .row>*{grid-column:1}
+  .row .end{grid-column:2;grid-row:1}
+  .row .id,.row:not(.agent) .tag,.row .why:empty{display:none}
+  .programs thead,.programs .wide{display:none}
+  .programs small{display:block}
+  .programs td,.programs .group th{padding-left:8px;padding-right:8px}
+  .programs td{padding-top:7px;padding-bottom:7px}
+  .programs .choices button{padding:4px 8px}
+  .filters select{margin-left:0}
 }
 </style>
 </head>
 <body>
+__SENPAI_MENU__
 <main>
   <p class="notice offline stay" id="offline" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
   <div id="app"></div>
@@ -180,31 +201,37 @@ function bar(tasks) {
   return el("div", "bar", fill);
 }
 
+function short(text, className = "why") {
+  const node = el("span", className, text);
+  node.title = text;
+  return node;
+}
+
 function taskRow(work, task, place) {
-  const reason = [place, why(task)].filter(Boolean).join(" · ");
-  const text = el("span", "", el("span", "name", task.name), reason ? el("span", "why", reason) : null);
-  return link("row", "#" + work.id + "/" + task.id, el("span", "id", String(task.id)), text,
-    el("span", "tag", task.sketch ? "Sketch" : ""));
+  return link(place ? "row" : "row task", "#" + work.id + "/" + task.id, place ? null : el("span", "id", String(task.id)),
+    el("span", "name", task.name), place ? short(place) : null, short(why(task)), el("span", "tag", task.sketch ? "Sketch" : ""),
+    el("span", "end", task.updated ? age(minutesSince(task.updated)) : ""));
 }
 
-function section(group, count, rows) {
-  return el("section", group, el("h2", "", LABELS[group], el("span", "", String(count))), el("div", "list", ...rows));
+function section(title, count, rows) {
+  return el("section", "", el("h2", "", title, el("span", "", String(count))), ...rows);
 }
 
-function doneList(key, label, rows) {
+function foldedList(key, label, rows) {
   if (!rows.length) return null;
-  const node = el("details", "", el("summary", "", label + " " + rows.length), el("div", "list", ...rows));
+  const node = el("details", "", el("summary", "", label + " " + rows.length), ...rows);
   node.dataset.key = key;
   return node;
 }
 
 function inboxNotice(waiting) {
   if (!waiting) return null;
-  return link("notice", INBOX, waiting + (waiting === 1 ? " review or question waits" : " reviews and questions wait") + " in the inbox ›");
+  const node = link("", INBOX, waiting + (waiting === 1 ? " review or question" : " reviews or questions"));
+  return el("p", "notice", node, (waiting === 1 ? " waits" : " wait") + " in the inbox.");
 }
 
 function broken(work) {
-  return el("div", "row wide", el("span", "", el("span", "name", work.id), el("span", "why red", work.error)));
+  return el("div", "row work", el("span", "name", work.id), el("span", "red", work.error));
 }
 
 const isReached = work => work.state === "active" && !work.over && work.tasks.length > 0 && work.tasks.every(isDone);
@@ -217,11 +244,11 @@ function stateText(work) {
 
 function workView(work, data, agents) {
   const asking = agents.filter(isAsking).map(agentRow);
-  if (work.error) return [el("div", "list", broken(work)), asking.length ? section("you", asking.length, asking) : null, ...agentParts(agents)];
+  if (work.error) return [heading(work.id), el("p", "red", work.error), asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(agents)];
   const done = work.tasks.filter(isDone);
   const parts = [
     data.works.length > 1 ? link("back", "#", "‹ All work") : null,
-    inboxNotice(data.waiting),
+    data.works.length > 1 ? null : inboxNotice(data.waiting),
     heading(work.title),
     work.goal ? el("p", "goal", el("b", "", "Goal: "), work.goal) : null,
     stateText(work) ? el("p", "goal", el("b", "", stateText(work))) : null,
@@ -231,50 +258,42 @@ function workView(work, data, agents) {
   ];
   if (work.state === "closed") {
     const left = work.tasks.filter(task => !isDone(task));
-    return [...parts, asking.length ? section("you", asking.length, asking) : null, ...agentParts(agents), doneList("left", "Not done", left.map(task => taskRow(work, task))),
-      doneList("done", "Done", done.map(task => taskRow(work, task)))];
+    return [...parts, asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(agents), foldedList("left", "Not done", left.map(task => taskRow(work, task))),
+      foldedList("done", "Done", done.map(task => taskRow(work, task)))];
   }
   for (const [group] of GROUPS) {
     const rows = work.tasks.filter(task => task.group === group).map(task => taskRow(work, task));
     if (group === "you") rows.unshift(...asking);
-    if (rows.length) parts.push(section(group, rows.length, rows));
+    if (rows.length) parts.push(section(LABELS[group], rows.length, rows));
     else if (group === "you" && work.state === "active") parts.push(el("p", "idle", "Nothing is waiting for you."));
   }
-  parts.push(...agentParts(agents), doneList("done", "Done", done.map(task => taskRow(work, task))));
+  parts.push(...agentParts(agents), foldedList("done", "Done", done.map(task => taskRow(work, task))));
   return parts;
 }
 
 function workRow(work) {
   if (work.error) return broken(work);
   const count = group => work.tasks.filter(task => task.group === group).length;
-  const state = [stateText(work), work.label, work.tasks.filter(isDone).length + " of " + work.tasks.length + " done",
-    count("doing") ? count("doing") + " in progress" : ""].filter(Boolean).join(" · ");
   const blocked = count("blocked") + count("damaged");
-  const tag = work.state !== "active" ? el("span") : blocked ? el("span", "tag red", blocked + " blocked")
-    : el("span", "tag", isReached(work) ? "Ready to close" : "");
-  return link("row wide", "#" + work.id,
-    el("span", "", el("span", "name", work.title), work.goal ? el("span", "why", "Goal: " + work.goal) : null, el("span", "why", state)),
-    tag, bar(work.tasks));
+  const progress = el("span", "progress", bar(work.tasks), work.tasks.filter(isDone).length + " of " + work.tasks.length);
+  const state = work.state !== "active" ? short(stateText(work))
+    : blocked ? el("span", "why red", blocked + " blocked")
+    : count("you") ? el("span", "why red", count("you") + (count("you") === 1 ? " waits for you" : " wait for you"))
+    : isReached(work) ? el("span", "why green", "Ready to close")
+    : el("span", "why", count("doing") ? count("doing") + " in progress" : work.label || "");
+  return link("row work", "#" + work.id, el("span", "name", work.title), progress, state);
 }
 
 const AGENT_STATES = {asking: "Needs you", working: "Working", done: "Your turn", ready: "Not started"};
 const QUIET_MINUTES = 24 * 60;
 
-function lastReport(minutes) {
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return minutes + " min ago";
-  if (minutes < QUIET_MINUTES) return Math.floor(minutes / 60) + " h ago";
-  const days = Math.floor(minutes / QUIET_MINUTES);
-  return days + (days === 1 ? " day ago" : " days ago");
-}
-
 function agentRow(agent) {
   const name = agent.task ? agent.task.name : agent.work ? agent.work.title : "No task yet";
-  const place = [agent.project, agent.agent, lastReport(agent.minutes)].join(" · ");
-  const row = [el("span", "", el("span", "name", name), el("span", "why", place)),
-    el("span", agent.state === "asking" ? "tag red" : "tag", AGENT_STATES[agent.state])];
-  if (!agent.work) return el("div", "row wide", ...row);
-  return link("row wide", "#" + agent.work.id + (agent.task ? "/" + agent.task.id : ""), ...row);
+  const tone = {asking: "tag red", done: "tag green"}[agent.state] || "tag";
+  const row = [el("span", "name", name), el("span", "why", agent.project + " · " + agent.agent),
+    el("span", tone, AGENT_STATES[agent.state]), el("span", "end", age(agent.minutes))];
+  if (!agent.work) return el("div", "row agent", ...row);
+  return link("row agent", "#" + agent.work.id + (agent.task ? "/" + agent.task.id : ""), ...row);
 }
 
 const isAsking = agent => agent.state === "asking";
@@ -285,46 +304,72 @@ function agentParts(agents) {
   const others = agents.filter(agent => !isAsking(agent));
   const active = others.filter(agent => !isQuiet(agent)).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
   return [
-    active.length ? el("section", "", el("h2", "", "Agents running", el("span", "", String(active.length))), el("div", "list", ...active.map(agentRow))) : null,
-    doneList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agentRow)),
+    active.length ? section("Agents", active.length, active.map(agentRow)) : null,
+    foldedList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agentRow)),
   ];
+}
+
+const FIRST_ROWS = 8;
+
+function longList(rows) {
+  const rest = el("details", "", el("summary", "", "Show " + (rows.length - FIRST_ROWS) + " more"), ...rows.slice(FIRST_ROWS));
+  rest.dataset.key = "more";
+  return rows.length > FIRST_ROWS ? [...rows.slice(0, FIRST_ROWS), rest] : rows;
+}
+
+function agentsText(agents) {
+  const working = agents.filter(agent => agent.state === "working" && agent.minutes < QUIET_MINUTES).length;
+  if (!working) return "No agent is working now.";
+  return working === 1 ? "1 agent is working now." : working + " agents are working now.";
 }
 
 function homeView(data) {
   const asking = data.agents.filter(isAsking).map(agentRow);
-  if (!data.works.length) return [inboxNotice(data.waiting), heading("Work"),
-    asking.length ? section("you", asking.length, asking) : null, ...agentParts(data.agents),
+  if (!data.works.length) return [heading("Work"), inboxNotice(data.waiting),
+    asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(data.agents),
     el("p", "none", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), ".")];
   if (data.works.length === 1) return workView(data.works[0], data, data.agents);
   const inState = state => data.works.filter(work => !work.error && !work.over && work.state === state);
-  const parked = inState("parked");
   const mine = [...asking, ...inState("active").flatMap(work => work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, work.title)))];
   const open = [...data.works.filter(work => work.error), ...inState("active")];
+  const all = mine.length + data.waiting;
+  const [active, quiet] = agentParts(data.agents);
   return [
+    heading(!all ? "Nothing waits for you" : all === 1 ? "1 thing waits for you" : all + " things wait for you"),
+    el("p", "lead", agentsText(data.agents)),
     inboxNotice(data.waiting),
-    heading("Work"),
-    mine.length ? section("you", mine.length, mine) : el("p", "idle", "Nothing is waiting for you."),
-    ...agentParts(data.agents),
-    open.length ? el("section", "", el("h2", "", "Open", el("span", "", String(open.length))), el("div", "list", ...open.map(workRow))) : null,
-    doneList("parked", "Parked", parked.map(workRow)),
-    doneList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
+    ...longList(mine),
+    el("div", "two", active, open.length ? section("Open works", open.length, open.map(workRow)) : null),
+    quiet,
+    foldedList("parked", "Parked", inState("parked").map(workRow)),
+    foldedList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
   ];
 }
 
+const waitingTasks = data => data.agents.filter(isAsking).length
+  + data.works.filter(work => !work.error && !work.over && work.state === "active").flatMap(work => work.tasks).filter(task => task.group === "you").length;
+
 const RUNNING = "#/running";
 const SCAN_SECONDS = 30;
-const CHECKS = {"no-owner": "No owner", "old-session": "Old session"};
 
-function places() {
-  const place = (name, href) => {
-    const node = link("", href, name);
-    if (href === (location.hash || "#")) node.setAttribute("aria-current", "page");
-    return node;
-  };
-  return el("nav", "places", place("Work", "#"), place("Running", RUNNING), place("Inbox", INBOX));
+const [workPlace, runningPlace, inboxPlace] = document.querySelectorAll(".top a");
+workPlace.href = "#";
+runningPlace.href = RUNNING;
+
+function showPlace(isRunning) {
+  const [here, other] = isRunning ? [runningPlace, workPlace] : [workPlace, runningPlace];
+  here.setAttribute("aria-current", "page");
+  other.removeAttribute("aria-current");
 }
 
+function showCount(place, number) {
+  place.replaceChildren(place.firstChild, ...(number ? [el("span", "", String(number))] : []));
+}
+
+const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
+
 function age(minutes) {
+  if (minutes < 1) return "now";
   const [count, unit] = minutes < 60 ? [minutes, "min"] : minutes < QUIET_MINUTES ? [Math.floor(minutes / 60), "h"]
     : [Math.floor(minutes / QUIET_MINUTES), "day"];
   return count + " " + unit + (unit === "day" && count > 1 ? "s" : "");
@@ -472,62 +517,108 @@ function owner(program) {
   return {terminal: "from a terminal", app: "from an app"}[program.owner] || (program.owner ? "started by " + program.owner : "no owner");
 }
 
-function checkRow(project, program) {
-  const quiet = program.check === "old-session" ? 
-    (program.quiet === null ? "no report since its start " + age(program.minutes) + " ago" : "no report for " + age(program.quiet)) : age(program.minutes);
-  return el("div", "row act", el("span", "", el("span", "name", programName(program)),
-    el("span", "why", [project.name, quiet, size(program.memory)].join(" · "))),
-    el("span", "tag red", "▲ " + CHECKS[program.check]), el("span", "choices", keepButton(program, true), stopButton(project, program)));
+const listed = words => words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words[words.length - 1];
+const capital = text => text[0].toUpperCase() + text.slice(1);
+
+function reason(program) {
+  if (program.check === "old-session") return program.quiet === null ? "No report since its start" : "No report for " + age(program.quiet);
+  return capital(owner(program)) + (program.kept ? ", kept" : "");
 }
 
-function programRow(project, program) {
-  const why = [owner(program), age(program.minutes), program.kept ? "kept" : ""].filter(Boolean).join(" · ");
-  const buttons = program.check ? [] : [program.kept ? keepButton(program, false) : null, stopButton(project, program)].filter(Boolean);
-  return el("div", buttons.length ? "row act" : "row wide", el("span", "", el("span", "name", programName(program)), el("span", "why", why)),
-    el("span", "tag quiet", size(program.memory)), buttons.length ? el("span", "choices", ...buttons) : null);
+const KINDS = {agent: "Agent", service: "Service", other: "Other"};
+const FILTERS = [["all", "Everything", () => true], ["check", "Forgotten", row => row.program.check], ["agent", "Agents", row => row.program.kind === "agent"],
+  ["service", "Services", row => row.program.kind === "service"], ["other", "Other", row => row.program.kind === "other"]];
+const COLUMNS = [
+  ["Name", row => row.program.name.toLowerCase()], ["Project", row => row.project.name.toLowerCase(), "wide"], ["Type", row => row.program.kind, "wide"],
+  ["Port", row => row.program.ports[0] || 0, "wide number"], ["Why", null], ["On for", row => row.program.minutes, "wide number"],
+  ["Memory", row => row.program.memory, "number"], ["", null],
+];
+const table = {filter: "all", project: "", column: "Memory", up: false, data: null};
+
+function showTable(change) {
+  Object.assign(table, change);
+  draw(runningView(table.data));
 }
 
-function smallPrograms(project, programs) {
-  const node = el("details", "", el("summary", "", count(programs.length, "program") + " without a port"),
-    ...programs.map(program => programRow(project, program)));
-  node.dataset.key = "small " + project.name;
+function headCell([name, value, className = ""]) {
+  const node = el("th", className);
+  node.scope = "col";
+  if (!value) {
+    node.append(name);
+    return node;
+  }
+  const isSorted = table.column === name;
+  const sort = button(name + (isSorted ? table.up ? " ↑" : " ↓" : ""), () => showTable({column: name, up: isSorted ? !table.up : !className.includes("number") && name !== "Memory"}));
+  sort.dataset.key = "sort " + name;
+  if (isSorted) node.setAttribute("aria-sort", table.up ? "ascending" : "descending");
+  node.append(sort);
   return node;
 }
 
-function projectPart(project, most) {
-  const of = kind => project.programs.filter(program => program.kind === kind);
-  const small = of("other").filter(program => !program.check && !program.kept);
-  const counts = [count(of("agent").length, "agent"), count(of("service").length, "service"), of("other").length ? of("other").length + " other" : ""];
-  const memory = el("i");
-  memory.style.width = Math.max(2, 100 * project.memory / most) + "%";
-  const node = el("details", "list project",
-    el("summary", "row wide", el("span", "", el("span", "name", project.name), el("span", "why", counts.filter(Boolean).join(" · "))),
-      el("span", "tag quiet", size(project.memory)), el("span", "bar", memory)),
-    ...project.programs.filter(program => !small.includes(program)).map(program => programRow(project, program)),
-    small.length ? smallPrograms(project, small) : null);
-  node.dataset.key = "project " + project.name;
-  return node;
+function programRow({project, program}) {
+  const why = reason(program);
+  const isService = program.kind === "service";
+  const details = [project.name, isService ? program.ports.join(", ") : "", program.check ? why : KINDS[program.kind], age(program.minutes)];
+  return el("tr", "", el("td", "", program.name, el("small", "", details.filter(Boolean).join(" · "))),
+    el("td", "wide soft", project.name), el("td", "wide soft", KINDS[program.kind]),
+    el("td", "wide number soft", isService ? program.ports.join(", ") : ""), el("td", "wide " + (program.check ? "red" : "soft"), why),
+    el("td", "wide number soft", age(program.minutes)), el("td", "number", size(program.memory)),
+    el("td", "", el("div", "choices", program.check || program.kept ? keepButton(program, !program.kept) : null, stopButton(project, program))));
+}
+
+function groupRows(name, rows) {
+  if (!rows.length) return [];
+  const value = COLUMNS.find(([column]) => column === table.column)[1];
+  const order = (a, b) => (value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0) * (table.up ? 1 : -1);
+  const title = el("th", "", name, el("span", "", String(rows.length)));
+  title.colSpan = COLUMNS.length;
+  title.scope = "rowgroup";
+  return [el("tr", "group", title), ...rows.sort(order).map(programRow)];
+}
+
+function filterBar(rows, projects) {
+  const buttons = FILTERS.filter(([key, , matches]) => key === table.filter || key === "all" || rows.some(matches)).map(([key, name]) => {
+    const node = button(name, () => showTable({filter: key}));
+    node.dataset.key = "filter " + key;
+    node.setAttribute("aria-pressed", String(key === table.filter));
+    return node;
+  });
+  const names = projects.map(project => project.name);
+  const select = el("select", "", new Option("All projects", ""), ...names.map(name => new Option(name, name)));
+  select.setAttribute("aria-label", "Project");
+  select.dataset.key = "project";
+  select.value = table.project;
+  select.addEventListener("change", () => showTable({project: select.value}));
+  return el("div", "filters", ...buttons, select);
 }
 
 function runningView(data) {
-  findRestarts(data);
-  const checks = data.projects.flatMap(project => project.programs.filter(program => program.check).map(program => [project, program]));
-  checks.sort(([, a], [, b]) => b.minutes - a.minutes);
+  if (data !== table.data) findRestarts(data);
+  table.data = data;
+  if (!data.projects.some(project => project.name === table.project)) table.project = "";
+  const all = data.projects.flatMap(project => project.programs.map(program => ({project, program})));
+  const forgotten = all.filter(row => row.program.check).length;
+  const of = kind => all.filter(row => row.program.kind === kind).length;
   const memory = data.projects.reduce((sum, project) => sum + project.memory, 0);
-  const title = heading(size(memory));
-  title.classList.add("total");
-  const time = new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
-  const most = Math.max(1, ...data.projects.map(project => project.memory));
+  const counts = [count(of("agent"), "agent"), count(of("service"), "service"), count(of("other"), "other program")].filter(Boolean);
+  const matches = FILTERS.find(([key]) => key === table.filter)[2];
+  const rows = all.filter(row => matches(row) && (!table.project || row.project.name === table.project));
+  const small = row => row.program.kind === "other" && !row.program.check && !row.program.kept && table.filter !== "other";
+  const hidden = rows.filter(small).length;
   const notices = [runningProblem, ...restarts.map(restartText)].filter(Boolean).map(text => el("p", "notice offline", text));
   const alerts = notices.length ? el("div", "stay", ...notices) : null;
   if (alerts) alerts.setAttribute("role", "alert");
+  const more = button("Show " + count(hidden, "program") + " without a port", () => showTable({filter: "other"}));
+  more.className = "more";
+  more.dataset.key = "filter other";
   return [
-    places(), alerts, title,
-    el("p", "count", "in " + (count(data.projects.length, "project") || "0 projects") + " on this computer · checked at " + time),
-    checks.length ? el("section", "blocked", el("h2", "", "Look at these", el("span", "", String(checks.length))),
-      el("div", "list", ...checks.map(([project, program]) => checkRow(project, program)))) : el("p", "idle", "Nothing here needs a check."),
-    data.projects.length ? el("section", "", el("h2", "", "Projects", el("span", "", String(data.projects.length))),
-      ...data.projects.map(project => projectPart(project, most))) : el("p", "none", "No program runs in the folder of a project."),
+    alerts, heading(!forgotten ? "Nothing looks forgotten" : forgotten === 1 ? "1 program looks forgotten" : forgotten + " programs look forgotten"),
+    el("p", "lead", all.length ? size(memory) + " in use by " + listed(counts) + "." : "No program runs in the folder of a project."),
+    all.length ? filterBar(all, data.projects) : null,
+    rows.length ? el("table", "programs", el("thead", "", el("tr", "", ...COLUMNS.map(headCell))),
+      el("tbody", "", ...groupRows("Look forgotten", rows.filter(row => row.program.check)), ...groupRows("In use", rows.filter(row => !row.program.check && !small(row))))) : null,
+    all.length && !rows.length ? el("p", "none", "No program matches this filter.") : null,
+    hidden ? more : null,
   ];
 }
 
@@ -652,7 +743,7 @@ function problem(text) {
   return [link("back", "#", "‹ All work"), el("p", "none", text)];
 }
 
-let shown = {key: null, body: null};
+let shown = {key: null, body: null, content: null};
 let turn = 0;
 let quietUntil = 0;
 const isQuiet = () => Date.now() < quietUntil;
@@ -691,32 +782,45 @@ async function refresh() {
   offline.innerHTML = stopped;
   if (shown.key === key && shown.body === body && !isRunning) return;
   const data = JSON.parse(body);
+  showCount(workPlace, data.works ? waitingTasks(data) : 0);
+  showCount(runningPlace, data.projects ? data.projects.flatMap(project => project.programs).filter(program => program.check).length : 0);
+  showCount(inboxPlace, data.waiting);
+  const content = task ? JSON.stringify({...data, waiting: 0}) : body;
+  if (shown.key === key && shown.content === content && !isRunning) {
+    shown.body = body;
+    return;
+  }
   let parts;
   if (status === 401) parts = [heading("Sign in to senpai"), el("p", "none", data.error)];
-  else if (isRunning) parts = status === 200 ? runningView(data) : [places(), heading("Running"), el("p", "none", data.error)];
+  else if (isRunning) parts = status === 200 ? runningView(data) : [heading("Running"), el("p", "none", data.error)];
   else if (status !== 200) parts = problem(data.error);
   else if (task) parts = taskView(data);
-  else if (!work) parts = [places(), ...homeView(data)];
+  else if (!work) parts = homeView(data);
   else {
     const found = data.works.find(entry => entry.id === work);
     parts = found ? workView(found, data, data.agents.filter(agent => agent.work?.id === work)) : problem("There is no work with the id " + work + ".");
   }
   const moved = shown.key !== key;
   const first = shown.key === null;
-  const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
-  const focused = moved ? null : document.activeElement?.closest?.("[data-key]")?.dataset.key;
-  shown = {key, body};
+  shown = {key, body, content};
+  showPlace(isRunning);
   app.parentElement.classList.toggle("sketch", Boolean(data.sketch));
-  app.replaceChildren(...parts.filter(Boolean));
+  draw(parts, moved);
   app.querySelectorAll(".diagram").forEach(drawDiagram);
-  for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
-  const again = focused && [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
-  if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
   const title = app.querySelector("h1");
   document.title = (title ? title.textContent + " · " : "") + "senpai";
   if (!moved) return;
   scrollTo(0, scrolls.get(key) || 0);
   if (!first && title) title.focus({preventScroll: true});
+}
+
+function draw(parts, moved = false) {
+  const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
+  const focused = moved ? null : document.activeElement?.closest?.("[data-key]")?.dataset.key;
+  app.replaceChildren(...parts.filter(Boolean));
+  for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
+  const again = focused && [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
+  if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
 }
 
 history.scrollRestoration = "manual";

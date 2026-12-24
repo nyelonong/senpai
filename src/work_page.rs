@@ -23,7 +23,7 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, inbox_path: &str) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_NONCE__", &nonce).into_bytes();
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("", inbox_path)).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_NONCE__", &nonce).into_bytes();
     let policy = format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'");
     html::respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
 }
@@ -42,8 +42,8 @@ pub(crate) fn serve_works(request: tiny_http::Request, waiting: usize) {
     reply(request, answer, 500);
 }
 
-pub(crate) fn serve_task(request: tiny_http::Request, work: &str, task: &str, file_token: &str) {
-    reply(request, task_page(work, task, file_token), 404);
+pub(crate) fn serve_task(request: tiny_http::Request, work: &str, task: &str, file_token: &str, waiting: usize) {
+    reply(request, task_page(work, task, file_token).map(|page| page.with("waiting", waiting)), 404);
 }
 
 pub(crate) fn serve_file(request: tiny_http::Request, path: &[&str]) {
@@ -57,8 +57,8 @@ pub(crate) fn serve_file(request: tiny_http::Request, path: &[&str]) {
     }
 }
 
-pub(crate) fn serve_running(request: tiny_http::Request) {
-    reply(request, running::list(), 500);
+pub(crate) fn serve_running(request: tiny_http::Request, waiting: usize) {
+    reply(request, running::list().map(|programs| programs.with("waiting", waiting)), 500);
 }
 
 pub(crate) fn serve_keep(request: tiny_http::Request, body: &[u8]) {

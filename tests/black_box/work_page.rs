@@ -99,6 +99,10 @@ fn open_prints_the_address_of_the_page() {
         assert_eq!(page.get(name).status, 200, "{name}");
     }
     assert_eq!(page.get("vendor/missing.js").status, 404);
+    page.desk.ok(&["task", "add", "Draw it"]);
+    for path in ["api/works", "api/works/build-with-ai/1"] {
+        assert_eq!(page.get(path).json()["waiting"], json!(0), "the menu shows the inbox on {path}");
+    }
     for path in ["/work/", "/wrong/work/", "/wrong/api/works", "/wrong/vendor/mermaid.min.js"] {
         assert_eq!(get(&format!("{}{path}", page.host())).status, 404, "{path}");
     }

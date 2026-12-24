@@ -1347,7 +1347,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         }
         (tiny_http::Method::Get, ["api", "works", work, task]) => {
             service.keep_running();
-            work_page::serve_task(request, work, task, &service.file_token);
+            let waiting = service.lock().items.len();
+            work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
         (tiny_http::Method::Get, ["api", "open"]) => {
             service.work_page_seen();
@@ -1371,7 +1372,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         }
         (tiny_http::Method::Get, ["api", "running"]) => {
             service.keep_running();
-            work_page::serve_running(request);
+            let waiting = service.lock().items.len();
+            work_page::serve_running(request, waiting);
         }
         (tiny_http::Method::Post, ["api", "running", "keep"]) => match read_answer(&mut request) {
             Ok(body) => work_page::serve_keep(request, &body),

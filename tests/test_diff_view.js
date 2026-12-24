@@ -807,15 +807,19 @@ test('render keeps every file field the diff view reads', () => {
   assert.equal(JSON.stringify(state.files[0]), JSON.stringify(file));
 });
 
-function draftPage(kept, url = '/one/') {
-  const ui = {'review-comment': {value: ''}};
-  const state = {threads: [], nextThreadId: 1};
+function draftPage(kept, {url = '/one/', hasMenu = true} = {}) {
+  const ui = {'review-comment': {value: ''}, overlay: {hidden: true}};
+  const state = {threads: [], nextThreadId: 1, data: {}, dialog: null, submitted: false};
+  const calls = [];
   const localStorage = new Proxy({getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)},
     {ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({enumerable: true, configurable: true})});
-  const context = {state, DRAFTS: 'senpai-draft ', DRAFT_DAYS: 7, draftKey: 'senpai-draft ' + url, el: id => ui[id], localStorage};
+  const context = {state, DRAFTS: 'senpai-draft ', DRAFT_DAYS: 7, DECIDED: 'decided', draftKey: 'senpai-draft ' + url, el: id => ui[id], localStorage,
+    sessionStorage: {setItem: () => calls.push('session')}, document: {querySelector: () => hasMenu}, calls,
+    closeDialog() { state.dialog = null; }, say() { calls.push('say'); }, showThreads() { calls.push('show'); },
+    unresolvedThreads: () => state.threads.filter(thread => !thread.resolved), approve() { calls.push('ask'); }, sendDecision: decision => calls.push(decision)};
   vm.createContext(context);
-  vm.runInContext(['keepDraft', 'readDraft', 'useDraft', 'restoreDraft', 'dropDraft', 'dropOldDrafts'].map(pageFunction).join('\n'), context);
-  return {context, state, ui};
+  vm.runInContext(['draftStore', 'onDraftChange', 'approveNow', 'keepDraft', 'readDraft', 'useDraft', 'restoreDraft', 'dropDraft', 'dropOldDrafts'].map(pageFunction).join('\n'), context);
+  return {context, state, ui, calls};
 }
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -833,7 +837,7 @@ test('unsent comments come back in the same review only', () => {
   assert.equal(again.state.nextThreadId, 5);
   assert.equal(again.ui['review-comment'].value, 'Almost there');
 
-  const other = draftPage(kept, '/two/');
+  const other = draftPage(kept, {url: '/two/'});
   other.context.restoreDraft();
   assert.equal(other.state.threads.length, 0);
 
@@ -848,6 +852,42 @@ test('a damaged draft leaves an empty review', () => {
     assert.equal(state.threads.length, 0, text);
     assert.equal(ui['review-comment'].value, '', text);
   }
+});
+
+test('a comment from another tab ends an open question and blocks the approval', () => {
+  const {context, state, calls} = draftPage(new Map());
+  const newValue = JSON.stringify({threads: [{id: 1, resolved: false, text: 'Fix this', target: {scope: 'line'}}], comment: ''});
+  state.dialog = [];
+  context.onDraftChange({key: 'senpai-draft /one/', newValue});
+  assert.equal(state.dialog, null);
+  assert.equal(state.threads.length, 1);
+  context.approveNow();
+  assert.deepEqual(calls, ['say', 'show', 'ask']);
+
+  const early = draftPage(new Map());
+  early.state.data = null;
+  early.context.onDraftChange({key: 'senpai-draft /one/', newValue});
+  assert.equal(early.state.threads.length, 1);
+  assert.deepEqual(early.calls, []);
+});
+
+test('a decision ends the review in the other tabs', () => {
+  const kept = new Map();
+  const {context, state, ui} = draftPage(kept);
+  context.onDraftChange({key: 'senpai-draft /two/', newValue: 'decided'});
+  assert.equal(state.submitted, false);
+  context.onDraftChange({key: 'senpai-draft /one/', newValue: 'decided'});
+  assert.ok(state.submitted && !ui.overlay.hidden);
+  context.keepDraft();
+  assert.equal(kept.size, 0);
+});
+
+test('without the menu a draft stays in its tab', () => {
+  const kept = new Map();
+  const {context, calls} = draftPage(kept, {hasMenu: false});
+  context.keepDraft();
+  assert.equal(kept.size, 0);
+  assert.deepEqual(calls, ['session']);
 });
 
 test('only old and damaged drafts are removed', () => {

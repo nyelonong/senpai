@@ -751,11 +751,19 @@ async function sendDecision(decision) {
 // open comment would approve without a word about it.
 const DRAFTS = "senpai-draft ";
 const DRAFT_DAYS = 7;
+const DECIDED = "decided";
 const draftKey = DRAFTS + boot.url;
 
+// Without the menu, the address changes with each review or service, and
+// nothing would remove a lasting draft there.
+function draftStore() {
+  return document.querySelector(".top") ? localStorage : sessionStorage;
+}
+
 function keepDraft() {
+  if (state.submitted) return;
   try {
-    localStorage.setItem(draftKey, JSON.stringify({threads: state.threads, comment: el("review-comment").value, saved: Date.now()}));
+    draftStore().setItem(draftKey, JSON.stringify({threads: state.threads, comment: el("review-comment").value, saved: Date.now()}));
   } catch {}
 }
 
@@ -777,11 +785,30 @@ function useDraft(text) {
 }
 
 function restoreDraft() {
-  try { useDraft(localStorage.getItem(draftKey)); } catch {}
+  try { useDraft(draftStore().getItem(draftKey)); } catch {}
 }
 
 function dropDraft() {
-  try { localStorage.removeItem(draftKey); } catch {}
+  try {
+    draftStore().setItem(draftKey, DECIDED);
+    draftStore().removeItem(draftKey);
+  } catch {}
+}
+
+function onDraftChange(event) {
+  if (event.key !== draftKey || !event.newValue || state.submitted) return;
+  if (event.newValue === DECIDED) {
+    state.submitted = true;
+    closeDialog();
+    el("overlay").hidden = false;
+    return;
+  }
+  useDraft(event.newValue);
+  if (state.dialog) {
+    closeDialog();
+    say("The comments changed in another tab. Read them, then decide again.", "warn");
+  }
+  if (state.data) showThreads();
 }
 
 function dropOldDrafts() {
@@ -2744,15 +2771,20 @@ function approve() {
   confirmApprove();
 }
 
+function approveNow() {
+  if (unresolvedThreads().length) approve();
+  else sendDecision("approve");
+}
+
 function confirmApprove() {
   const carried = resolvedThreads().length + (reviewText() ? 1 : 0);
-  if (!carried) { sendDecision("approve"); return; }
+  if (!carried) { approveNow(); return; }
   openDialog(
     "Approve with " + countOf(carried, "note") + "?",
     "The agent gets your comments as notes, and the review is approved.",
     [
       {label: "Back", run: () => {}},
-      {label: "Approve", primary: true, run: () => { sendDecision("approve"); }},
+      {label: "Approve", primary: true, run: approveNow},
     ]);
 }
 
@@ -2962,11 +2994,7 @@ window.addEventListener("pagehide", () => {
   } catch (ignored) {}
 });
 
-window.addEventListener("storage", (event) => {
-  if (event.key !== draftKey || !event.newValue || !state.data) return;
-  useDraft(event.newValue);
-  showThreads();
-});
+window.addEventListener("storage", onDraftChange);
 
 dropOldDrafts();
 restoreDraft();

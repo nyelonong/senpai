@@ -309,7 +309,7 @@ with nothing waiting.
 ```
 
 - **Same contract.** `review` still blocks and returns the same JSON and exit codes. The client still fingerprints, rechecks and writes the ledger; the service only queues, shows and relays. If it dies or is stopped, the review fails with exit 2 and nothing is approved.
-- **Withdrawal.** A client that ends early (interrupt, timeout, killed) withdraws its item. Closing a review tab does not: the item stays until you decide, within the usual `HTML_REVIEW_LIFETIME` and `HTML_REVIEW_IDLE` page limits.
+- **Withdrawal.** A client that ends early (interrupt, timeout, killed) withdraws its item. Closing a review tab does not, and at the [fixed address](#an-address-that-stays-the-same) the browser keeps your unsent comments for 7 days: the item stays until you decide, within the usual `HTML_REVIEW_LIFETIME` and `HTML_REVIEW_IDLE` page limits.
 - **Attention.** A new item opens the inbox in the browser, or shows a macOS notification when the inbox is already open. `HTML_REVIEW_NO_BROWSER=1` turns both off. Inside Rex it opens in a split instead (see below).
 - **`ask`.** Prints `{"version": "1", "question_id": N, "option": …, "text": …}`. Exit 0 answered, 1 dismissed, 2 error or `TASK_REVIEW_TIMEOUT`. No ledger is written.
 - **One-off page.** `SENPAI_INBOX=0` gives each review its own page and server, as before the inbox.
@@ -436,7 +436,8 @@ Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/
 ### The programs that run now
 
 **Running** on the page shows the programs that run in the folder of a Git repository: the agents,
-the services with their ports, their age and the memory they use. It needs macOS for now.
+the services with their ports, their age and the memory they use. Filter the table by type or
+project, and click the name of a column to sort by it. It needs macOS for now.
 
 - senpai reads the processes only while you look at **Running**: when it opens, and then every 30
   seconds. Nothing scans while the page is closed or hidden.
@@ -444,10 +445,13 @@ the services with their ports, their age and the memory they use. It needs macOS
   it. A worktree counts for its main checkout. Each process counts once.
 - The page gets the name of a program and its ports, never its arguments, because they can hold a
   password.
-- **No owner** marks a program whose terminal, app or agent has ended. One without a port gets an
+
+**Look forgotten** lists two kinds of program, and **Why** gives the reason:
+
+- **No owner**: a program whose terminal, app or agent has ended. One without a port gets an
   hour first, because browsers and tests leave small helpers that end by themselves. A service that `launchd` runs in such a folder looks
   the same to senpai, so use **Keep** for it.
-- **Old session** marks an agent that sent no report for 3 days; without any report its start counts.
+- **No report**: an agent that sent no report for 3 days; without any report its start counts.
   It needs [the hooks above](#the-agents-that-run-now); give them to each kind of agent that you use,
   or one without them is marked 3 days after its start. Another number goes into the global config:
 
@@ -456,7 +460,7 @@ the services with their ports, their age and the memory they use. It needs macOS
     old_session_days: 7
   ```
 
-- **Keep** takes the mark away, and **Stop keeping** in the list of the project brings it back. A
+- **Keep** moves a program to **In use**, and **Stop keeping** there brings it back. A
   service is kept by its name, ports and project, so also after a restart. An agent or a program
   without a port is kept until it ends. The list is `kept.json` in the senpai folder.
 - **Stop** asks a program to end (`SIGTERM`), after you confirm its name, ports and project. If it
