@@ -27,7 +27,7 @@ const WORK_HELP: &str = "usage: senpai work {new,set,park,resume,close,list,log}
 Keep the tasks of each piece of work in senpai's private folder.
 
   new TITLE [--goal TEXT] [--repo DIR]... [--label TEXT]
-                                   create a piece of work and print its id
+                                   create a piece of work; prints {\"work\": ID}
   set ID [--title TEXT] [--goal TEXT]
   park ID --note TEXT              put it aside, with the reason
   resume ID                        make a parked or closed work active again
@@ -51,11 +51,11 @@ const TASK_HELP: &str = "usage: senpai task {add,set,sketch,attach,list} ... [--
 
 Change or list the tasks of one piece of work. --work defaults to SENPAI_WORK.
 
-  add NAME [FIELD]...              print the id of the new task
+  add NAME [FIELD]...              add a task; prints {\"work\": ID, \"task\": N}
   set ID [--name NAME] [FIELD]...  change a task
-  sketch ID FILE                   save its sketch; - reads stdin
+  sketch ID FILE                   save its sketch, Markdown with mermaid; - reads stdin
   attach ID FILE...                copy mockups or proof into it
-  list [--json]                    every task and its status
+  list [--json]                    every task, its status and its next step
 
 fields: --status S, --waits W, --note TEXT, --next TEXT
 
@@ -133,7 +133,7 @@ impl Arguments {
 
 pub(crate) fn check_work_id(id: &str) -> Outcome<()> {
     if slug(id).as_deref() != Some(id) {
-        return Err(format!("{id:?} is not a work id"));
+        return Err(format!("{id:?} is not a work id; give the id alone, such as shop-checkout"));
     }
     Ok(())
 }
@@ -522,12 +522,16 @@ impl Work {
     }
 
     fn list_line(&self, tasks: &[(u32, Task)]) -> String {
+        format!("{}  {}\n", self.id, self.headline(tasks))
+    }
+
+    fn headline(&self, tasks: &[(u32, Task)]) -> String {
         let state = match self.state().as_str() {
             "active" => String::new(),
             "closed" => format!(", closed: {}", self.text("outcome").unwrap_or_default()),
             state => format!(", {state}: {}", self.text("note").unwrap_or_default()),
         };
-        format!("{}  {}{state}\n", self.id, self.progress(tasks))
+        self.progress(tasks) + &state
     }
 
     fn changed(&self, task: u32) -> Value {
@@ -984,11 +988,14 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
         let values = tasks.iter().map(|(id, task)| work.task_value(*id, task).map(Value::Object)).collect::<Outcome<Vec<_>>>()?;
         return Ok(Reply::Json(Value::Object(work.summary(&tasks).with("tasks", values))));
     }
-    let mut text = work.progress(&tasks) + "\n";
+    let mut text = work.headline(&tasks) + "\n";
     for (id, task) in &tasks {
         let waits = task.waits.as_ref().map(|waits| format!(" for {waits}")).unwrap_or_default();
         let note = task.note.as_ref().map(|note| format!(" ({note})")).unwrap_or_default();
         text.push_str(&format!("{id:>4}  {}{waits}  {}{note}\n", task.status, task.name));
+        if let Some(next) = &task.next {
+            text.push_str(&format!("      next: {next}\n"));
+        }
     }
     Ok(Reply::Text(text))
 }

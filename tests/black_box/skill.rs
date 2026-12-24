@@ -18,6 +18,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("remove_keeps_foreign_links", remove_keeps_foreign_links),
     ("missing_home_or_source_is_an_error", missing_home_or_source_is_an_error),
     ("the_built_in_skill_is_kept_in_senpais_home", the_built_in_skill_is_kept_in_senpais_home),
+    ("the_skill_and_the_help_name_every_command", the_skill_and_the_help_name_every_command),
     ("the_skills_guide_example_passes_preflight", the_skills_guide_example_passes_preflight),
 ];
 
@@ -200,6 +201,22 @@ fn state_of(run: &Run, agent: &str) -> String {
 
 fn source() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/senpai")
+}
+
+fn the_skill_and_the_help_name_every_command() {
+    let help = |args: &[&str]| run(&mut senpai(args)).stdout;
+    let skill = read(&source().join("SKILL.md"));
+    let overview = help(&["--help"]);
+    for command in ["review", "commit", "work", "task", "session", "open", "inbox", "tui", "ask", "install", "skill", "serve"] {
+        assert!(overview.lines().any(|line| line.starts_with(&format!("  {command} "))), "{command} is not in senpai --help");
+    }
+    for group in ["work", "task", "session"] {
+        let text = help(&[group, "--help"]);
+        let actions = text.split_once('{').and_then(|(_, rest)| rest.split_once('}')).expect("the usage lists the actions").0;
+        for action in actions.split(',') {
+            assert!(skill.contains(&format!("senpai {group} {action}")), "SKILL.md does not name `senpai {group} {action}`");
+        }
+    }
 }
 
 /// The one ```json block in SKILL.md that holds `"version": 1`.

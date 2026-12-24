@@ -347,6 +347,15 @@ senpai task list
 - Commands can run at the same time; each waits for the one before it.
 - `work list` and `task list` take `--json`. Exit 2 means that the command refused
   or failed; when the message says that a change is saved, do not repeat it.
+- `work new --goal TEXT` or `work set ID --goal TEXT` says when the work is finished.
+  `work park ID --note TEXT` puts it aside, `work close ID --outcome done|dropped` ends it, and
+  `work resume ID` makes it active again. `done` needs a work without open tasks, and
+  `dropped` needs a `--note`. A closed work takes no changes.
+- `work.max_active` in the global config limits the active works, and `work.close_questions`
+  asks for one `--answer` each when a work closes. The answers are in `log.jsonl`. Both are
+  refused in a `.workbench.yaml`.
+- `work.yaml` can hold keys of your own. senpai keeps them, and refuses a change that it
+  cannot make without touching them.
 - An attachment can be up to 20 MiB, and its content stays in the history.
 
 `senpai open` opens the page with your work and its tasks and prints
@@ -399,9 +408,9 @@ is decided, here or in the browser. Press `?` for all keys.
 
 ## Agent skill
 
-`skills/senpai/SKILL.md` teaches coding agents to use senpai: when to run a
-review, the guide format, waiting and recovery, acting on the decision, and
-verify/consume. When a review runs and which model runs it is your workflow's
+`skills/senpai/SKILL.md` teaches coding agents to use senpai: works, tasks, sketches
+and sessions, when to run a review, the guide format, waiting and recovery, acting on
+the decision, and verify/consume. When a review runs and which model runs it is your workflow's
 policy, not this skill's.
 
 `senpai install` sets up both the Git hooks and this skill. To manage only the skill:

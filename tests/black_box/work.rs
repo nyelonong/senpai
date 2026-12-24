@@ -44,6 +44,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_form_that_cannot_be_changed_safely_is_refused_without_a_log_entry", a_form_that_cannot_be_changed_safely_is_refused_without_a_log_entry),
     ("no_place_for_a_config_means_no_rules", no_place_for_a_config_means_no_rules),
     ("a_damaged_task_blocks_no_new_work_and_no_drop", a_damaged_task_blocks_no_new_work_and_no_drop),
+    ("the_list_says_what_comes_next_and_that_a_work_is_parked", the_list_says_what_comes_next_and_that_a_work_is_parked),
     ("help_and_usage_errors", help_and_usage_errors),
 ];
 
@@ -703,6 +704,16 @@ fn a_damaged_task_blocks_no_new_work_and_no_drop() {
     let done = run(&mut desk.command(&["work", "close", "build-with-ai", "--outcome", "done"]));
     assert_eq!(done.code, EXIT_ERROR);
     assert_eq!(run(&mut desk.command(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Broken"])).code, EXIT_OK);
+}
+
+fn the_list_says_what_comes_next_and_that_a_work_is_parked() {
+    let desk = Desk::new();
+    desk.ok(&["task", "add", "One", "--status", "doing", "--next", "Check the balance"]);
+    desk.ok(&["work", "park", "build-with-ai", "--note", "Later"]);
+    let text = run(&mut desk.command(&["task", "list"])).stdout;
+    assert_eq!(text, "Build with AI: 0 of 1 done, parked: Later\n   1  doing  One\n      next: Check the balance\n");
+    let whole = run(desk.command(&["task", "list"]).env("SENPAI_WORK", "{\"work\": \"build-with-ai\"}"));
+    assert!(whole.stderr.contains("such as shop-checkout"), "{whole:?}");
 }
 
 fn help_and_usage_errors() {

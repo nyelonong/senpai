@@ -124,7 +124,19 @@ pub fn subcommands() -> Vec<Subcommand> {
 
 pub const PROG: &str = "senpai";
 const DESCRIPTION: &str =
-    "Run a pre-commit review through the configured reviewer and record a verifiable approval.";
+    "Keep the tasks of your work, and get a verifiable human approval of a plan or a diff.";
+const SERVICE_COMMANDS: [(&str, &str); 10] = [
+    ("work", "create, list, park or close a piece of work, and write to its log"),
+    ("task", "add, change or list the tasks of a work, with sketches and files"),
+    ("session", "remember which task an agent session works on"),
+    ("open", "open the page with your work and its tasks"),
+    ("inbox", "open the page with the waiting reviews"),
+    ("tui", "show the waiting reviews in the terminal"),
+    ("ask", "ask the person one question in the inbox"),
+    ("install", "set up the Git hooks and the agent skill"),
+    ("skill", "manage only the agent skill"),
+    ("serve", "run or stop the local service"),
+];
 
 #[derive(Debug, Default)]
 pub struct Args {
@@ -175,6 +187,10 @@ fn help_text(sub: Option<&Subcommand>) -> String {
             out.push_str(&format!("{DESCRIPTION}\n\npositional arguments:\n"));
             for s in subcommands() {
                 out.push_str(&format!("  {:<12} {}\n", s.name, s.help));
+            }
+            out.push_str("\nwork, pages and setup (each has its own --help):\n");
+            for (name, help) in SERVICE_COMMANDS {
+                out.push_str(&format!("  {name:<12} {help}\n"));
             }
             out.push_str("\noptions:\n  -h, --help   show this help message and exit\n");
         }

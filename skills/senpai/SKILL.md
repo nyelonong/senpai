@@ -1,9 +1,93 @@
 ---
 name: senpai
-description: Obtain fingerprint-bound human approval of a technical plan or the actual working-tree diff with senpai. Use only when the user requests a plan, document or diff review.
+description: Keep the tasks, sketches and next step of a piece of work, record which task this session does, show everything on one page, and get human approval of a plan or a diff. Use when the user asks to track, continue, pause or finish work, to see its tasks or a design before the code, or to prepare for a new session, and when SENPAI_WORK is set or a hook names a senpai task. For a review, use only when the user requests a plan, document or diff review.
 ---
 
-# senpai review
+# senpai
+
+| The user wants | Use |
+| --- | --- |
+| to track work, know what is left, or pause or end it | Work and tasks |
+| to see a design before you write code | `senpai task sketch`, then `senpai open` |
+| to clear this session, or to continue in a new one | Sessions |
+| to approve a plan document or a diff | Review. Only on request |
+
+A sketch on the page asks for a yes in chat. It is not a review, and a yes in chat
+never replaces a review that the user requested.
+
+`senpai` is the installed binary (`command -v senpai`). `senpai work --help`,
+`senpai task --help` and `senpai session --help` print every option.
+
+# Work and tasks
+
+A work is one goal with an end. A task is one result inside it. senpai keeps both in a
+private folder, never in the repository, so do not write a second task list in a file there.
+
+Run `senpai work list` first. To continue a work, run `senpai task list --work ID`: it prints
+each task and its next step. Create one only when none fits:
+
+```sh
+senpai work new "Shop checkout" --goal "A buyer can pay by card" --repo "$PWD"   # {"work": "shop-checkout"}
+senpai task add "Pay by card" --work shop-checkout                              # {"work": "shop-checkout", "task": 1}
+senpai task set 1 --work shop-checkout --status doing --next "Validate the card number"
+senpai task sketch 1 sketch.md --work shop-checkout        # - reads stdin
+senpai task attach 1 after.png --work shop-checkout        # a mockup or proof
+senpai task list --work shop-checkout
+senpai work log "Tested with the sandbox bank" --work shop-checkout
+```
+
+- Pass only the id, `shop-checkout`, to `--work`. Without `--work`, `SENPAI_WORK` counts.
+- Change the status when the state changes, not at the end: `todo`, `doing`, `waiting`,
+  `blocked`, `later` or `done`. `done` means that its check passed.
+- `waiting` needs `--waits`: a name, `me`, or `task 2`. **`me` is the user who reads the page,
+  never you.** Use it when a person or another task must act first, with `--note` for what they
+  must do. `blocked` is for a fault or a missing thing, and needs `--note` with the reason.
+- `--next` is the first action of the next session, written for somebody who knows nothing of
+  this one. A result or a decision that must stay belongs in `senpai work log`. To read the
+  log, open `log.jsonl` in the `path` that `senpai work list --json` prints for the work.
+- `--goal` says in one line when the work is finished. For something outside the goal, propose
+  a new work to the user. Set a task that the goal can do without to `later`.
+- A sketch is one screen of Markdown: a mermaid diagram and a few points, below 60 lines. Give
+  each task its own sketch. Set the task to `waiting --waits me` until the user says yes, then
+  back to `doing`, and log the decision.
+- `task add` and `task set` take the same fields. A new status drops the old `--waits` and `--note`.
+
+End or pause a work only when the user decided it:
+
+```sh
+senpai work park shop-checkout --note "Waits for the bank"
+senpai work resume shop-checkout
+senpai work close shop-checkout --outcome done                          # no open task is left
+senpai work close shop-checkout --outcome dropped --note "Too expensive"
+senpai work set shop-checkout --goal "A buyer can pay by card or transfer"
+```
+
+- Leave the tasks as they are when you park a work, and do not continue them until it is resumed.
+- When a command is refused because too many works are active, show the user that list and ask
+  which one to close or park. Do not choose, and do not hide the new work in another one.
+- When `close` asks questions, get each `--answer` from the user or from a check that you ran.
+  Never guess one.
+
+`senpai open` shows the works, tasks and sketches to the user. Run it once: an open page
+updates itself. When the user asks for the address again, `HTML_REVIEW_NO_BROWSER=1 senpai open`
+prints it and opens nothing.
+
+# Sessions
+
+`senpai session set shop-checkout --task 1` records the task of this session. Where
+the hooks are set up, a new start, a clear or a compaction then gives you the task back. Run it
+when you start a task or change to another one. `senpai session show` prints what is recorded.
+
+Before the user clears the session or moves to a new one:
+
+1. Make the status and `--next` of the task true, and log the results that must stay.
+2. Run `senpai session set WORK --task N`.
+3. Tell the user the task and its next step. If no hook gives the task back, also give them a
+   first message for the new session that names the work and the task.
+
+`senpai session hook` is for the settings of an agent. Do not run it yourself.
+
+# Review
 
 The gate launches the runtime's review surface, hands it the real working-tree
 change, blocks until a human decides, and records an approval bound to exactly
@@ -262,14 +346,6 @@ The client is the installed `senpai` binary, never a script in the repository un
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
 - `verify --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.
-- `work new TITLE [--goal TEXT]` creates a piece of work; `--goal` says when it is finished. When it is
-  refused because too many works are active, show the person the list and ask which one to close or park.
-- `work set ID [--title TEXT] [--goal TEXT]` gives an existing work its goal.
-- `work park ID --note TEXT`, `work resume ID` and `work close ID --outcome done|dropped` change its state.
-  Close, park or resume only when the person decided it. When `close` asks questions, get each answer from the
-  person or from a check that you ran, and never guess one.
-- `open` shows the page with the work, tasks and sketches. Run it once: an open page updates itself.
-  For the address alone, run `HTML_REVIEW_NO_BROWSER=1 senpai open`.
 - `consume --repo ROOT [--base REF [--head REF] | --pr N]` retires the approval after the commit.
 
 By default a review covers uncommitted changes against `HEAD`. `--base REF`
