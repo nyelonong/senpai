@@ -172,6 +172,35 @@ senpai open             # signs your browser in, once
 - Only this computer can open it, and only a browser that you signed in sees your work.
 - `senpai address --remove` takes everything back and signs every browser out.
 
+## Your work on your phone
+
+A phone can look at your work, the waiting reviews and the running programs through
+[Tailscale](https://tailscale.com), your own private network. It can change nothing yet:
+decide and answer on your computer.
+
+```sh
+senpai phone add        # prints an address and a code
+senpai phone list
+senpai phone remove phone
+```
+
+1. Turn Tailscale on, on the computer and on the phone, and turn on
+   [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) for your network. The
+   certificate puts the Tailscale name of the computer in a public log, so choose that name first.
+2. Run `senpai address` once, then `senpai phone add`. The first time it runs `tailscale serve`
+   for port 443 of that name. It refuses when another page is there, or when the internet can
+   reach it.
+3. Open the address in Safari, add it to the Home Screen, open it from there and type the code.
+
+- A code works once, for 5 minutes, and ends after 5 wrong ones.
+- Each phone has a key of its own. `senpai phone remove NAME` ends it at once, and
+  `senpai phone remove --all` also takes the setup back.
+- The computer must be awake.
+- Only the system holds the port for phones, which is the port of the address plus one. When
+  senpai cannot be sure of that, it signs every phone out. It cannot notice a program of this
+  computer that takes the port while the address is down and gives it back before the address
+  returns. A program with your own user can read your work files anyway.
+
 ## Guided Diff
 
 When the agent supplies a guide, open **Guided** to explore the same diff with

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-phone>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/phone/manifest.json"><link rel="apple-touch-icon" href="/phone/icon.png">
+<title>senpai</title>
+<style>
+:root{color-scheme:light dark;--bg:#fbfaf8;--surface:#fff;--fg:#25221e;--muted:#6d675e;--line:#e2ddd4;--accent:#2c62d6;--ok:#2f6f4b;--hot:#b0432a}
+@media (prefers-color-scheme:dark){:root{--bg:#181714;--surface:#201f1b;--fg:#ece8e1;--muted:#aba59a;--line:#3a372f;--accent:#8fb0f7;--ok:#8cc7a2;--hot:#f0a088}}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.5 system-ui,-apple-system,sans-serif}
+main{max-width:440px;margin:0 auto;padding:12vh 20px 40px}
+h1{font-size:26px;line-height:1.2;margin:0 0 8px}
+p{margin:0 0 16px;color:var(--muted)}
+code{font:.9em ui-monospace,Menlo,monospace;color:var(--fg)}
+label{display:block;font-weight:600;margin:0 0 6px}
+input{width:100%;height:60px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--fg);font:600 26px ui-monospace,Menlo,monospace;letter-spacing:.35em;text-align:center;text-transform:uppercase}
+button{width:100%;margin:14px 0 0;padding:15px;border:0;border-radius:26px;background:var(--ok);color:var(--bg);font:inherit;font-weight:650}
+input:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.6}
+#problem{margin:14px 0 0;color:var(--hot)}
+</style>
+</head>
+<body><main>
+<h1>Add this phone</h1>
+<p id="install">First put senpai on your Home Screen: tap Share, then Add to Home Screen. Open it from there and type the code, because the Home Screen and the browser sign in separately.</p>
+<p>On your computer, run <code>senpai phone add</code>. It prints a code that works once, for 5 minutes.</p>
+<form id="form">
+<label for="code">Code</label>
+<input id="code" maxlength="6" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" required>
+<button id="send">Continue</button>
+<p id="problem" role="alert" hidden></p>
+</form>
+</main>
+<script nonce="__SENPAI_NONCE__">
+"use strict";
+const [install, form, code, send, problem] = ["install", "form", "code", "send", "problem"].map(id => document.getElementById(id));
+install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  send.disabled = true;
+  problem.hidden = true;
+  try {
+    const answer = await fetch("/phone/code", {method: "POST", cache: "no-store", body: JSON.stringify({code: code.value})});
+    if (answer.ok) return location.replace("/" + location.hash);
+    problem.textContent = (await answer.json()).error;
+  } catch {
+    problem.textContent = "Your computer does not answer. Check that it is awake, then try again.";
+  }
+  problem.hidden = false;
+  send.disabled = false;
+});
+</script>
+</body>
+</html>

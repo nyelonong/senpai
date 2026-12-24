@@ -60,6 +60,30 @@ pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
     page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_BASE__", asset_base)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Visitor {
+    Computer,
+    Phone,
+}
+
+impl Visitor {
+    pub(crate) fn page(self, page: String) -> String {
+        match self {
+            Visitor::Computer => page,
+            Visitor::Phone => page
+                .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
+                .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
+        }
+    }
+
+    pub(crate) fn policy(self, policy: String) -> String {
+        match self {
+            Visitor::Computer => policy,
+            Visitor::Phone => format!("{policy}; manifest-src 'self'"),
+        }
+    }
+}
+
 pub(crate) fn menu(work: &str, inbox: &str) -> String {
     format!(
         "<nav class=\"top\" aria-label=\"Pages\"><b>senpai</b><a href=\"{work}\">Work</a><a href=\"{work}#/running\">Running</a><a href=\"{inbox}\">Inbox</a></nav>"
@@ -743,7 +767,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu: Option<&str>) -> Vec<u8> {
+pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu: Option<&str>) -> String {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -757,7 +781,6 @@ pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu:
         .replace("__SENPAI_NONCE__", nonce)
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
-        .into_bytes()
 }
 
 struct State {
@@ -927,6 +950,16 @@ pub(crate) fn respond(request: tiny_http::Request, status: u16, body: Vec<u8>, c
     respond_with_policy(request, status, body, content_type, CONTENT_SECURITY_POLICY);
 }
 
+pub(crate) fn respond_with_cookie(request: tiny_http::Request, cookie: &str) {
+    let mut response = tiny_http::Response::empty(204);
+    for (name, value) in [("Set-Cookie", cookie), ("Cache-Control", "no-store")] {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
+    }
+    let _ = request.respond(response);
+}
+
 pub(crate) fn respond_with_policy(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str, policy: &str) {
     let mut headers = vec![
         ("Content-Security-Policy", policy),
@@ -1017,13 +1050,15 @@ pub(crate) fn diagram_asset(request: tiny_http::Request, path: &str) -> Option<t
     None
 }
 
-fn route(session: &Session, path: &str) -> Option<String> {
+fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let first = parts.first()?;
     if !constant_time_eq(first, &session.token) {
         return None;
     }
-    session.requests.fetch_add(1, Ordering::SeqCst);
+    if visitor == Visitor::Computer {
+        session.requests.fetch_add(1, Ordering::SeqCst);
+    }
     let rest = &parts[1..];
     Some(match rest {
         [] => "page".into(),
@@ -1039,19 +1074,19 @@ fn route(session: &Session, path: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: Option<&str>) {
+pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: Option<&str>, visitor: Visitor) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
-    let route = route(session, &path);
+    let route = route(session, &path, visitor);
     let last = path.rsplit('/').next().unwrap_or("").to_string();
     match request.method() {
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
                 let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = render_page(&session.token, session.mode, page, &nonce, menu);
+                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, menu)).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
-                let policy = format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'");
+                let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
             }
             Some("screenshot") => {
@@ -1215,7 +1250,7 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
                 match server.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(request)) => {
                         let session = Arc::clone(&session);
-                        thread::spawn(move || handle(&session, request, None));
+                        thread::spawn(move || handle(&session, request, None, Visitor::Computer));
                     }
                     Ok(None) => {}
                     Err(_) => break,
@@ -1420,7 +1455,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = String::from_utf8(render_page("tok", "document", 3, "once", None)).unwrap();
+        let page = render_page("tok", "document", 3, "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__SENPAI_NONCE__"));
     }

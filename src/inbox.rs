@@ -22,10 +22,11 @@ use std::time::{Duration, Instant};
 use crate::address;
 use crate::diag;
 use crate::error::{os_error, Error, Result};
-use crate::html::{self, Prepared, Session};
+use crate::html::{self, Prepared, Session, Visitor};
 use crate::screenshots::Screenshots;
 use crate::json::{self, Object, Value};
 use crate::os;
+use crate::phone;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
 use crate::work_page;
@@ -45,6 +46,7 @@ const TAB_ALIVE: Duration = Duration::from_secs(8);
 const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
 const SIGN_IN_LINK_ALIVE: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
+const PHONE_CODE_TRIES: u32 = 5;
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// `sockaddr_un.sun_path` holds 104 bytes on macOS, including the final NUL.
 const MAX_SOCKET_PATH: usize = 104;
@@ -266,7 +268,7 @@ fn connect_or_start(at_address: bool) -> Result<UnixStream> {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        address::forget_sign_ins(&dir);
+        address::forget_sign_ins(&dir)?;
     }
     spawn_service(&dir)?;
     let deadline = Instant::now() + START_WAIT;
@@ -804,7 +806,21 @@ struct Inbox {
     last_poll: Option<Instant>,
     work_tab_held_since: Option<Instant>,
     sign_in_codes: Vec<(String, Instant)>,
+    phone_code: Option<PhoneCode>,
     next_id: u64,
+}
+
+struct PhoneCode {
+    code: String,
+    name: String,
+    made: Instant,
+    misses: u32,
+}
+
+impl PhoneCode {
+    fn is_alive(&self, now: Instant) -> bool {
+        self.misses < PHONE_CODE_TRIES && now.duration_since(self.made) < Duration::from_secs(phone::CODE_MINUTES * 60)
+    }
 }
 
 struct FixedAddress {
@@ -819,6 +835,7 @@ struct Service {
     file_token: String,
     url: String,
     fixed: Option<FixedAddress>,
+    phone_port: Option<u16>,
     build: String,
     socket: PathBuf,
     socket_id: Option<(u64, u64)>,
@@ -882,6 +899,23 @@ impl Service {
         inbox.sign_in_codes.retain(|(_, made)| made.elapsed() < SIGN_IN_LINK_ALIVE);
         let found = inbox.sign_in_codes.iter().position(|(known, _)| html::constant_time_eq(known, code));
         found.map(|index| inbox.sign_in_codes.remove(index)).is_some()
+    }
+
+    fn create_phone_code(&self, name: String) -> String {
+        let code = phone::new_code();
+        self.lock().phone_code = Some(PhoneCode { code: code.clone(), name, made: Instant::now(), misses: 0 });
+        code
+    }
+
+    fn use_phone_code(&self, typed: &str) -> Option<String> {
+        let mut inbox = self.lock();
+        let mut waiting = inbox.phone_code.take().filter(|code| code.is_alive(Instant::now()))?;
+        if html::constant_time_eq(&waiting.code, &typed.trim().to_ascii_uppercase()) {
+            return Some(waiting.name);
+        }
+        waiting.misses += 1;
+        inbox.phone_code = Some(waiting);
+        None
     }
 
     fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
@@ -952,8 +986,8 @@ impl Service {
         Value::Array(items)
     }
 
-    fn items_json(&self) -> Vec<u8> {
-        let items = self.items_value(true);
+    fn items_json(&self, from_page: bool) -> Vec<u8> {
+        let items = self.items_value(from_page);
         json::dumps(&Value::Object(Object::new().with("items", items)), json::COMPACT).into_bytes()
     }
 
@@ -1096,6 +1130,14 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 None => Object::new().with("url", work_page::url(&service.url).as_str()),
             };
             let _ = reply(&mut writer, answer);
+        }
+        "phone-door" => {
+            let door = service.phone_port.map(|port| Object::new().with("port", Value::Int(port.into())));
+            let _ = reply(&mut writer, door.unwrap_or_default());
+        }
+        "phone-code" => {
+            let name = text_field(&message, "name").unwrap_or_default().display();
+            let _ = reply(&mut writer, Object::new().with("code", service.create_phone_code(name).as_str()));
         }
         "claim-work-tab" => {
             let _ = reply(&mut writer, Object::new().with("claimed", service.claim_work_tab()));
@@ -1288,14 +1330,73 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
             (Some(session), fixed) => {
                 let has_menu = fixed.as_ref().is_some_and(|fixed| address::is_for(&request, fixed.port));
                 let menu = has_menu.then(|| html::menu("/", "/inbox/"));
-                html::handle(&session, request, menu.as_deref())
+                html::handle(&session, request, menu.as_deref(), Visitor::Computer)
             }
             (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
             _ => html::fail(request, 404, "not found"),
         };
     }
     let base = format!("/{}/", service.token);
-    serve_pages(service, request, &parts[1..], &base, &base);
+    serve_pages(service, request, &parts[1..], &base, &base, Visitor::Computer);
+}
+
+fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
+    let Some(phones) = phone::Phones::for_request(&request) else { return html::fail(request, 404, "not found") };
+    let (path, _) = html::split_target(request.url());
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let is_get = request.method() == &tiny_http::Method::Get;
+    match parts[..] {
+        ["phone", "code"] if request.method() == &tiny_http::Method::Post => return add_phone(service, request),
+        ["phone", name] if is_get => return phone::serve_asset(request, name),
+        _ => {}
+    }
+    let Some(request) = html::diagram_asset(request, &path) else { return };
+    let first = parts.first().copied().unwrap_or_default();
+    if is_get && phones.owns_file_token(first, &service.file_token) {
+        return work_page::serve_file(request, &parts[1..]);
+    }
+    let Some(phone) = phones.signed_in(&request) else {
+        return match is_get && !parts.contains(&"api") {
+            true => phone::serve_add_page(request),
+            false => html::fail(request, 401, phone::NOT_ADDED),
+        };
+    };
+    if !is_get {
+        return html::fail(request, 403, phone::ONLY_LOOKS);
+    }
+    if let Some(session) = service.session(first) {
+        return html::handle(&session, request, Some(&html::menu("/", "/inbox/")), Visitor::Phone);
+    }
+    let parts = below_address(&parts);
+    if let ["api", "works", work, task] = parts {
+        service.keep_running();
+        let waiting = service.lock().items.len();
+        return work_page::serve_task(request, work, task, &phone.file_token(&service.file_token), waiting);
+    }
+    serve_pages(service, request, parts, "/", "/inbox/", Visitor::Phone);
+}
+
+fn add_phone(service: &Service, mut request: tiny_http::Request) {
+    let body = match read_answer(&mut request) {
+        Ok(body) => body,
+        Err((status, message)) => return html::fail(request, status, message),
+    };
+    let sent = std::str::from_utf8(&body).ok().and_then(|text| json::loads_str(text).ok());
+    let Some(code) = sent.as_ref().and_then(|sent| sent.get("code")).and_then(Value::as_pystr) else {
+        return html::fail(request, 400, "send the code as JSON");
+    };
+    match service.use_phone_code(&code.display()) {
+        Some(name) => phone::add(request, &name),
+        None => html::fail(request, 403, "This code is wrong or too old. Run `senpai phone add` again for a new one."),
+    }
+}
+
+fn below_address<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
+    match parts {
+        [] => &["work"],
+        ["inbox", rest @ ..] => rest,
+        _ => parts,
+    }
 }
 
 fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Request, parts: &[&str]) {
@@ -1312,15 +1413,10 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Requ
     if parts.contains(&"api") && !address::is_signed_in(&request, &fixed.login) {
         return address::refuse_signed_out(request);
     }
-    let parts = match parts {
-        [] => &["work"],
-        ["inbox", rest @ ..] => rest,
-        _ => parts,
-    };
-    serve_pages(service, request, parts, "/", "/inbox/");
+    serve_pages(service, request, below_address(parts), "/", "/inbox/", Visitor::Computer);
 }
 
-fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, inbox_path: &str) {
+fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, inbox_path: &str, visitor: Visitor) {
     match (request.method(), parts) {
         (tiny_http::Method::Get, []) => {
             let work = if base_path == "/" { base_path.to_string() } else { work_page::url(base_path) };
@@ -1328,12 +1424,12 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             let page = html::with_look(INBOX_PAGE, "")
                 .replace("__SENPAI_MENU__", &html::menu(&work, inbox_path))
                 .replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
-            let policy = format!("{}; frame-ancestors 'none'", html::CONTENT_SECURITY_POLICY);
-            html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &policy);
+            let policy = visitor.policy(format!("{}; frame-ancestors 'none'", html::CONTENT_SECURITY_POLICY));
+            html::respond_with_policy(request, 200, visitor.page(page).into_bytes(), "text/html; charset=utf-8", &policy);
         }
         (tiny_http::Method::Get, ["work"]) => {
             service.keep_running();
-            work_page::serve_page(request, base_path, inbox_path);
+            work_page::serve_page(request, base_path, inbox_path, visitor);
         }
         (tiny_http::Method::Get, ["api", "works"]) => {
             service.keep_running();
@@ -1346,11 +1442,16 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
         (tiny_http::Method::Get, ["api", "open"]) => {
-            service.work_page_seen();
+            match visitor {
+                Visitor::Computer => service.work_page_seen(),
+                Visitor::Phone => service.keep_running(),
+            }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
         (tiny_http::Method::Get, ["api", "closed"]) => {
-            service.lock().work_tab_held_since = None;
+            if visitor == Visitor::Computer {
+                service.lock().work_tab_held_since = None;
+            }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
         (tiny_http::Method::Get, ["vendor", name]) => match html::vendor(name) {
@@ -1362,7 +1463,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             None => html::fail(request, 404, "not found"),
         },
         (tiny_http::Method::Get, ["api", "items"]) => {
-            let body = service.items_json();
+            let body = service.items_json(visitor == Visitor::Computer);
             html::respond(request, 200, body, "application/json; charset=utf-8");
         }
         (tiny_http::Method::Get, ["api", "running"]) => {
@@ -1468,6 +1569,10 @@ fn run_service(activated: bool) -> Result<()> {
     let clients = UnixListener::bind(&socket)
         .map_err(|e| Error::Other(format!("unable to listen on {}: {}", socket.display(), os_error(&e, None))))?;
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+    let (listeners, phone_listener) = match listeners {
+        Some(address::Listeners { page, phone }) => (Some(page), phone),
+        None => (None, None),
+    };
     let servers = match listeners {
         Some(listeners) => listeners.into_iter().map(|listener| tiny_http::Server::from_listener(listener, None)).collect(),
         None => tiny_http::Server::http("127.0.0.1:0").map(|server| vec![server]),
@@ -1481,6 +1586,7 @@ fn run_service(activated: bool) -> Result<()> {
         url: format!("http://127.0.0.1:{port}/{token}/"),
         token,
         fixed,
+        phone_port: phone_listener.as_ref().and_then(|listener| listener.local_addr().ok()).map(|address| address.port()),
         build: build_id(),
         socket_id: file_id(&socket),
         socket,
@@ -1492,16 +1598,20 @@ fn run_service(activated: bool) -> Result<()> {
             last_poll: None,
             work_tab_held_since: None,
             sign_in_codes: Vec::new(),
+            phone_code: None,
             next_id: 0,
         }),
     });
     diag::write(&format!("senpai serve: inbox {} (pid {})\n", service.url, std::process::id()));
-    for server in servers {
+    let phone_server = phone_listener.map(|listener| tiny_http::Server::from_listener(listener, None)).transpose();
+    let phone_server = phone_server.map_err(|e| Error::Other(format!("unable to start the page for phones: {e}")))?;
+    let servers = servers.into_iter().map(|server| (server, serve_http as fn(&Arc<Service>, tiny_http::Request)));
+    for (server, serve) in servers.chain(phone_server.map(|server| (server, serve_phone as _))) {
         let service = Arc::clone(&service);
         thread::spawn(move || {
             for request in server.incoming_requests() {
                 let service = Arc::clone(&service);
-                thread::spawn(move || serve_http(&service, request));
+                thread::spawn(move || serve(&service, request));
             }
         });
     }
@@ -1816,7 +1926,17 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::private_host;
+    use super::*;
+
+    #[test]
+    fn a_phone_code_ends_after_a_few_minutes_or_misses() {
+        let made = Instant::now();
+        let code = |misses| PhoneCode { code: "ABC234".into(), name: "pocket".into(), made, misses };
+        let last = made + Duration::from_secs(5 * 60 - 1);
+        assert!(code(0).is_alive(made) && code(4).is_alive(last));
+        assert!(!code(0).is_alive(last + Duration::from_secs(1)));
+        assert!(!code(5).is_alive(made));
+    }
 
     #[test]
     fn private_host_moves_only_the_loopback_page() {

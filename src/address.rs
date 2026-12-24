@@ -12,12 +12,13 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::json::Object;
 use crate::pystr::PyStr;
-use crate::{diag, html, inbox, os};
+use crate::{diag, html, inbox, os, phone};
 
 const PORT_FILE: &str = "address";
 const LOGIN_FILE: &str = "login";
 const DEFAULT_PORT: u16 = 7367;
 const SOCKET_NAME: &str = "senpai";
+const PHONE_SOCKET_NAME: &str = "senpai-phone";
 const MANAGED: &str = "<!-- Managed by senpai address. Do not edit by hand. -->";
 const KEY_HEADER: &str = "X-Senpai-Key";
 /// Browsers try `::1` first for a name under `.localhost`. A program that
@@ -84,11 +85,11 @@ pub(crate) fn wake(home: &Path) -> Option<TcpStream> {
 }
 
 #[cfg(target_os = "macos")]
-fn launchd_sockets() -> Vec<RawFd> {
+fn launchd_sockets(name: &str) -> Vec<RawFd> {
     extern "C" {
         fn launch_activate_socket(name: *const libc::c_char, fds: *mut *mut libc::c_int, count: *mut libc::size_t) -> libc::c_int;
     }
-    let Ok(name) = std::ffi::CString::new(SOCKET_NAME) else { return Vec::new() };
+    let Ok(name) = std::ffi::CString::new(name) else { return Vec::new() };
     let (mut fds, mut count) = (std::ptr::null_mut(), 0);
     // SAFETY: on success launchd returns `count` descriptors in an array from
     // malloc, which is copied before it is freed.
@@ -103,41 +104,68 @@ fn launchd_sockets() -> Vec<RawFd> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn launchd_sockets() -> Vec<RawFd> {
+fn launchd_sockets(_name: &str) -> Vec<RawFd> {
     Vec::new()
 }
 
-fn systemd_sockets() -> Vec<RawFd> {
+fn systemd_sockets() -> (Vec<RawFd>, Vec<RawFd>) {
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
     if number("LISTEN_PID") != Some(std::process::id()) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    (3..).take(number("LISTEN_FDS").unwrap_or(0).min(8) as usize).collect()
+    let names = std::env::var("LISTEN_FDNAMES").unwrap_or_default();
+    let mut names = names.split(':');
+    let sockets = (3..).take(number("LISTEN_FDS").unwrap_or(0).min(8) as usize);
+    let (phone, page) = sockets.partition(|_| names.next() == Some(PHONE_SOCKET_NAME));
+    (page, phone)
 }
 
-pub(crate) fn activated_listeners() -> Result<Vec<TcpListener>> {
-    let mut sockets = systemd_sockets();
-    if sockets.is_empty() {
-        sockets = launchd_sockets();
+pub(crate) struct Listeners {
+    pub(crate) page: Vec<TcpListener>,
+    pub(crate) phone: Option<TcpListener>,
+}
+
+impl Listeners {
+    fn all(&self) -> impl Iterator<Item = &TcpListener> {
+        self.page.iter().chain(&self.phone)
     }
+}
+
+fn own(sockets: Vec<RawFd>) -> Vec<TcpListener> {
     // SAFETY: the system passed these descriptors to this process, and nothing
     // else here uses them. Close-on-exec keeps the port out of its children.
     let listeners = sockets.into_iter().map(|socket| unsafe {
         libc::fcntl(socket, libc::F_SETFD, libc::FD_CLOEXEC);
         TcpListener::from_raw_fd(socket)
     });
-    let listeners = listeners.collect::<Vec<_>>();
-    if listeners.is_empty() {
+    listeners.collect()
+}
+
+pub(crate) fn activated_listeners() -> Result<Listeners> {
+    let (mut page, mut phone) = systemd_sockets();
+    if page.is_empty() {
+        (page, phone) = (launchd_sockets(SOCKET_NAME), launchd_sockets(PHONE_SOCKET_NAME));
+    }
+    let listeners = Listeners { page: own(page), phone: own(phone).pop() };
+    if listeners.page.is_empty() {
         return Err(other("only the system starts this; set it up with `senpai address`"));
     }
-    let held = listeners.iter().filter_map(|listener| listener.local_addr().ok()).collect::<Vec<_>>();
+    let held = listeners.page.iter().filter_map(|listener| listener.local_addr().ok()).collect::<Vec<_>>();
+    let home = inbox::home()?;
     let complete = held.len() == HOSTS.len() && HOSTS.iter().all(|host| held.contains(&SocketAddr::new(*host, held[0].port())));
     if !complete {
-        forget_sign_ins(&inbox::home()?);
+        let forgotten = forget_sign_ins(&home);
         turn_away(&listeners, "This address is not safe now", "Another program uses a part of it. End that program, or run <code>senpai address --port</code> with another port.");
+        forgotten?;
         return Err(other(format!("another program uses a part of the address; this process got only {held:?}")));
     }
-    for listener in &listeners {
+    if listeners.phone.is_none() {
+        if let Err(error) = phone::forget_keys(&home) {
+            turn_away(&listeners, "This address is not safe now", "Another program could have the keys of your phones, and senpai cannot remove them. Run <code>senpai phone remove --all</code>.");
+            return Err(error);
+        }
+    }
+    for listener in listeners.all() {
         listener.set_nonblocking(false).map_err(|e| other(e.to_string()))?;
     }
     Ok(listeners)
@@ -145,8 +173,10 @@ pub(crate) fn activated_listeners() -> Result<Vec<TcpListener>> {
 
 /// A program that held the port had the pages of the browsers, and with them
 /// the key.
-pub(crate) fn forget_sign_ins(home: &Path) {
-    let _ = std::fs::remove_file(home.join(LOGIN_FILE));
+pub(crate) fn forget_sign_ins(home: &Path) -> Result<()> {
+    let phones = phone::forget_keys(home);
+    remove_optional(&home.join(LOGIN_FILE))?;
+    phones
 }
 
 pub(crate) fn load_or_create_login_secret(home: &Path) -> Result<String> {
@@ -172,7 +202,7 @@ pub(crate) fn load_or_create_login_secret(home: &Path) -> Result<String> {
     Err(other(format!("unable to keep a sign-in secret in {}", path.display())))
 }
 
-fn header<'a>(request: &'a tiny_http::Request, name: &'static str) -> Option<&'a str> {
+pub(crate) fn header<'a>(request: &'a tiny_http::Request, name: &'static str) -> Option<&'a str> {
     let mut found = request.headers().iter().filter(|h| h.field.equiv(name)).map(|h| h.value.as_str());
     found.next().filter(|_| found.next().is_none())
 }
@@ -201,25 +231,25 @@ pub(crate) fn serve_sign_in_page(request: tiny_http::Request) {
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn turn_away_while_busy(listeners: &[TcpListener]) {
+pub(crate) fn turn_away_while_busy(listeners: &Listeners) {
     turn_away(listeners, "senpai is busy elsewhere", "Another senpai service has a review or a question waiting. Finish it, or run <code>senpai serve --stop</code>, then reload this page.");
 }
 
 /// The system starts a new process again and again for a connection that nobody
 /// accepts, so each one gets an answer.
-fn turn_away(listeners: &[TcpListener], title: &str, text: &str) {
+fn turn_away(listeners: &Listeners, title: &str, text: &str) {
     let page = notice(title, text, "");
     let answer = format!(
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {NOTICE_POLICY}\r\n\
          Cache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{page}",
         page.len()
     );
-    for listener in listeners {
+    for listener in listeners.all() {
         let _ = listener.set_nonblocking(true);
     }
     let deadline = Instant::now() + TURN_AWAY;
     while Instant::now() < deadline {
-        for (mut stream, _) in listeners.iter().filter_map(|listener| listener.accept().ok()) {
+        for (mut stream, _) in listeners.all().filter_map(|listener| listener.accept().ok()) {
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
             let _ = stream.read(&mut [0; 8192]);
@@ -259,14 +289,18 @@ impl Agent {
                 environment.push_str(&format!("<key>{name}</key><string>{}</string>", xml(&value)));
             }
         }
-        let sockets = HOSTS.map(|host| {
+        let socket = |host: IpAddr, port: u16| {
             let family = if host.is_ipv4() { "IPv4" } else { "IPv6" };
             format!(
                 "<dict><key>SockNodeName</key><string>{host}</string><key>SockServiceName</key><string>{port}</string>\
                  <key>SockFamily</key><string>{family}</string></dict>"
             )
-        });
-        let sockets = sockets.concat();
+        };
+        let sockets = HOSTS.map(|host| socket(host, port)).concat();
+        let phone_door = match phone::is_set_up(&self.home) {
+            true => format!("<key>{PHONE_SOCKET_NAME}</key><array>{}</array>", socket(Ipv4Addr::LOCALHOST.into(), door_for(port)?)),
+            false => String::new(),
+        };
         Ok(format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -278,7 +312,7 @@ impl Agent {
   <key>EnvironmentVariables</key><dict>{environment}</dict>
   <key>StandardErrorPath</key><string>{}</string>
   <key>ThrottleInterval</key><integer>1</integer>
-  <key>Sockets</key><dict><key>{SOCKET_NAME}</key><array>{sockets}</array></dict>
+  <key>Sockets</key><dict><key>{SOCKET_NAME}</key><array>{sockets}</array>{phone_door}</dict>
 </dict>
 </plist>
 "#,
@@ -294,6 +328,13 @@ impl Agent {
             return Err(other(format!("{} was not written by senpai; move it away first", self.path.display())));
         }
         Ok(text)
+    }
+
+    fn phone_door(&self) -> Result<Option<u16>> {
+        let Some(text) = self.installed()? else { return Ok(None) };
+        let Some((_, sockets)) = text.split_once(&format!("<key>{PHONE_SOCKET_NAME}</key>")) else { return Ok(None) };
+        let port = sockets.split_once("<key>SockServiceName</key><string>").and_then(|(_, rest)| rest.split_once('<')?.0.parse().ok());
+        port.map(Some).ok_or_else(|| other(format!("{} is damaged; run `senpai address` to write it again", self.path.display())))
     }
 
     fn target(&self) -> String {
@@ -332,7 +373,12 @@ impl Agent {
 
     fn install(&self, wanted: Option<u16>) -> Result<()> {
         let before = self.installed()?.zip(saved_port(&self.home));
-        let port = wanted.or_else(|| saved_port(&self.home)).unwrap_or(DEFAULT_PORT);
+        let door = self.phone_door().ok().flatten();
+        let old = saved_port(&self.home).or(door.and_then(|door| door.checked_sub(1)));
+        let port = wanted.or(old).unwrap_or(DEFAULT_PORT);
+        if (phone::is_set_up(&self.home) || door.is_some()) && old.is_some_and(|old| old != port) {
+            return Err(other("your phones use this port; run `senpai phone remove --all` first, and add them again after the change"));
+        }
         let text = self.text(port)?;
         let _no_other_start = inbox::lock_start(&inbox::ensure_home()?)?;
         let worked = match &before {
@@ -345,7 +391,7 @@ impl Agent {
         inbox::stop_when_idle()?;
         if !worked {
             self.unload()?;
-            forget_sign_ins(&self.home);
+            forget_sign_ins(&self.home)?;
             require_free(port)?;
         }
         let Err(error) = self.load(&text, port).and_then(|()| inbox::wait_for_address(&url(port))) else { return Ok(()) };
@@ -372,11 +418,46 @@ impl Agent {
     }
 
     fn remove(&self) -> Result<()> {
+        let door = self.phone_door()?;
+        let left = match phone::is_set_up(&self.home) || door.is_some() {
+            true => phone::end_sharing(&self.home, door.or_else(|| phone_port().ok()))?,
+            false => None,
+        };
         self.unload()?;
         for path in [&self.path, &self.home.join(PORT_FILE), &self.home.join(LOGIN_FILE)] {
             remove_optional(path)?;
         }
-        Ok(())
+        left.map_or(Ok(()), Err)
+    }
+}
+
+fn door_for(port: u16) -> Result<u16> {
+    port.checked_add(1).ok_or_else(|| other("no port is left for phones after 65535; choose a lower one with `senpai address --port`"))
+}
+
+pub(crate) fn phone_port() -> Result<u16> {
+    let port = saved_port(&inbox::home()?).ok_or_else(|| other("a phone needs the fixed address; run `senpai address` first"))?;
+    door_for(port)
+}
+
+pub(crate) fn add_phone_door() -> Result<()> {
+    let door = phone_port()?;
+    let used = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, door)), Duration::from_secs(1)).is_ok();
+    if used {
+        return Err(other(format!("another program uses port {door}, which the page for phones needs; end that program, or choose another port with `senpai address --port`")));
+    }
+    Agent::new()?.install(None)
+}
+
+pub(crate) fn phone_door() -> Result<Option<u16>> {
+    Agent::new()?.phone_door()
+}
+
+pub(crate) fn remove_phone_door() -> Result<()> {
+    let agent = Agent::new()?;
+    match agent.phone_door()? {
+        Some(_) => agent.install(None),
+        None => Ok(()),
     }
 }
 
@@ -431,11 +512,14 @@ fn run(action: Action) -> Result<i32> {
             return Err(other("this system is not supported yet; the address needs macOS"));
         }
         Action::Install(port) => {
+            let _no_other_setup = phone::lock_setup(&inbox::ensure_home()?)?;
             agent.install(port)?;
             diag::write("senpai address: run `senpai open` to sign your browser in, then bookmark the address\n");
         }
         Action::Remove if agent.installed()?.is_some() || saved_port(&agent.home).is_some() => {
-            let _no_other_start = inbox::lock_start(&inbox::ensure_home()?)?;
+            let home = inbox::ensure_home()?;
+            let _no_other_setup = phone::lock_setup(&home)?;
+            let _no_other_start = inbox::lock_start(&home)?;
             inbox::stop_when_idle()?;
             agent.remove()?;
         }

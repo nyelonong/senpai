@@ -47,6 +47,7 @@ __SENPAI_MENU__
 <script>
 "use strict";
 const BOOT = __INBOX_BOOT__;
+const PHONE = "phone" in document.documentElement.dataset;
 // Storage belongs to one address with its port; a cookie goes to every port.
 function keyHeader() {
   try {
@@ -154,11 +155,12 @@ function card(item) {
   text.append(el("p", "title", item.title || "(no description)"), meta);
   node.append(text);
   if (item.kind === "question") {
-    questionForm(item, node);
+    if (PHONE) node.append(el("p", "meta", "Answer it on your computer."));
+    else questionForm(item, node);
   } else {
     const open = el("a", "open", "Review");
     open.href = item.url;
-    open.target = "_blank";
+    if (!PHONE) open.target = "_blank";
     open.rel = "noopener";
     node.append(open);
   }
@@ -174,6 +176,7 @@ function showSummary() {
 }
 
 let quietUntil = 0;
+if (PHONE) offline.textContent = "Your computer does not answer, so this page can be out of date. It can be asleep or off.";
 const stopped = offline.textContent;
 
 async function poll() {

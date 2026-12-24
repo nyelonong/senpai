@@ -27,6 +27,7 @@ mod lint_comments;
 mod lint_docs;
 mod markdown;
 mod os;
+mod phone;
 mod process;
 mod pystr;
 mod recovery;
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
         Some("inbox") => Some(inbox::inbox_main),
         Some("open") => Some(inbox::open_main),
         Some("address") => Some(address::main),
+        Some("phone") => Some(phone::main),
         Some("ask") => Some(inbox::ask_main),
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),

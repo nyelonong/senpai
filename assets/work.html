@@ -67,6 +67,7 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .programs .soft{color:var(--muted)}
 .programs small{display:none;font-size:13.5px;font-weight:400;color:var(--muted)}
 .programs .choices{gap:2px}
+[data-phone] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
 .more{margin:8px 12px}
@@ -144,6 +145,7 @@ __SENPAI_MENU__
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 const BASE = "__SENPAI_BASE__";
+const PHONE = "phone" in document.documentElement.dataset;
 const INBOX = "__SENPAI_INBOX__";
 const LOGOS = __SENPAI_LOGOS__;
 // Storage belongs to one address with its port; a cookie goes to every port.
@@ -160,6 +162,7 @@ const GROUPS = [
 const LABELS = Object.fromEntries([...GROUPS, ["done", "Done"]]);
 const app = document.getElementById("app");
 const offline = document.getElementById("offline");
+if (PHONE) offline.textContent = "Your computer does not answer, so this page can be out of date. It can be asleep or off.";
 
 function el(tag, className, ...children) {
   const node = document.createElement(tag);
@@ -175,7 +178,7 @@ function link(className, href, ...children) {
 }
 
 function outside(node) {
-  node.target = "_blank";
+  if (!PHONE) node.target = "_blank";
   node.rel = "noopener noreferrer";
   return node;
 }

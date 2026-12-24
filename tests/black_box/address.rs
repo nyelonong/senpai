@@ -33,9 +33,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("another_build_still_gets_its_service", another_build_still_gets_its_service),
 ];
 
-struct ActivatedService {
-    desk: Desk,
-    listeners: Vec<TcpListener>,
+pub struct ActivatedService {
+    pub desk: Desk,
+    pub listeners: Vec<TcpListener>,
+    pub phone_door: Option<TcpListener>,
     child: Option<Child>,
 }
 
@@ -48,33 +49,41 @@ fn both_loopbacks() -> Vec<TcpListener> {
 }
 
 impl ActivatedService {
-    fn new() -> Self {
-        Self::at(Desk::new())
+    pub fn new() -> Self {
+        Self::at(Desk::new(), None)
     }
 
-    fn at(desk: Desk) -> Self {
-        let mut service = Self { desk, listeners: both_loopbacks(), child: None };
+    pub fn with_phone_door(desk: Desk) -> Self {
+        Self::at(desk, Some(TcpListener::bind("127.0.0.1:0").unwrap()))
+    }
+
+    fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
+        let mut service = Self { desk, listeners: both_loopbacks(), phone_door, child: None };
         service.start();
         wait_for(10.0, "the service", || service.desk.home().join("senpai.sock").exists().then_some(()));
         service
     }
 
-    fn start(&mut self) {
+    pub fn start(&mut self) {
         let program = self.desk.command(&[]);
         let mut command = std::process::Command::new("/bin/sh");
-        command.args(["-c", "LISTEN_PID=$$ LISTEN_FDS=$1 exec \"$0\" serve --activated"]).arg(binary()).arg(self.listeners.len().to_string());
+        command.args(["-c", "LISTEN_PID=$$ LISTEN_FDS=$1 LISTEN_FDNAMES=$2 exec \"$0\" serve --activated"]).arg(binary());
+        let mut names = vec!["senpai"; self.listeners.len()];
+        names.extend(self.phone_door.iter().map(|_| "senpai-phone"));
+        command.arg(names.len().to_string()).arg(names.join(":"));
         isolate(&mut command);
         for (name, value) in program.get_envs() {
             if let Some(value) = value {
                 command.env(name, value);
             }
         }
-        let sockets: Vec<_> = self.listeners.iter().map(AsRawFd::as_raw_fd).collect();
+        command.env("PATH", format!("{}:/usr/bin:/bin", self.desk.tmp.path().join("bin").display()));
+        let sockets: Vec<_> = self.listeners.iter().chain(&self.phone_door).map(AsRawFd::as_raw_fd).collect();
         // SAFETY: both calls are async-signal-safe and touch no Rust state. The
-        // copies above 9 keep one socket from replacing another at 3 and 4.
+        // copies above 9 keep one socket from replacing another at 3, 4 and 5.
         unsafe {
             command.pre_exec(move || {
-                let mut copies = [0; 2];
+                let mut copies = [0; 3];
                 for (copy, socket) in copies.iter_mut().zip(&sockets) {
                     *copy = libc::fcntl(*socket, libc::F_DUPFD_CLOEXEC, 10);
                 }
@@ -89,15 +98,15 @@ impl ActivatedService {
         self.child = Some(spawn(&mut command));
     }
 
-    fn port(&self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.listeners[0].local_addr().unwrap().port()
     }
 
-    fn host(&self) -> String {
+    pub fn host(&self) -> String {
         format!("senpai.localhost:{}", self.port())
     }
 
-    fn call(&self, method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)], body: &str) -> Response {
+    pub fn call(&self, method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)], body: &str) -> Response {
         let mut text = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
         for (name, value) in key.map(|k| ("X-Senpai-Key", k)).iter().chain(more) {
             text.push_str(&format!("{name}: {value}\r\n"));
@@ -105,11 +114,11 @@ impl ActivatedService {
         http_raw(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n{body}").as_bytes())
     }
 
-    fn get(&self, path: &str, key: Option<&str>) -> Response {
+    pub fn get(&self, path: &str, key: Option<&str>) -> Response {
         self.call("GET", &self.host(), path, key, &[], "")
     }
 
-    fn post(&self, path: &str, key: Option<&str>) -> Response {
+    pub fn post(&self, path: &str, key: Option<&str>) -> Response {
         self.call("POST", &self.host(), path, key, &[], "")
     }
 
@@ -124,13 +133,13 @@ impl ActivatedService {
         path
     }
 
-    fn sign_in(&self) -> String {
+    pub fn sign_in(&self) -> String {
         let answer = self.post(&self.new_sign_in_path(), None);
         assert_eq!(answer.status, 200, "{}", answer.text());
         answer.json()["key"].as_str().expect("a key").to_string()
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         run(&mut self.desk.command(&["serve", "--stop"]));
         if let Some(child) = self.child.take() {
             finish(child, 10);
@@ -265,7 +274,7 @@ fn an_answer_needs_the_key() {
 fn the_fixed_address_replaces_an_idle_service() {
     let desk = Desk::new();
     let before = desk.ok(&["open"])["url"].clone();
-    let mut service = ActivatedService { desk, listeners: both_loopbacks(), child: None };
+    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, child: None };
     service.start();
     assert_eq!(service.get("/", None).status, 200, "the new service answers");
     assert_ne!(json!(service.new_sign_in_path()), before);
@@ -277,7 +286,7 @@ fn the_fixed_address_waits_for_a_busy_service() {
     let mut asked = spawn(command.env(INBOX_ENV, "1").env(NO_BROWSER_ENV, "1"));
     let waiting = || desk.ok(&["inbox", "--json"])["items"].as_array().unwrap().len();
     wait_for(10.0, "the question", || (waiting() == 1).then_some(()));
-    let mut service = ActivatedService { desk, listeners: both_loopbacks(), child: None };
+    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, child: None };
     service.start();
     let refused = service.get("/", None);
     assert_eq!(refused.status, 503);
@@ -295,7 +304,7 @@ fn half_of_the_address_is_refused() {
     let login = desk.home().join("login");
     std::fs::create_dir_all(desk.home()).unwrap();
     std::fs::write(&login, "A".repeat(43)).unwrap();
-    let mut service = ActivatedService { desk, listeners, child: None };
+    let mut service = ActivatedService { desk, listeners, phone_door: None, child: None };
     service.start();
     let refused = service.get("/", None);
     assert!(!login.exists(), "the other program can know the key");
@@ -327,12 +336,13 @@ fn a_serve_without_a_socket_is_refused() {
     assert!(!desk.home().join("senpai.sock").exists() && !desk.home().join("login").exists());
 }
 
-fn address(desk: &Desk, args: &[&str]) -> Run {
+pub fn address(desk: &Desk, args: &[&str]) -> Run {
     let mut command = desk.command(&[&["address"], args].concat());
-    run(command.env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1"))
+    let path = format!("{}:/usr/bin:/bin", desk.tmp.path().join("tailscale").display());
+    run(command.env("PATH", path).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1"))
 }
 
-fn agent_file(desk: &Desk) -> Option<PathBuf> {
+pub fn agent_file(desk: &Desk) -> Option<PathBuf> {
     let folder = std::fs::read_dir(desk.tmp.path().join("Library/LaunchAgents")).ok()?;
     folder.map(|entry| entry.unwrap().path()).next()
 }
@@ -361,24 +371,33 @@ fn wrong_arguments_are_refused() {
 }
 
 #[cfg(target_os = "macos")]
-fn launchd() -> bool {
+pub fn launchd() -> bool {
     // SAFETY: getuid has no preconditions.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     std::process::Command::new("launchctl").args(["print", &domain]).output().is_ok_and(|done| done.status.success())
 }
 
+/// The port after it is free too, for phones. The system gives ports from 49152
+/// on to other tests at any time, so this one is below them.
 #[cfg(target_os = "macos")]
-fn free_port() -> String {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string()
+pub fn free_port() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let is_free = |port: u16| ["127.0.0.1", "::1"].iter().all(|host| TcpListener::bind((*host, port)).is_ok());
+    let ports = std::iter::repeat_with(|| 20000 + (std::process::id() * 64 + NEXT.fetch_add(2, Ordering::Relaxed)) % 20000);
+    let mut ports = ports.map(|port| port as u16);
+    ports.find(|port| is_free(*port) && is_free(port + 1)).unwrap().to_string()
 }
 
 #[cfg(target_os = "macos")]
-struct Installed(Desk);
+pub struct Installed(pub Desk);
 
 #[cfg(target_os = "macos")]
 impl Drop for Installed {
     fn drop(&mut self) {
-        address(&self.0, &["--remove"]);
+        let _ = std::fs::remove_file(self.0.tmp.path().join("tailscale/fails"));
+        let removed = address(&self.0, &["--remove"]);
+        assert!(removed.code == EXIT_OK || std::thread::panicking(), "{removed:?}");
     }
 }
 

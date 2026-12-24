@@ -74,6 +74,9 @@ updates itself. When the user asks for the address again, `HTML_REVIEW_NO_BROWSE
 prints it and opens nothing. When the answer has an `address`, tell the user that one: it stays the
 same, and `url` only signs a browser in, once. `senpai address` sets such an address up on macOS.
 It adds a service to the user's system, so run it only when the user asks for it.
+`senpai phone add` lets a phone look at the page through Tailscale, and prints an address and a
+code for the user to type there. Run it only when the user asks for it: it shows their work on
+one more device. A phone cannot decide or answer.
 
 # Sessions
 

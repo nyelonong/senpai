@@ -1,0 +1,666 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+use crate::address::ActivatedService;
+use crate::support::*;
+use crate::work::Desk;
+
+pub const TESTS: &[(&str, fn())] = &[
+    ("a_phone_without_a_code_sees_nothing", a_phone_without_a_code_sees_nothing),
+    ("a_code_adds_a_phone_once", a_code_adds_a_phone_once),
+    ("wrong_codes_end_the_code", wrong_codes_end_the_code),
+    ("a_removed_phone_sees_nothing", a_removed_phone_sees_nothing),
+    ("a_phone_can_only_look", a_phone_can_only_look),
+    ("a_file_of_a_task_needs_an_address_of_its_phone", a_file_of_a_task_needs_an_address_of_its_phone),
+    ("a_look_from_a_phone_changes_nothing_on_the_computer", a_look_from_a_phone_changes_nothing_on_the_computer),
+    ("the_two_doors_do_not_share_a_key", the_two_doors_do_not_share_a_key),
+    ("a_damaged_list_of_phones_lets_nobody_in", a_damaged_list_of_phones_lets_nobody_in),
+    ("a_look_from_a_phone_does_not_open_a_review", a_look_from_a_phone_does_not_open_a_review),
+    ("a_failed_setup_leaves_nothing", a_failed_setup_leaves_nothing),
+    ("a_computer_with_a_new_name_needs_a_new_setup", a_computer_with_a_new_name_needs_a_new_setup),
+    ("a_removal_waits_for_other_changes", a_removal_waits_for_other_changes),
+    ("an_address_that_another_program_took_forgets_the_phones", an_address_that_another_program_took_forgets_the_phones),
+    ("a_list_that_cannot_be_read_stops_the_address", a_list_that_cannot_be_read_stops_the_address),
+    ("a_phone_door_that_another_program_took_forgets_the_phones", a_phone_door_that_another_program_took_forgets_the_phones),
+    ("a_phone_needs_a_safe_tailscale_address", a_phone_needs_a_safe_tailscale_address),
+    ("wrong_arguments_are_refused", wrong_arguments_are_refused),
+    #[cfg(target_os = "macos")]
+    ("launchd_opens_the_phone_door", launchd_opens_the_phone_door),
+    #[cfg(target_os = "macos")]
+    ("the_port_stays_taken_until_the_sharing_ends", the_port_stays_taken_until_the_sharing_ends),
+    #[cfg(target_os = "macos")]
+    ("a_removal_ends_the_sharing_of_a_setup_that_is_not_complete", a_removal_ends_the_sharing_of_a_setup_that_is_not_complete),
+    #[cfg(target_os = "macos")]
+    ("an_address_that_was_down_forgets_the_phones", an_address_that_was_down_forgets_the_phones),
+];
+
+const HOST: &str = "desk.example.ts.net";
+const ONLY_LOOKS: &str = "can only look";
+
+struct Tailscale(PathBuf);
+
+impl Tailscale {
+    fn new(desk: &Desk) -> Self {
+        let dir = desk.tmp.path().join("tailscale");
+        std::fs::create_dir(&dir).unwrap();
+        let fake = Self(dir);
+        fake.status(json!({"BackendState": "Running", "Self": {"DNSName": format!("{HOST}.")}, "CertDomains": [HOST]}));
+        fake.serves(json!({}));
+        script(
+            &fake.0.join("tailscale"),
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+echo "$*" >> calls
+if [ -e fails ]; then
+  case "$*" in $(cat fails)) echo "tailscaled does not answer" >&2; exit 1 ;; esac
+fi
+case "$*" in
+  "status --json") cat status.json ;;
+  "serve status --json") cat serve.json ;;
+  "serve --bg --https=443 http://127.0.0.1:"*)
+    if [ -e slow ]; then touch serving; sleep 2; fi
+    printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"desk.example.ts.net:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$4" > serve.json ;;
+  "serve --https=443 off") echo '{}' > serve.json ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"#,
+        );
+        fake
+    }
+
+    /// The commands that match the shell pattern `calls` fail from now on.
+    fn fails(&self, calls: Option<&str>) {
+        let file = self.0.join("fails");
+        match calls {
+            Some(calls) => write(&file, calls),
+            None => std::fs::remove_file(file).unwrap(),
+        }
+    }
+
+    fn status(&self, value: Value) {
+        write(&self.0.join("status.json"), &value.to_string());
+    }
+
+    fn serves(&self, value: Value) {
+        write(&self.0.join("serve.json"), &value.to_string());
+    }
+
+    fn served(&self) -> String {
+        read(&self.0.join("serve.json"))
+    }
+
+    fn phone(&self, desk: &Desk, args: &[&str]) -> Run {
+        run(self.command(desk, &[&["phone"], args].concat()))
+    }
+
+    fn command<'a>(&self, desk: &Desk, args: &[&str]) -> &'a mut Command {
+        let path = format!("{}:/usr/bin:/bin", self.0.display());
+        let command = Box::leak(Box::new(desk.command(args)));
+        command.env("PATH", path).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1")
+    }
+}
+
+struct Phones {
+    service: ActivatedService,
+    tailscale: Tailscale,
+}
+
+impl Phones {
+    fn new() -> Self {
+        let desk = Desk::new();
+        let tailscale = Tailscale::new(&desk);
+        Self { service: ActivatedService::with_phone_door(desk), tailscale }
+    }
+
+    fn port(&self) -> u16 {
+        self.service.phone_door.as_ref().unwrap().local_addr().unwrap().port()
+    }
+
+    fn call_as(&self, headers: &[(&str, &str)], method: &str, path: &str, body: &str) -> Response {
+        let mut text = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        for (name, value) in headers {
+            text.push_str(&format!("{name}: {value}\r\n"));
+        }
+        http_raw(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n{body}").as_bytes())
+    }
+
+    fn call(&self, cookie: &str, method: &str, path: &str, body: &str) -> Response {
+        self.call_as(&[("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", cookie)], method, path, body)
+    }
+
+    fn get(&self, cookie: &str, path: &str) -> Response {
+        self.call(cookie, "GET", path, "")
+    }
+
+    fn command(&self, args: &[&str]) -> Run {
+        self.tailscale.phone(&self.service.desk, args)
+    }
+
+    fn new_code(&self, name: &str) -> String {
+        let done = self.command(&["add", name]);
+        assert_eq!(done.code, EXIT_OK, "{done:?}");
+        assert_eq!(done.json()["address"], json!(format!("https://{HOST}/")));
+        done.json()["code"].as_str().expect("a code").to_string()
+    }
+
+    fn send_code(&self, code: &str) -> Response {
+        self.call("", "POST", "/phone/code", &json!({"code": code}).to_string())
+    }
+
+    fn add(&self, name: &str) -> String {
+        let answer = self.send_code(&self.new_code(name));
+        assert_eq!(answer.status, 204, "{}", answer.text());
+        answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string()
+    }
+
+    fn list(&self) -> PathBuf {
+        self.service.desk.home().join("phones")
+    }
+}
+
+fn a_phone_without_a_code_sees_nothing() {
+    let phones = Phones::new();
+    phones.new_code("pocket");
+    for cookie in ["", "__Host-senpai=", "__Host-senpai=wrong"] {
+        let page = phones.get(cookie, "/");
+        assert_eq!(page.status, 200);
+        assert!(page.text().contains("Add this phone") && !page.text().contains("id=\"app\""), "{}", page.text());
+        for path in ["/api/works", "/inbox/api/items", "/api/running", "/inbox/api/works/build-with-ai/1"] {
+            let refused = phones.get(cookie, path);
+            assert_eq!(refused.status, 401, "{path}");
+            assert!(!refused.text().contains("Build with AI"));
+        }
+    }
+    let manifest = phones.get("", "/phone/manifest.json");
+    assert_eq!((manifest.status, &manifest.json()["display"]), (200, &json!("standalone")));
+    assert!(phones.get("", "/phone/icon.png").body.starts_with(b"\x89PNG"));
+}
+
+fn a_code_adds_a_phone_once() {
+    let phones = Phones::new();
+    let code = phones.new_code("pocket");
+    assert!(code.len() == 6 && !code.contains(['0', 'O', '1', 'I', 'L']), "{code}");
+    let answer = phones.send_code(&format!(" {} ", code.to_lowercase()));
+    assert_eq!(answer.status, 204, "{}", answer.text());
+    let cookie = answer.header("Set-Cookie").unwrap().to_string();
+    for part in ["__Host-senpai=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age="] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let cookie = cookie.split(';').next().unwrap();
+    assert_eq!(phones.send_code(&code).status, 403, "a code works once");
+
+    let works = phones.get(&format!("theme=dark; {cookie}"), "/api/works");
+    assert_eq!((works.status, &works.json()["works"][0]["title"]), (200, &json!("Build with AI")));
+    let page = phones.get(cookie, "/").text();
+    assert!(page.contains("id=\"app\"") && page.contains("data-phone") && page.contains("/phone/manifest.json"), "{page}");
+    assert!(!phones.service.get("/", None).text().contains("<html lang=\"en\" data-phone"), "the page of the computer stays the same");
+
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(phones.list()).unwrap().permissions().mode() & 0o777, 0o600);
+    let key = cookie.split_once('=').unwrap().1;
+    assert!(!read(&phones.list()).contains(key), "the file does not hold the key itself");
+    let listed = phones.command(&["list"]);
+    assert_eq!(listed.json()["phones"][0]["name"], json!("pocket"));
+    assert!(!listed.stdout.contains("key"), "{listed:?}");
+    assert_eq!(phones.command(&["add", "pocket"]).code, EXIT_ERROR, "a name is for one phone");
+}
+
+fn wrong_codes_end_the_code() {
+    let phones = Phones::new();
+    let code = phones.new_code("pocket");
+    for wrong in ["", "222222", "2222222222", "é", "333333"] {
+        assert_eq!(phones.send_code(wrong).status, 403, "{wrong}");
+    }
+    assert_eq!(phones.send_code(&code).status, 403, "nobody can try codes until one works");
+    let old = phones.new_code("pocket");
+    let new = phones.new_code("pocket");
+    assert_eq!(phones.send_code(&old).status, 403, "a new code replaces the old one");
+    assert_eq!(phones.send_code(&new).status, 204);
+    for body in ["", "[]", "{}", "{\"code\": 5}"] {
+        assert_eq!(phones.call("", "POST", "/phone/code", body).status, 400, "{body}");
+    }
+}
+
+fn a_removed_phone_sees_nothing() {
+    let mut phones = Phones::new();
+    let (lost, kept) = (phones.add("lost"), phones.add("kept"));
+    assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
+    assert_eq!(phones.get(&lost, "/api/works").status, 401, "at once, while the service runs");
+    assert_eq!(phones.get(&kept, "/api/works").status, 200);
+    let unknown = phones.command(&["remove", "lost"]);
+    assert!(unknown.code == EXIT_ERROR && unknown.stderr.contains("kept"), "{unknown:?}");
+    phones.service.stop();
+    phones.service.start();
+    assert_eq!(phones.get(&kept, "/api/works").status, 200, "a restart keeps the phones");
+}
+
+fn a_file_of_a_task_needs_an_address_of_its_phone() {
+    let phones = Phones::new();
+    let (lost, kept) = (phones.add("lost"), phones.add("kept"));
+    let desk = &phones.service.desk;
+    let drawing = desk.tmp.path().join("drawing.html");
+    write(&drawing, "<p>cups</p>");
+    desk.ok(&["task", "add", "Cups"]);
+    desk.ok(&["task", "attach", "1", drawing.to_str().unwrap()]);
+    let url = |page: Response| page.json()["files"][0]["url"].as_str().expect("a file").to_string();
+    let task = "/api/works/build-with-ai/1";
+    let of_computer = url(phones.service.get(task, Some(&phones.service.sign_in())));
+    let (of_lost, of_kept) = (url(phones.get(&lost, task)), url(phones.get(&kept, task)));
+    let is_shown = |url: &str| phones.get("", url).text().contains("cups");
+    assert!(is_shown(&of_lost) && is_shown(&of_kept), "a sandboxed file loads its images and scripts without the cookie");
+    assert!(!is_shown(&of_computer) && !phones.get(&kept, &of_computer).text().contains("cups"));
+    assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
+    assert!(!is_shown(&of_lost) && is_shown(&of_kept));
+}
+
+fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {
+    let desk = &phones.service.desk;
+    let note = desk.tmp.path().join("plan.md");
+    write(&note, "# Plan\n\nSell cups.\n");
+    let mut command = desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]);
+    let review = spawn(command.arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "1"));
+    let key = phones.service.sign_in();
+    let path = wait_for(10.0, "the review", || {
+        phones.service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    (review, path, key)
+}
+
+fn a_phone_can_only_look() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let (mut review, path, key) = waiting_review(&phones);
+    assert_eq!(phones.get(&cookie, "/inbox/api/items").json()["items"][0]["url"], json!(path));
+    assert!(phones.get(&cookie, "/inbox/").text().contains("<html lang=\"en\" data-phone>"));
+    let page = phones.get(&cookie, &path);
+    assert!(page.status == 200 && page.text().contains("data-phone") && page.text().contains("<nav class=\"top\""), "{}", page.text());
+    assert!(phones.get(&cookie, &format!("{path}api/doc")).text().contains("Sell cups."));
+    assert_eq!(phones.get("", &format!("{path}api/doc")).status, 401, "the address of a review is not enough");
+
+    let approve = json!({"decision": "approve", "annotations": []}).to_string();
+    for (path, body) in [
+        (format!("{path}api/doc-decision"), approve.as_str()),
+        (format!("{path}api/decision"), approve.as_str()),
+        (format!("{path}api/closing?page=1"), ""),
+        ("/inbox/api/answer".into(), "{}"),
+        ("/api/running/stop".into(), "{}"),
+        ("/api/running/keep".into(), "{}"),
+    ] {
+        let refused = phones.call(&cookie, "POST", &path, body);
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(refused.text().contains(ONLY_LOOKS), "{}", refused.text());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(review.try_wait().unwrap().is_none(), "the review still waits");
+    assert_eq!(phones.service.get("/inbox/api/items", Some(&key)).json()["items"].as_array().unwrap().len(), 1);
+    review.kill().unwrap();
+    review.wait().unwrap();
+}
+
+fn a_look_from_a_phone_changes_nothing_on_the_computer() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let bin = phones.service.desk.tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for opener in ["open", "xdg-open"] {
+        script(&bin.join(opener), "#!/bin/sh\n");
+    }
+    assert_eq!(phones.get(&cookie, "/api/open").status, 204);
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let open = || run(phones.service.desk.command(&["open"]).env(NO_BROWSER_ENV, "0").env("PATH", &path)).stderr;
+    assert_eq!(open(), "", "a page on a phone is not the page on the computer");
+    assert_eq!(phones.get(&cookie, "/api/closed").status, 204);
+    assert!(open().contains("already open"), "and it does not close that one");
+
+    assert_eq!(phones.get(&cookie, "/inbox/api/items").status, 200);
+    let desk = &phones.service.desk;
+    let (note, opened) = (desk.tmp.path().join("plan.md"), desk.tmp.path().join("opened"));
+    write(&note, "# Plan\n");
+    for opener in ["open", "xdg-open", "osascript"] {
+        script(&bin.join(opener), &format!("#!/bin/sh\necho \"$0 $1\" >> '{}'\n", opened.display()));
+    }
+    let mut command = desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]);
+    command.arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "0").env("PATH", &path);
+    let mut review = spawn(&mut command);
+    let shown = wait_for(10.0, "the review", || std::fs::read_to_string(&opened).ok().filter(|text| text.ends_with('\n')));
+    assert!(shown.contains("open http://"), "the inbox on a phone is not the one on the computer: {shown}");
+    review.kill().unwrap();
+    review.wait().unwrap();
+}
+
+fn a_look_from_a_phone_does_not_open_a_review() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let desk = &phones.service.desk;
+    let note = desk.tmp.path().join("plan.md");
+    write(&note, "# Plan\n");
+    let mut command = desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]);
+    command.arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "1").env(IDLE_ENV, "2");
+    let review = spawn(&mut command);
+    let path = wait_for(10.0, "the review", || {
+        phones.get(&cookie, "/inbox/api/items").json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    assert_eq!(phones.get(&cookie, &path).status, 200);
+    assert_eq!(phones.get(&cookie, &format!("{path}api/doc")).status, 200);
+    assert_ne!(finish(review, 15).code, EXIT_OK, "nobody opened it on the computer, so it ends");
+}
+
+fn a_failed_setup_leaves_nothing() {
+    let phones = Phones::new();
+    phones.tailscale.fails(Some("serve --bg*"));
+    let failed = phones.command(&["add"]);
+    assert!(failed.code == EXIT_ERROR && failed.stderr.contains("does not answer"), "{failed:?}");
+    assert!(!phones.list().exists());
+    phones.tailscale.fails(None);
+    phones.add("pocket");
+    let before = read(&phones.list());
+    phones.tailscale.serves(json!({}));
+    phones.tailscale.fails(Some("serve --bg*"));
+    assert_eq!(phones.command(&["add", "tablet"]).code, EXIT_ERROR);
+    assert_eq!(read(&phones.list()), before, "the phones from before stay");
+}
+
+fn a_computer_with_a_new_name_needs_a_new_setup() {
+    let phones = Phones::new();
+    phones.add("pocket");
+    let before = read(&phones.list());
+    phones.tailscale.status(json!({"BackendState": "Running", "Self": {"DNSName": "shop.example.ts.net."}, "CertDomains": ["shop.example.ts.net"]}));
+    let refused = phones.command(&["add", "tablet"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains("senpai phone remove --all"), "{refused:?}");
+    assert_eq!(read(&phones.list()), before);
+}
+
+fn a_removal_waits_for_other_changes() {
+    let phones = Phones::new();
+    phones.add("pocket");
+    let lock = std::fs::File::create(phones.list().with_extension("lock")).unwrap();
+    // SAFETY: flock on a descriptor that `lock` owns.
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0);
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_ERROR);
+    assert!(phones.list().exists(), "the other change would write the phones back");
+    drop(lock);
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_OK);
+    assert!(!phones.list().exists());
+}
+
+fn a_list_that_cannot_be_read_stops_the_address() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut phones = Phones::new();
+    phones.add("pocket");
+    phones.service.stop();
+    phones.service.phone_door = None;
+    let mode = |mode| std::fs::set_permissions(phones.list(), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    phones.service.start();
+    wait_for(10.0, "the notice", || phones.service.get("/", None).text().contains("not safe").then_some(()));
+    let mode = |mode| std::fs::set_permissions(phones.list(), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o600);
+}
+
+fn an_address_that_another_program_took_forgets_the_phones() {
+    let mut phones = Phones::new();
+    let cookie = phones.add("pocket");
+    phones.service.stop();
+    let (door, second) = (phones.service.phone_door.take(), phones.service.listeners.pop().unwrap());
+    phones.service.start();
+    wait_for(10.0, "the notice", || phones.service.get("/", None).text().contains("not safe").then_some(()));
+    phones.service.stop();
+    phones.service.phone_door = door;
+    phones.service.listeners.push(second);
+    phones.service.start();
+    assert_eq!(phones.get(&cookie, "/api/works").status, 401, "that program can have the key of the phone");
+}
+
+fn the_two_doors_do_not_share_a_key() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let key = phones.service.sign_in();
+    let user = ("Tailscale-User-Login", "ada@example.com");
+    let ask = |headers: &[(&str, &str)]| phones.call_as(headers, "GET", "/api/works", "").status;
+    assert_eq!(ask(&[("Host", HOST), user, ("Cookie", &cookie)]), 200);
+    assert_eq!(ask(&[("Host", HOST), user, ("X-Senpai-Key", &key)]), 401);
+    assert_eq!(ask(&[("Host", HOST), ("Cookie", &cookie)]), 404, "Tailscale names the person only inside the private network");
+    let computer = phones.service.host();
+    for host in [computer.as_str(), "127.0.0.1", "example.com", "desk.example.ts.net:8443"] {
+        assert_eq!(ask(&[("Host", host), user, ("Cookie", &cookie), ("X-Senpai-Key", &key)]), 404, "{host}");
+    }
+    let service = &phones.service;
+    for host in [computer.as_str(), HOST] {
+        assert_ne!(service.call("GET", host, "/api/works", None, &[user, ("Cookie", &cookie)], "").status, 200, "{host}");
+    }
+    let inbox = service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
+    let path = split_url(&inbox).1;
+    assert!(phones.get("", &path).text().contains("Add this phone"));
+    assert_eq!(phones.get(&cookie, &path).status, 404, "the address with a token is only for the computer");
+}
+
+fn a_damaged_list_of_phones_lets_nobody_in() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let good = read(&phones.list());
+    for bad in ["", "{", "[]", "{\"host\": \"desk.example.ts.net\"}", "{\"host\": 5, \"phones\": []}"] {
+        write(&phones.list(), bad);
+        assert_eq!(phones.get(&cookie, "/api/works").status, 404, "{bad}");
+        let refused = phones.command(&["add", "tablet"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains("phones"), "{refused:?}");
+        assert_eq!(read(&phones.list()), bad, "it is not replaced");
+    }
+    write(&phones.list(), &good);
+    assert_eq!(phones.get(&cookie, "/api/works").status, 200);
+}
+
+fn a_phone_door_that_another_program_took_forgets_the_phones() {
+    let mut phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let door = phones.service.phone_door.take();
+    phones.service.stop();
+    phones.service.start();
+    wait_for(10.0, "the service", || (phones.service.get("/", None).status == 200).then_some(()));
+    phones.service.phone_door = door;
+    phones.service.stop();
+    phones.service.start();
+    assert_eq!(phones.get(&cookie, "/api/works").status, 401, "that program can have the key of the phone");
+}
+
+fn a_phone_needs_a_safe_tailscale_address() {
+    let phones = Phones::new();
+    let refused = |reason: &str| {
+        let done = phones.command(&["add"]);
+        assert_eq!(done.code, EXIT_ERROR, "{done:?}");
+        assert!(done.stderr.contains(reason), "{reason}: {done:?}");
+        assert!(!phones.list().exists(), "nothing is written");
+    };
+    let own = json!({"DNSName": format!("{HOST}.")});
+    phones.tailscale.status(json!({"BackendState": "Stopped", "Self": own, "CertDomains": [HOST]}));
+    refused("tailscale up");
+    phones.tailscale.status(json!({"BackendState": "Running", "Self": own, "CertDomains": null}));
+    refused("HTTPS");
+    phones.tailscale.status(json!({"BackendState": "Running", "Self": own, "CertDomains": [HOST]}));
+    let other = json!({"TCP": {"443": {"HTTPS": true}}, "Web": {"desk.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}});
+    phones.tailscale.serves(other.clone());
+    refused("443");
+    assert_eq!(phones.tailscale.served(), other.to_string(), "the other page stays");
+    let own_door = format!("http://127.0.0.1:{}", phones.port());
+    phones.tailscale.serves(json!({"TCP": {"443": {"HTTPS": true}}, "Web": {"desk.example.ts.net:443": {"Handlers": {"/": {"Proxy": own_door}}}}, "AllowFunnel": {"desk.example.ts.net:443": true}}));
+    refused("internet");
+    std::fs::remove_file(phones.tailscale.0.join("tailscale")).unwrap();
+    refused("Tailscale");
+}
+
+fn wrong_arguments_are_refused() {
+    let desk = Desk::new();
+    let tailscale = Tailscale::new(&desk);
+    for args in [&[][..], &["extra"], &["add", "a", "b"], &["add", ""], &["add", "a\nb"], &["add", "--all"], &["remove"], &["list", "x"]] {
+        let refused = tailscale.phone(&desk, args);
+        assert_eq!(refused.code, EXIT_ERROR, "{args:?}");
+        assert!(refused.stderr.starts_with("usage: senpai phone"), "{refused:?}");
+    }
+    assert!(tailscale.phone(&desk, &["--help"]).stdout.contains("remove"));
+    assert_eq!(tailscale.phone(&desk, &["list"]).json(), json!({"phones": []}));
+    assert!(!desk.home().join("phones").exists());
+}
+
+#[cfg(target_os = "macos")]
+fn ask_door(door: u16, method: &str, path: &str, cookie: &str, body: &str) -> Response {
+    let ask = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: ada\r\nCookie: {cookie}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    http_raw(&format!("127.0.0.1:{door}"), ask.as_bytes())
+}
+
+/// Sets the address up on a free port, adds a phone there and returns the
+/// port for phones with the cookie of that phone.
+#[cfg(target_os = "macos")]
+fn add_at_address(desk: &Desk, tailscale: &Tailscale) -> (u16, String) {
+    let port = crate::address::free_port();
+    assert_eq!(crate::address::address(desk, &["--port", &port]).code, EXIT_OK);
+    let done = tailscale.phone(desk, &["add"]);
+    assert_eq!(done.code, EXIT_OK, "{done:?}");
+    let door = port.parse::<u16>().unwrap() + 1;
+    let answer = ask_door(door, "POST", "/phone/code", "", &json!({"code": done.json()["code"]}).to_string());
+    assert_eq!(answer.status, 204, "{}", answer.text());
+    let cookie = answer.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
+    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200);
+    (door, cookie)
+}
+
+#[cfg(target_os = "macos")]
+fn the_port_stays_taken_until_the_sharing_ends() {
+    use crate::address::{address, agent_file, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let (door, cookie) = add_at_address(desk, &tailscale);
+    let list = desk.home().join("phones");
+    let is_taken = || std::net::TcpStream::connect(format!("127.0.0.1:{door}")).is_ok();
+
+    tailscale.fails(Some("serve*"));
+    for args in [&["phone", "remove", "--all"][..], &["phone", "remove", "--all"], &["address", "--remove"]] {
+        let failed = run(tailscale.command(desk, args));
+        assert!(failed.code == EXIT_ERROR && failed.stderr.contains("does not answer"), "{args:?}: {failed:?}");
+        assert!(is_taken(), "{args:?}: Tailscale still sends requests there");
+        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "{args:?}: the phone is out already");
+    }
+    tailscale.fails(None);
+    let alone = tailscale.served();
+    let mut beside: Value = serde_json::from_str(&alone).unwrap();
+    beside["Web"]["desk.example.ts.net:443"]["Handlers"]["/shop"] = json!({"Proxy": "http://127.0.0.1:3000"});
+    tailscale.serves(beside.clone());
+    let failed = tailscale.phone(desk, &["remove", "--all"]);
+    assert!(failed.code == EXIT_ERROR && failed.stderr.contains("tailscale serve status"), "{failed:?}");
+    assert!(is_taken() && serde_json::from_str::<Value>(&tailscale.served()).unwrap() == beside, "the page beside it stays, and so does the port");
+    write(&tailscale.0.join("serve.json"), &alone);
+    write(&list, "{");
+    let removed = tailscale.phone(desk, &["remove", "--all"]);
+    assert_eq!(removed.code, EXIT_OK, "{removed:?}");
+    assert_eq!(tailscale.served().trim(), "{}", "a damaged list does not hide the sharing");
+    assert!(!list.exists() && !is_taken() && !read(&agent_file(desk).unwrap()).contains("phone"));
+
+    assert_eq!(tailscale.phone(desk, &["add"]).code, EXIT_OK);
+    assert_eq!(run(tailscale.command(desk, &["address", "--remove"])).code, EXIT_OK);
+    assert_eq!(tailscale.served().trim(), "{}");
+    assert!(!list.exists() && !is_taken());
+    assert_eq!(address(desk, &["--check"]).json()["state"], json!("missing"));
+}
+
+#[cfg(target_os = "macos")]
+fn a_removal_ends_the_sharing_of_a_setup_that_is_not_complete() {
+    use crate::address::{launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let (door, _) = add_at_address(desk, &tailscale);
+    let is_taken = || std::net::TcpStream::connect(format!("127.0.0.1:{door}")).is_ok();
+
+    tailscale.serves(json!({}));
+    write(&tailscale.0.join("slow"), "");
+    let adding = spawn(tailscale.command(desk, &["phone", "add", "tablet"]));
+    wait_for(10.0, "the sharing", || tailscale.0.join("serving").exists().then_some(()));
+    let removed = tailscale.phone(desk, &["remove", "--all"]);
+    finish(adding, 15);
+    assert_eq!(removed.code, EXIT_OK, "{removed:?}");
+    assert!(tailscale.served().trim() == "{}" && !is_taken(), "a removal waits for a setup that runs: {}", tailscale.served());
+    std::fs::remove_file(tailscale.0.join("slow")).unwrap();
+
+    assert_eq!(tailscale.phone(desk, &["add"]).code, EXIT_OK);
+    let program = tailscale.0.join("tailscale");
+    let away = tailscale.0.join("away");
+    std::fs::rename(&program, &away).unwrap();
+    let unsure = tailscale.phone(desk, &["remove", "--all"]);
+    assert!(unsure.code == EXIT_ERROR && unsure.stderr.contains("tailscale serve --https=443 off"), "{unsure:?}");
+    assert!(!desk.home().join("phones").exists() && !is_taken(), "a computer without Tailscale can still end the setup");
+    std::fs::rename(&away, &program).unwrap();
+    tailscale.serves(json!({}));
+
+    assert_eq!(tailscale.phone(desk, &["add"]).code, EXIT_OK);
+    std::fs::remove_file(desk.home().join("address")).unwrap();
+    let moved = crate::address::address(desk, &["--port", &crate::address::free_port()]);
+    assert!(moved.code == EXIT_ERROR && moved.stderr.contains("senpai phone remove --all"), "{moved:?}");
+    assert_eq!(tailscale.phone(desk, &["remove", "--all"]).code, EXIT_OK);
+    assert_eq!(tailscale.served().trim(), "{}", "the entry of the system also knows the port");
+    assert_eq!(read(&desk.home().join("address")).trim(), (door - 1).to_string());
+}
+
+#[cfg(target_os = "macos")]
+fn an_address_that_was_down_forgets_the_phones() {
+    use crate::address::{address, agent_file, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let (door, cookie) = add_at_address(desk, &tailscale);
+    assert_eq!(address(desk, &[]).code, EXIT_OK);
+    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "an address that works keeps its phones");
+    // SAFETY: getuid has no preconditions.
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    Command::new("/bin/launchctl").args(["bootout", &domain]).arg(agent_file(desk).unwrap()).output().unwrap();
+    wait_for(10.0, "the free port", || std::net::TcpStream::connect(("127.0.0.1", door)).is_err().then_some(()));
+    assert_eq!(address(desk, &[]).code, EXIT_OK);
+    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, 401, "another program could have the port, and the key with it");
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_opens_the_phone_door() {
+    use crate::address::{address, agent_file, free_port, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let without = tailscale.phone(desk, &["add"]);
+    assert!(without.code == EXIT_ERROR && without.stderr.contains("senpai address"), "{without:?}");
+    run(&mut desk.command(&["serve", "--stop"]));
+
+    let port = free_port();
+    assert_eq!(address(desk, &["--port", &port]).code, EXIT_OK);
+    let before = read(&agent_file(desk).unwrap());
+    assert!(!before.contains("phone"), "without a phone there is no door for one");
+    let done = tailscale.phone(desk, &["add"]);
+    assert_eq!(done.code, EXIT_OK, "{done:?}");
+    let door = port.parse::<u16>().unwrap() + 1;
+    assert!(tailscale.served().contains(&format!("http://127.0.0.1:{door}\"")), "{}", tailscale.served());
+    assert_eq!(address(desk, &["--check"]).json()["state"], json!("current"));
+    run(&mut desk.command(&["serve", "--stop"]));
+    let ask = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: ada\r\nConnection: close\r\n\r\n");
+    let page = http_raw(&format!("127.0.0.1:{door}"), ask.as_bytes());
+    assert!(page.text().contains("Add this phone"), "the system starts the service for a phone: {}", page.text());
+    let moved = address(desk, &["--port", &free_port()]);
+    assert!(moved.code == EXIT_ERROR && moved.stderr.contains("senpai phone remove --all"), "{moved:?}");
+
+    let removed = tailscale.phone(desk, &["remove", "--all"]);
+    assert_eq!(removed.code, EXIT_OK, "{removed:?}");
+    assert_eq!(tailscale.served().trim(), "{}");
+    assert_eq!(read(&agent_file(desk).unwrap()), before, "everything is as before");
+    assert!(!desk.home().join("phones").exists());
+    assert!(std::net::TcpStream::connect(format!("127.0.0.1:{door}")).is_err());
+}

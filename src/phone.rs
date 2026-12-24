@@ -1,0 +1,456 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result};
+use crate::json::{self, Object, Value};
+use crate::pystr::PyStr;
+use crate::{address, diag, html, inbox, os};
+
+const LIST_FILE: &str = "phones";
+const LOCK_FILE: &str = "phones.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const SETUP_LOCK_FILE: &str = "phones-setup.lock";
+const SETUP_LOCK_WAIT: Duration = Duration::from_secs(60);
+/// A browser takes a `__Host-` cookie only from a page with HTTPS, and sends it
+/// only to that one name.
+const COOKIE: &str = "__Host-senpai";
+const COOKIE_SECONDS: u32 = 400 * 24 * 60 * 60;
+const USER_HEADER: &str = "Tailscale-User-Login";
+const CODE_LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const CODE_LENGTH: usize = 6;
+pub(crate) const CODE_MINUTES: u64 = 5;
+const ADD_PAGE: &str = include_str!("../assets/phone.html");
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
+const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+pub(crate) const NOT_ADDED: &str = "This phone is not added. Run `senpai phone add` on your computer, then open this page again.";
+pub(crate) const ONLY_LOOKS: &str = "This phone can only look. Decide on your computer.";
+
+const USAGE: &str = "usage: senpai phone add [NAME] | list | remove NAME | remove --all\n";
+const HELP: &str = "
+Look at your work from a phone, through your private Tailscale network.
+
+  add [NAME]     print a code for one more phone; it works once, for 5 minutes
+  list           the phones that can look
+  remove NAME    end the access of one phone at once
+  remove --all   end the access of every phone and take the setup back
+
+The first `add` needs `senpai address`, and Tailscale on this computer with HTTPS
+certificates turned on. It runs `tailscale serve`, so only devices in your own
+network reach the page. A phone can look at everything on the page, and it can
+change nothing.
+";
+
+fn other(text: impl Into<String>) -> Error {
+    Error::Other(text.into())
+}
+
+pub(crate) struct Phone {
+    name: String,
+    key: String,
+    added: String,
+}
+
+pub(crate) struct Phones {
+    host: String,
+    phones: Vec<Phone>,
+}
+
+fn hash(key: &str) -> String {
+    Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn list_path(home: &Path) -> PathBuf {
+    home.join(LIST_FILE)
+}
+
+fn read_raw(home: &Path) -> Result<Option<String>> {
+    let path = list_path(home);
+    match std::fs::read(&path) {
+        Ok(raw) => Ok(Some(String::from_utf8_lossy(&raw).into_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(other(format!("unable to read {}: {error}", path.display()))),
+    }
+}
+
+fn text(object: &Value, name: &str) -> Option<String> {
+    object.get(name).and_then(Value::as_pystr).map(PyStr::display)
+}
+
+impl Phones {
+    fn parse(raw: &str) -> Option<Self> {
+        let list = json::loads_str(raw).ok()?;
+        let phones = list.get("phones")?.as_array()?.iter().map(|phone| {
+            Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")? })
+        });
+        Some(Self { host: text(&list, "host").filter(|host| !host.is_empty())?, phones: phones.collect::<Option<_>>()? })
+    }
+
+    fn read(home: &Path) -> Result<Option<Self>> {
+        let damaged = || other(format!("the list of phones is damaged: {}; run `senpai phone remove --all`, then add your phones again", list_path(home).display()));
+        read_raw(home)?.map(|raw| Self::parse(&raw).ok_or_else(damaged)).transpose()
+    }
+
+    fn write(&self, home: &Path) -> Result<()> {
+        let phones = self.phones.iter().map(|phone| {
+            Value::Object(Object::new().with("name", phone.name.as_str()).with("key", phone.key.as_str()).with("added", phone.added.as_str()))
+        });
+        let list = Object::new().with("host", self.host.as_str()).with("phones", phones.collect::<Vec<_>>());
+        let path = list_path(home);
+        os::write_atomic(&path, format!("{}\n", json::dumps(&Value::Object(list), json::DEFAULT)).as_bytes()).map_err(other)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| other(format!("unable to protect {}: {e}", path.display())))
+    }
+
+    /// Tailscale removes a user header that the sender wrote, and adds its own
+    /// only for a person in the private network, never for the internet.
+    pub(crate) fn for_request(request: &tiny_http::Request) -> Option<Self> {
+        let list = Self::read(&inbox::home().ok()?).ok()??;
+        let is_here = address::header(request, "Host").is_some_and(|host| host.eq_ignore_ascii_case(&list.host));
+        let is_person = address::header(request, USER_HEADER).is_some_and(|user| !user.is_empty());
+        (is_here && is_person).then_some(list)
+    }
+
+    pub(crate) fn signed_in(&self, request: &tiny_http::Request) -> Option<&Phone> {
+        let cookies = address::header(request, "Cookie")?;
+        let key = hash(cookies.split(';').find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))?);
+        self.phones.iter().find(|phone| html::constant_time_eq(&phone.key, &key))
+    }
+
+    pub(crate) fn owns_file_token(&self, token: &str, secret: &str) -> bool {
+        self.phones.iter().any(|phone| html::constant_time_eq(&phone.file_token(secret), token))
+    }
+}
+
+impl Phone {
+    /// A browser sends no cookie for what a sandboxed file loads, so the
+    /// address of the file must hold a secret, and it must end with the phone.
+    pub(crate) fn file_token(&self, secret: &str) -> String {
+        hash(&format!("{secret} {}", self.key))
+    }
+}
+
+fn lock(home: &Path) -> Result<std::fs::File> {
+    let lock = os::lock(&home.join(LOCK_FILE), LOCK_WAIT).map_err(|e| other(format!("unable to lock the list of phones: {e}")))?;
+    lock.ok_or_else(|| other("another senpai changes the list of phones; try again"))
+}
+
+pub(crate) fn lock_setup(home: &Path) -> Result<std::fs::File> {
+    let lock = os::lock(&home.join(SETUP_LOCK_FILE), SETUP_LOCK_WAIT).map_err(|e| other(format!("unable to lock the setup of the phones: {e}")))?;
+    lock.ok_or_else(|| other("another senpai changes the address or the phones; try again"))
+}
+
+fn change<T>(home: &Path, edit: impl FnOnce(Option<Phones>) -> Result<T>) -> Result<T> {
+    let _lock = lock(home)?;
+    edit(Phones::read(home)?)
+}
+
+pub(crate) fn is_set_up(home: &Path) -> bool {
+    list_path(home).exists()
+}
+
+/// A program that held the port of the door had the requests of the phones,
+/// and with them their keys.
+pub(crate) fn forget_keys(home: &Path) -> Result<()> {
+    if read_raw(home)?.is_none() {
+        return Ok(());
+    }
+    let _lock = lock(home)?;
+    match read_raw(home)?.as_deref().and_then(Phones::parse) {
+        Some(list) if !list.phones.is_empty() => Phones { phones: Vec::new(), ..list }.write(home),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn new_code() -> String {
+    std::iter::repeat_with(|| os::random_bytes(CODE_LENGTH * 2))
+        .flatten()
+        .filter_map(|byte| CODE_LETTERS.get(usize::from(byte & 31)).copied())
+        .take(CODE_LENGTH)
+        .map(char::from)
+        .collect()
+}
+
+pub(crate) fn serve_asset(request: tiny_http::Request, name: &str) {
+    match name {
+        "manifest.json" => html::respond(request, 200, MANIFEST.into(), "application/manifest+json"),
+        "icon.png" => html::respond(request, 200, ICON.to_vec(), "image/png"),
+        _ => html::fail(request, 404, "not found"),
+    }
+}
+
+pub(crate) fn serve_add_page(request: tiny_http::Request) {
+    let nonce = os::token_urlsafe(24);
+    let page = ADD_PAGE.replace("__SENPAI_NONCE__", &nonce);
+    html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
+}
+
+pub(crate) fn add(request: tiny_http::Request, name: &str) {
+    let key = os::token_urlsafe(32);
+    let added = inbox::home().and_then(|home| {
+        change(&home, |list| {
+            let mut list = list.ok_or_else(|| other("the phones were removed"))?;
+            refuse_used_name(&list, name)?;
+            list.phones.push(Phone { name: name.to_string(), key: hash(&key), added: os::utc_timestamp() });
+            list.write(&home)
+        })
+    });
+    match added {
+        Ok(()) => {
+            let cookie = format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict");
+            html::respond_with_cookie(request, &cookie);
+        }
+        Err(error) => html::fail(request, 500, &error.message()),
+    }
+}
+
+fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
+    if list.phones.iter().any(|phone| phone.name == name) {
+        return Err(other(format!("a phone with the name {name} is added already; give this one another name, or remove that one first")));
+    }
+    Ok(())
+}
+
+fn tailscale(args: &[&str]) -> Result<String> {
+    let program = os::programs("tailscale").next().ok_or_else(|| other("Tailscale is not installed on this computer: https://tailscale.com/download"))?;
+    let done = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| other(format!("unable to run tailscale: {e}")))?;
+    if !done.status.success() {
+        return Err(other(format!("tailscale {} failed: {}", args.join(" "), String::from_utf8_lossy(&done.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
+fn tailscale_json(args: &[&str]) -> Result<Value> {
+    json::loads_str(&tailscale(args)?).map_err(|_| other(format!("tailscale {} did not print JSON", args.join(" "))))
+}
+
+fn network_name() -> Result<String> {
+    let status = tailscale_json(&["status", "--json"])?;
+    if !status.get("BackendState").is_some_and(|state| state.is_str("Running")) {
+        return Err(other("Tailscale is off on this computer; run `tailscale up` first"));
+    }
+    let name = status.get("Self").and_then(|own| text(own, "DNSName")).unwrap_or_default();
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let certified = status.get("CertDomains").and_then(Value::as_array).is_some_and(|names| names.iter().any(|known| known.is_str(&name)));
+    if name.is_empty() || !certified {
+        return Err(other("this Tailscale network has no HTTPS certificates; turn them on at https://login.tailscale.com/admin/dns first"));
+    }
+    Ok(name)
+}
+
+fn proxy(door: u16) -> String {
+    format!("http://127.0.0.1:{door}")
+}
+
+enum Port443 {
+    Free,
+    Door { site: String, is_public: bool },
+    Other,
+}
+
+fn port_443(door: u16) -> Result<Port443> {
+    let shared = tailscale_json(&["serve", "status", "--json"])?;
+    if shared.get("TCP").and_then(|ports| ports.get("443")).is_none() {
+        return Ok(Port443::Free);
+    }
+    let sites = shared.get("Web").and_then(Value::as_object);
+    let mut sites = sites.into_iter().flat_map(Object::iter).filter(|(site, _)| site.display().ends_with(":443"));
+    let (Some((site, page)), None) = (sites.next(), sites.next()) else { return Ok(Port443::Other) };
+    let handlers = page.get("Handlers").and_then(Value::as_object);
+    let is_door = handlers.is_some_and(|all| all.len() == 1 && all.get("/").and_then(|root| root.get("Proxy")).is_some_and(|to| to.is_str(&proxy(door))));
+    if !is_door {
+        return Ok(Port443::Other);
+    }
+    let site = site.display();
+    let is_public = shared.get("AllowFunnel").and_then(|sites| sites.get(&site)).is_some_and(|on| !matches!(on, Value::Bool(false)));
+    Ok(Port443::Door { site, is_public })
+}
+
+/// Returns what the person must still do, when nothing here can tell whether
+/// Tailscale shares the door.
+fn stop_sharing(door: Option<u16>) -> Result<Option<Error>> {
+    if os::programs("tailscale").next().is_none() {
+        return Ok(Some(other("the phones are removed, but there is no `tailscale` here; if it is still installed, run `tailscale serve --https=443 off`")));
+    }
+    let Some(door) = door else {
+        return match port_443(0)? {
+            Port443::Free => Ok(None),
+            _ => Err(other("the port for phones is unknown, and Tailscale shows a page on port 443; see `tailscale serve status`, end that one, and try again")),
+        };
+    };
+    let ended = match port_443(door)? {
+        Port443::Door { .. } => tailscale(&["serve", "--https=443", "off"]).map(drop),
+        _ => Ok(()),
+    };
+    if tailscale(&["serve", "status", "--json"])?.contains(&format!("{}\"", proxy(door))) {
+        return Err(other(format!(
+            "Tailscale still sends requests to port {door}, the one for phones; see `tailscale serve status`, end that entry (`tailscale serve reset` ends all of them), and try again"
+        )));
+    }
+    ended.map(|()| None)
+}
+
+fn door_of_service() -> Result<Option<u16>> {
+    let reply = inbox::request(Object::new().with("op", "phone-door"))?;
+    Ok(reply.get("port").and_then(Value::as_int).and_then(|port| port.try_into().ok()))
+}
+
+fn open_door(host: &str) -> Result<()> {
+    let opened = door_of_service()?;
+    let door = match opened {
+        Some(door) => door,
+        None => address::add_phone_door().and_then(|()| door_of_service())?.ok_or_else(|| other("the system did not open the port for phones"))?,
+    };
+    if matches!(port_443(door)?, Port443::Free) {
+        tailscale(&["serve", "--bg", "--https=443", &proxy(door)])?;
+    }
+    require_private(host, door)
+}
+
+/// Fails when a request for `host` would not come here, or could come from
+/// outside the private network.
+fn require_private(host: &str, door: u16) -> Result<()> {
+    match port_443(door)? {
+        Port443::Free => Ok(()),
+        Port443::Door { is_public: true, .. } => {
+            Err(other("Tailscale Funnel shows port 443 of this computer to the internet; turn it off first with `tailscale funnel --https=443 off`"))
+        }
+        Port443::Door { site, .. } if site.eq_ignore_ascii_case(&format!("{host}:443")) => Ok(()),
+        Port443::Door { .. } => Err(renamed()),
+        Port443::Other => Err(other("Tailscale shows another page on port 443 of this computer; see `tailscale serve status`, and end that one first")),
+    }
+}
+
+fn renamed() -> Error {
+    other("this computer had another Tailscale name when its phones were added; run `senpai phone remove --all`, then add them again")
+}
+
+fn request_code(name: &str) -> Result<String> {
+    let reply = inbox::request(Object::new().with("op", "phone-code").with("name", name))?;
+    let code = reply.get("code").and_then(Value::as_pystr).ok_or_else(|| other("the senpai service sent a malformed reply"))?;
+    Ok(code.display())
+}
+
+fn add_phone(name: &str) -> Result<()> {
+    let home = inbox::ensure_home()?;
+    let _no_other_setup = lock_setup(&home)?;
+    let list = Phones::read(&home)?;
+    if let Some(list) = &list {
+        refuse_used_name(list, name)?;
+    }
+    let host = network_name()?;
+    if list.as_ref().is_some_and(|list| list.host != host) {
+        return Err(renamed());
+    }
+    let door = door_of_service()?.map_or_else(address::phone_port, Ok)?;
+    require_private(&host, door)?;
+    let is_first = change(&home, |list| match list {
+        Some(_) => Ok(false),
+        None => Phones { host: host.clone(), phones: Vec::new() }.write(&home).map(|()| true),
+    })?;
+    let code = open_door(&host).and_then(|()| request_code(name)).map_err(|error| match is_first.then(|| take_back(&home)) {
+        Some(Err(more)) => other(format!("{}; and the setup is not taken back: {}; run `senpai phone remove --all`", error.message(), more.message())),
+        _ => error,
+    })?;
+    let page = format!("https://{host}/");
+    diag::write(&format!(
+        "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there and type {code}. The code works once, for {CODE_MINUTES} minutes\n"
+    ));
+    inbox::print_json(Object::new().with("address", page.as_str()).with("code", code.as_str()).with("name", name));
+    Ok(())
+}
+
+fn list_phones() -> Result<()> {
+    let list = Phones::read(&inbox::home()?)?;
+    let mut answer = Object::new();
+    if let Some(list) = &list {
+        answer.insert("address", format!("https://{}/", list.host).as_str().into());
+    }
+    let phones = list.iter().flat_map(|list| &list.phones);
+    let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str())));
+    inbox::print_json(answer.with("phones", phones.collect::<Vec<_>>()));
+    Ok(())
+}
+
+fn remove_phone(name: &str) -> Result<()> {
+    let home = inbox::home()?;
+    if !is_set_up(&home) {
+        return Err(other("no phone is added"));
+    }
+    change(&home, |list| {
+        let mut list = list.ok_or_else(|| other("no phone is added"))?;
+        let count = list.phones.len();
+        let names = list.phones.iter().map(|phone| phone.name.clone()).collect::<Vec<_>>().join(", ");
+        list.phones.retain(|phone| phone.name != name);
+        if list.phones.len() == count {
+            return Err(other(format!("no phone has the name {name}; the phones are: {}", if names.is_empty() { "none" } else { &names })));
+        }
+        list.write(&home)
+    })?;
+    list_phones()
+}
+
+/// Any program can take the port of the door once it is free, so Tailscale
+/// must have stopped sending phones there first.
+pub(crate) fn end_sharing(home: &Path, door: Option<u16>) -> Result<Option<Error>> {
+    forget_keys(home)?;
+    let left = stop_sharing(door)?;
+    let _lock = lock(home)?;
+    match std::fs::remove_file(list_path(home)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(other(format!("unable to remove the list of phones: {error}"))),
+        _ => Ok(left),
+    }
+}
+
+fn take_back(home: &Path) -> Result<()> {
+    let held = address::phone_door()?;
+    let door = match held.or_else(|| address::phone_port().ok()) {
+        Some(door) => Some(door),
+        None => door_of_service()?,
+    };
+    let left = end_sharing(home, door)?;
+    address::remove_phone_door()?;
+    left.map_or(Ok(()), Err)
+}
+
+fn remove_all() -> Result<()> {
+    let home = inbox::ensure_home()?;
+    let _no_other_setup = lock_setup(&home)?;
+    if is_set_up(&home) || address::phone_door()?.is_some() {
+        take_back(&home)?;
+    }
+    list_phones()
+}
+
+fn is_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 60 && !name.starts_with('-') && !name.chars().any(char::is_control)
+}
+
+pub fn main(argv: &[PyStr]) -> i32 {
+    let args: Vec<String> = argv.iter().map(PyStr::display).collect();
+    let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["-h" | "--help"] => {
+            print!("{USAGE}{HELP}");
+            Ok(())
+        }
+        ["add"] => add_phone("phone"),
+        ["add", name] if is_name(name) => add_phone(name),
+        ["list"] => list_phones(),
+        ["remove", "--all"] => remove_all(),
+        ["remove", name] if is_name(name) => remove_phone(name),
+        _ => {
+            eprintln!("{USAGE}senpai phone: error: unrecognized arguments");
+            return crate::EXIT_ERROR;
+        }
+    };
+    match done {
+        Ok(()) => crate::EXIT_OK,
+        Err(error) => {
+            diag::write(&format!("senpai phone: {}\n", error.message()));
+            crate::EXIT_ERROR
+        }
+    }
+}
