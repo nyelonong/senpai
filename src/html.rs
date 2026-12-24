@@ -42,6 +42,7 @@ const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 
 const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
+const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
 pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
@@ -57,21 +58,21 @@ const FONTS: [(&str, &[u8]); 5] = [
     ("allo-latin-var.woff2", include_bytes!("../assets/fonts/allo-latin-var.woff2")),
 ];
 pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
-    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_BASE__", asset_base)
+    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_SEND__", SEND).replace("__SENPAI_BASE__", asset_base)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Visitor {
     Computer,
-    Phone,
+    Phone { acts: bool },
 }
 
 impl Visitor {
     pub(crate) fn page(self, page: String) -> String {
         match self {
             Visitor::Computer => page,
-            Visitor::Phone => page
-                .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
+            Visitor::Phone { acts } => page
+                .replacen("<html lang=\"en\">", if acts { "<html lang=\"en\" data-phone=\"acts\">" } else { "<html lang=\"en\" data-phone>" }, 1)
                 .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
         }
     }
@@ -79,8 +80,12 @@ impl Visitor {
     pub(crate) fn policy(self, policy: String) -> String {
         match self {
             Visitor::Computer => policy,
-            Visitor::Phone => format!("{policy}; manifest-src 'self'"),
+            Visitor::Phone { .. } => format!("{policy}; manifest-src 'self'"),
         }
+    }
+
+    fn can_decide(self) -> bool {
+        !matches!(self, Visitor::Phone { acts: false })
     }
 }
 
@@ -1056,7 +1061,7 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     if !constant_time_eq(first, &session.token) {
         return None;
     }
-    if visitor == Visitor::Computer {
+    if visitor.can_decide() {
         session.requests.fetch_add(1, Ordering::SeqCst);
     }
     let rest = &parts[1..];
@@ -1072,6 +1077,40 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
         _ => return None,
     })
+}
+
+pub(crate) fn read_decision(request: &mut tiny_http::Request) -> std::result::Result<Vec<u8>, (u16, &'static str)> {
+    let size = request.body_length().ok_or((411, "a decision needs a Content-Length"))?;
+    if size > MAX_BODY_BYTES {
+        return Err((413, "the decision is too large"));
+    }
+    let mut body = Vec::with_capacity(size);
+    request.as_reader().take(size as u64).read_to_end(&mut body).map_err(|_| (400, "the decision is not valid JSON"))?;
+    Ok(body)
+}
+
+pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document: bool, body: &[u8]) {
+    let decoded = std::str::from_utf8(body).ok().and_then(|t| json::loads_str(t).ok());
+    let Some(decoded) = decoded else {
+        return fail(request, 400, "the decision is not valid JSON");
+    };
+    let document = if is_document { session.document.as_ref() } else { None };
+    let parsed = match (&session.index, document) {
+        (Index::Document(_), Some(_)) | (Index::Diff(_), None) => {
+            parse_decision(&decoded, &session.review_id, document, &session.index)
+        }
+        _ => Err(DecisionError("malformed annotation".into())),
+    };
+    match parsed {
+        Ok(result) => session.decide(result, |open| {
+            if open {
+                respond(request, 204, Vec::new(), "");
+            } else {
+                fail(request, 409, "this review is no longer waiting for a decision");
+            }
+        }),
+        Err(DecisionError(message)) => fail(request, 400, &message),
+    }
 }
 
 pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: Option<&str>, visitor: Visitor) {
@@ -1130,37 +1169,10 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: 
                 }
             }
             Some(kind @ ("decision" | "doc-decision")) => {
-                let kind = kind.to_string();
-                let Some(size) = request.body_length() else {
-                    return fail(request, 411, "a decision needs a Content-Length");
-                };
-                if size > MAX_BODY_BYTES {
-                    return fail(request, 413, "the decision is too large");
-                }
-                let mut body = Vec::with_capacity(size);
-                if request.as_reader().take(size as u64).read_to_end(&mut body).is_err() {
-                    return fail(request, 400, "the decision is not valid JSON");
-                }
-                let decoded = std::str::from_utf8(&body).ok().and_then(|t| json::loads_str(t).ok());
-                let Some(decoded) = decoded else {
-                    return fail(request, 400, "the decision is not valid JSON");
-                };
-                let document = if kind == "doc-decision" { session.document.as_ref() } else { None };
-                let parsed = match (&session.index, document) {
-                    (Index::Document(_), Some(_)) | (Index::Diff(_), None) => {
-                        parse_decision(&decoded, &session.review_id, document, &session.index)
-                    }
-                    _ => Err(DecisionError("malformed annotation".into())),
-                };
-                match parsed {
-                    Ok(result) => session.decide(result, |open| {
-                        if open {
-                            respond(request, 204, Vec::new(), "");
-                        } else {
-                            fail(request, 409, "this review is no longer waiting for a decision");
-                        }
-                    }),
-                    Err(DecisionError(message)) => fail(request, 400, &message),
+                let is_document = kind == "doc-decision";
+                match read_decision(&mut request) {
+                    Ok(body) => decide(session, request, is_document, &body),
+                    Err((status, message)) => fail(request, status, message),
                 }
             }
             _ => fail(request, 404, "not found"),

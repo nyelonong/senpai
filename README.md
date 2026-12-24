@@ -32,8 +32,7 @@ Or run this yourself from a Git repository with uncommitted changes:
 senpai review --criterion "Check this change and its tests" --repo "$(pwd -P)"
 ```
 
-Comment on any line and choose **Approve**, **Request changes**, or **Return to
-planning**. After approval, run `senpai commit --message "..."`: it commits exactly
+Comment on any line and choose **Approve** or **Request changes**. After approval, run `senpai commit --message "..."`: it commits exactly
 what you approved. If the reviewed state changes, review it again.
 
 To review and commit only part of a file, stage that part and pass `--staged FILE`.
@@ -174,9 +173,9 @@ senpai open             # signs your browser in, once
 
 ## Your work on your phone
 
-A phone can look at your work, the waiting reviews and the running programs through
-[Tailscale](https://tailscale.com), your own private network. It can change nothing yet:
-decide and answer on your computer.
+A phone can show your work, the waiting reviews and the running programs through
+[Tailscale](https://tailscale.com), your own private network. With Face ID or your fingerprint
+it can also decide a review, answer a question, and stop or keep a program.
 
 ```sh
 senpai phone add        # prints an address and a code
@@ -191,8 +190,14 @@ senpai phone remove phone
    for port 443 of that name. It refuses when another page is there, or when the internet can
    reach it.
 3. Open the address in Safari, add it to the Home Screen, open it from there and type the code.
+4. Turn on Face ID, or choose to only look.
 
 - A code works once, for 5 minutes, and ends after 5 wrong ones.
+- The phone asks for your face or finger for each action. That signature is for one review or
+  program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
+  still compares the diff with the one that you saw, as it does for each approval.
+- Face ID can be turned on only right after the code. For a phone that can only look, run
+  `senpai phone remove NAME`, then add it again. `senpai phone list` shows which phones can decide.
 - Each phone has a key of its own. `senpai phone remove NAME` ends it at once, and
   `senpai phone remove --all` also takes the setup back.
 - The computer must be awake.

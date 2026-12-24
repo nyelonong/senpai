@@ -67,7 +67,7 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .programs .soft{color:var(--muted)}
 .programs small{display:none;font-size:13.5px;font-weight:400;color:var(--muted)}
 .programs .choices{gap:2px}
-[data-phone] .programs .choices{display:none}
+[data-phone=""] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
 .more{margin:8px 12px}
@@ -145,7 +145,7 @@ __SENPAI_MENU__
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 const BASE = "__SENPAI_BASE__";
-const PHONE = "phone" in document.documentElement.dataset;
+__SENPAI_SEND__
 const INBOX = "__SENPAI_INBOX__";
 const LOGOS = __SENPAI_LOGOS__;
 // Storage belongs to one address with its port; a cookie goes to every port.
@@ -431,11 +431,12 @@ let runningProblem = "";
 
 async function send(action, body) {
   try {
-    const answer = await fetch(BASE + "api/running/" + action, {method: "POST", body: JSON.stringify(body), cache: "no-store", headers: keyHeader()});
+    const answer = await postAction(BASE + "api/running/" + action, JSON.stringify(body), {headers: keyHeader()});
     const said = answer.status === 204 ? {} : await answer.json();
     return answer.ok ? said : {problem: said.error, status: answer.status};
-  } catch {
-    return {problem: "The senpai service did not answer, so this is maybe not done. Run senpai open and look again."};
+  } catch (failure) {
+    if (failure instanceof NotSent) return {problem: failure.message, notSent: true};
+    return {problem: "The senpai service did not answer, so this is maybe not done. " + (PHONE ? "Reload this page" : "Run senpai open") + " and look again."};
   }
 }
 
@@ -487,18 +488,30 @@ function askToStop(project, program) {
   title.id = "stop-title";
   const text = el("p", "", stopText(project, program));
   text.setAttribute("role", "status");
+  const unsent = el("p");
+  unsent.setAttribute("role", "alert");
+  unsent.hidden = true;
   const also = alsoEnds(project, program);
   let force = false;
   let rest;
   const close = button("Cancel", () => box.close());
   const stop = button("Stop", async () => {
     stop.disabled = true;
+    unsent.hidden = true;
     stop.textContent = "Stopping…";
     close.textContent = "Close";
     runningProblem = "";
     const wasAsked = stoppedPrograms.some(before => before.id === program.id);
     const asked = Date.now();
     const answer = await send("stop", {id: program.id, force, rest});
+    if (answer.notSent && box.open) {
+      unsent.textContent = answer.problem;
+      unsent.hidden = false;
+      stop.textContent = force ? "Force stop" : "Stop";
+      stop.disabled = false;
+      stop.focus();
+      return;
+    }
     const ended = answer.ended || (wasAsked && !rest && answer.status === 404);
     rest = answer.rest;
     const stillRuns = name + (answer.partly ? " did not end completely" : " still runs");
@@ -526,7 +539,7 @@ function askToStop(project, program) {
     close.focus();
     refresh();
   });
-  const box = el("dialog", "", title, text, el("div", "choices", close, stop));
+  const box = el("dialog", "", title, text, unsent, el("div", "choices", close, stop));
   box.setAttribute("aria-labelledby", title.id);
   box.addEventListener("close", () => {
     box.remove();

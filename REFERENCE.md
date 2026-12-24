@@ -44,7 +44,7 @@ TARGET="$(cd /path/to/your/git-repository && pwd -P)"
 | --- | --- |
 | **Approve** | Verify the captured state before staging |
 | **Request changes** | Correct, check, review again |
-| **Return to planning** | Stop; revisit scope/plan |
+| `return-to-planning`, only from another reviewer | Stop; revisit scope/plan |
 | **Cancelled** | Stop |
 
 ## Delegated launch and recovery
@@ -605,7 +605,7 @@ and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
 
 `senpai tui` shows the inbox in a terminal and works with keys or the mouse:
 click a line or drag across lines to select them, click **Comment**, then
-**Approve**, **Request changes** or **Return to planning**. Every decision asks
+**Approve** or **Request changes**. Every decision asks
 for confirmation first. `senpai tui --item ID` opens one item and exits once it
 is decided, here or in the browser. Press `?` for all keys.
 

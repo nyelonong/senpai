@@ -352,9 +352,15 @@ pub fn split_url(url: &str) -> (String, String) {
 
 /// Sends raw request bytes to `address` and reads the whole response.
 pub fn http_raw(address: &str, request: &[u8]) -> Response {
+    http_in_parts(address, request, || (), b"")
+}
+
+pub fn http_in_parts(address: &str, request: &[u8], meanwhile: impl FnOnce(), rest: &[u8]) -> Response {
     let mut stream = TcpStream::connect(address).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
     stream.write_all(request).expect("send");
+    meanwhile();
+    let _ = stream.write_all(rest);
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
     parse_response(&raw)

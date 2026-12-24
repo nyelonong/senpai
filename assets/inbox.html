@@ -47,7 +47,7 @@ __SENPAI_MENU__
 <script>
 "use strict";
 const BOOT = __INBOX_BOOT__;
-const PHONE = "phone" in document.documentElement.dataset;
+__SENPAI_SEND__
 // Storage belongs to one address with its port; a cookie goes to every port.
 function keyHeader() {
   try {
@@ -64,6 +64,7 @@ place.setAttribute("aria-current", "page");
 const offline = document.getElementById("offline");
 const signedOut = document.getElementById("signed-out");
 const shown = new Map();
+const nameOf = item => item.id + " " + (item.key || item.url);
 
 function age(seconds) {
   if (seconds < 60) return "just now";
@@ -120,25 +121,25 @@ function questionForm(item, card) {
   send.type = "button";
   const dismiss = el("button", "quiet", "Dismiss");
   dismiss.type = "button";
-  async function post(body) {
+  async function answer(body) {
     error.textContent = "";
     send.disabled = dismiss.disabled = true;
     try {
-      const response = await fetch(BOOT.answerUrl, {method: "POST", headers: {"Content-Type": "application/json", ...keyHeader()}, body: JSON.stringify(body)});
+      const response = await postAction(BOOT.answerUrl, JSON.stringify({id: item.id, key: item.key, ...body}), {headers: {"Content-Type": "application/json", ...keyHeader()}});
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
         throw new Error(detail.error || "the answer was not accepted");
       }
       card.remove();
-      shown.delete(item.id);
+      shown.delete(nameOf(item));
       showSummary();
     } catch (failure) {
       error.textContent = failure.message;
       send.disabled = dismiss.disabled = false;
     }
   }
-  send.addEventListener("click", () => post({id: item.id, option: chosen, text: text.value}));
-  dismiss.addEventListener("click", () => post({id: item.id, dismissed: true}));
+  send.addEventListener("click", () => answer({option: chosen, text: text.value}));
+  dismiss.addEventListener("click", () => answer({dismissed: true}));
   form.append(text, dismiss, send, error);
   card.append(form);
 }
@@ -155,7 +156,7 @@ function card(item) {
   text.append(el("p", "title", item.title || "(no description)"), meta);
   node.append(text);
   if (item.kind === "question") {
-    if (PHONE) node.append(el("p", "meta", "Answer it on your computer."));
+    if (PHONE && !ACTS) node.append(el("p", "meta", "Answer it on your computer. To answer here, remove this phone and add it again with Face ID."));
     else questionForm(item, node);
   } else {
     const open = el("a", "open", "Review");
@@ -201,16 +202,17 @@ async function poll() {
     const {items} = await response.json();
     offline.hidden = true;
     content.hidden = false;
-    const live = new Set(items.map(item => item.id));
+    const live = new Set(items.map(nameOf));
     for (const [id, entry] of shown) {
       if (!live.has(id)) { entry.node.remove(); shown.delete(id); }
     }
     for (const item of items) {
-      if (!shown.has(item.id)) {
-        shown.set(item.id, card(item));
-        list.append(shown.get(item.id).node);
+      const name = nameOf(item);
+      if (!shown.has(name)) {
+        shown.set(name, card(item));
+        list.append(shown.get(name).node);
       }
-      const {ageNode, placeNode} = shown.get(item.id);
+      const {ageNode, placeNode} = shown.get(name);
       ageNode.textContent = age(item.age);
       placeNode.textContent = placeText(item, items);
     }

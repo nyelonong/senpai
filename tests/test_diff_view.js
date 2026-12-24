@@ -979,3 +979,131 @@ test('the diff leaves out only the header lines that repeat the file name', () =
     assert.deepEqual(shown, ['old mode 100644', 'new mode 100755', '@@ -1 +1 @@', '-- a note', '++ a note'], view);
   }
 });
+
+function sender(dataset, get) {
+  const calls = [];
+  const context = vm.createContext({
+    URL, TextEncoder, crypto, calls, location: 'https://desk.example.ts.net/inbox/',
+    document: {documentElement: {dataset}},
+    navigator: {credentials: {get}},
+    fetch: async (url, options) => {
+      calls.push({url, ...options});
+      return {ok: true, json: async () => ({nonce: 'once', passkey: 'c0ffee'})};
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../assets/send.js'), 'utf8'), context);
+  return {calls, post: (url, body, options) => context.postAction(url, body, options)};
+}
+
+const bytes = text => new TextEncoder().encode(text);
+
+test('a phone signs exactly the path and the body that it sends', async () => {
+  let asked;
+  const {calls, post} = sender({phone: 'acts'}, async ({publicKey}) => {
+    asked = publicKey;
+    return {response: {authenticatorData: bytes('a'), clientDataJSON: bytes('b'), signature: bytes('c')}};
+  });
+  await post('api/answer', '{"text":"é"}', {credentials: 'omit', headers: {'X-Senpai-Key': 'key'}});
+  const challenge = await crypto.subtle.digest('SHA-256', bytes('once\n/inbox/api/answer\n{"text":"é"}'));
+  assert.deepEqual(Buffer.from(asked.challenge), Buffer.from(challenge));
+  assert.equal(asked.userVerification, 'required');
+  assert.deepEqual(Array.from(asked.allowCredentials[0].id), [0xc0, 0xff, 0xee]);
+  assert.deepEqual(calls.map(call => call.url), ['/phone/challenge', 'api/answer']);
+  assert.equal(calls[1].credentials, 'same-origin', 'without its cookie a phone is a stranger');
+  assert.deepEqual({...calls[1].headers}, {'X-Senpai-Key': 'key', 'Senpai-Passkey': '61.62.63'});
+});
+
+test('without a confirmation a phone sends nothing, and it asks once at a time', async () => {
+  let refuse;
+  const {calls, post} = sender({phone: 'acts'}, () => new Promise((_, reject) => { refuse = reject; }));
+  const first = post('api/answer', '{}');
+  await assert.rejects(post('api/answer', '{}'), /still asks/);
+  while (!refuse) await new Promise(setImmediate);
+  refuse(new Error('NotAllowedError'));
+  await assert.rejects(first, /nothing was sent/);
+  assert.deepEqual(calls.map(call => call.url), ['/phone/challenge']);
+});
+
+test('the page of the computer sends as before', async () => {
+  const {calls, post} = sender({}, () => assert.fail('no passkey here'));
+  await post('api/answer', '{}', {credentials: 'omit'});
+  assert.deepEqual(calls.map(call => ({...call})), [{url: 'api/answer', method: 'POST', cache: 'no-store', credentials: 'omit', body: '{}'}]);
+});
+
+test('a phone reads a review with its cookie', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../assets/review-page.html'), 'utf8');
+  const read = source.match(/async function loadReview\(\) \{[\s\S]*?\n\}/)[0];
+  for (const [PHONE, expected] of [[true, 'same-origin'], [false, 'omit']]) {
+    let sent;
+    const context = vm.createContext({PHONE, boot: {url: '/review/', reviewUrl: 'api/doc'}, fetch: async (_, options) => {
+      sent = options.credentials;
+      return {ok: true, json: async () => ({})};
+    }});
+    vm.runInContext(read + '\nloadReview();', context);
+    assert.equal(sent, expected);
+  }
+});
+
+const pageOf = name => fs.readFileSync(path.join(__dirname, '../assets/' + name), 'utf8');
+
+test('an answer that is not JSON sends nothing, and a lost answer is maybe done', async () => {
+  const answers = [{ok: false, json: async () => JSON.parse('<html>')}, {ok: true, json: async () => ({})}];
+  for (const answer of answers) {
+    const context = vm.createContext({URL, TextEncoder, crypto, location: 'https://desk.example.ts.net/', document: {documentElement: {dataset: {phone: 'acts'}}},
+      navigator: {credentials: {get: () => assert.fail('it asks for nothing')}}, fetch: async () => answer});
+    vm.runInContext(pageOf('send.js'), context);
+    await assert.rejects(context.postAction('api/answer', '{}'), failure => failure instanceof vm.runInContext('NotSent', context) && /nothing was sent/.test(failure.message));
+  }
+  const lost = vm.createContext({URL, document: {documentElement: {dataset: {}}}, fetch: async () => { throw new TypeError('Failed to fetch'); }});
+  vm.runInContext(pageOf('send.js'), lost);
+  await assert.rejects(lost.postAction('api/answer', '{}'), /maybe/);
+});
+
+test('a decision without an answer is maybe sent', async () => {
+  const said = [];
+  const context = vm.createContext({state: {threads: []}, boot: {url: '/review/', decisionUrl: 'api/doc-decision'}, NotSent: class extends Error {},
+    el: () => ({value: ''}), say: text => said.push(text), postAction: async () => { throw new Error('lost'); }});
+  vm.runInContext(pageOf('review-page.html').match(/async function sendDecision\(decision\) \{[\s\S]*?\n\}/)[0], context);
+  assert.equal(await context.sendDecision('approve'), false);
+  assert.match(said[0], /maybe sent.*inbox/);
+});
+
+function fakeNode(tag, text, children) {
+  const node = {tag, textContent: text, children, disabled: false, hidden: false, open: false, dataset: {}, listeners: {},
+    setAttribute() {}, append() {}, remove() {}, focus() {}, showModal() { node.open = true; }, close() { node.open = false; },
+    addEventListener(name, run) { node.listeners[name] = run; }};
+  return node;
+}
+
+test('a stop that nobody confirmed can be tried again', async () => {
+  const sent = [], nodes = [];
+  const answers = [{partly: true, rest: ['41']}, {problem: 'Your phone did not confirm.', notSent: true}, {ended: true}];
+  const make = (tag, _, text, ...children) => { const node = fakeNode(tag, text, children); nodes.push(node); return node; };
+  const context = vm.createContext({STOP_SECONDS: 5, stoppedPrograms: [], runningProblem: '', document: {body: {append() {}}}, app: {querySelectorAll: () => [], querySelector: () => null},
+    el: make, button: (text, press) => { const node = make('button', '', text); node.press = press; return node; },
+    programName: program => program.name, stopText: () => '', alsoEnds: () => '', watchForRestart() {}, refresh: async () => {},
+    send: async (action, body) => { sent.push({...body}); return answers.shift(); }});
+  vm.runInContext(pageOf('work.html').match(/function askToStop\([\s\S]*?\n\}/)[0], context);
+  context.askToStop({name: 'shop'}, {id: '40', name: 'server', kind: 'server'});
+  const stop = nodes.find(node => node.textContent === 'Stop');
+  await stop.press();
+  await stop.press();
+  assert.ok(!stop.hidden && !stop.disabled && stop.textContent === 'Force stop');
+  const shown = nodes.filter(node => node.tag === 'p' && !node.hidden).map(node => node.textContent);
+  assert.ok(/loses what it did not save/.test(shown[0]) && shown[1] === 'Your phone did not confirm.', 'the warning stays: ' + shown);
+  await stop.press();
+  assert.deepEqual(sent.map(({force, rest}) => [force, rest]), [[false, undefined], [true, ['41']], [true, ['41']]]);
+});
+
+test('a phone says that Face ID is maybe on when no answer comes back', async () => {
+  const nodes = {};
+  const response = {getPublicKey: () => bytes('k'), clientDataJSON: bytes('c')};
+  const context = vm.createContext({TextEncoder, crypto, Uint8Array, location: {hash: '', replace() {}}, matchMedia: () => ({matches: true}),
+    document: {documentElement: {dataset: {phone: ''}}, getElementById: id => nodes[id] ??= fakeNode('p', '', [])},
+    navigator: {standalone: true, credentials: {create: async () => ({rawId: bytes('i'), response})}},
+    fetch: async url => { if (url === '/phone/passkey') throw new TypeError('Load failed'); return {ok: true, json: async () => ({nonce: 'once'})}; }});
+  vm.runInContext(pageOf('phone.html').match(/<script[^>]*>([\s\S]*)<\/script>/)[1].replace('__SENPAI_SEND__', pageOf('send.js')), context);
+  await nodes['turn-on'].listeners.click();
+  assert.match(nodes['face-problem'].textContent, /maybe on/);
+  assert.equal(nodes['only-look'].textContent, 'Open senpai');
+});

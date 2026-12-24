@@ -284,8 +284,11 @@ pub fn uuid4_hex() -> String {
 
 /// `secrets.token_urlsafe(n)`.
 pub fn token_urlsafe(n: usize) -> String {
+    base64url(&random_bytes(n))
+}
+
+pub fn base64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = random_bytes(n);
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];

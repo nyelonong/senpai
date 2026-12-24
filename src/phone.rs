@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
+use crate::passkey::Passkey;
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os};
 
@@ -28,21 +29,22 @@ const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const NOT_ADDED: &str = "This phone is not added. Run `senpai phone add` on your computer, then open this page again.";
-pub(crate) const ONLY_LOOKS: &str = "This phone can only look. Decide on your computer.";
+pub(crate) const ONLY_LOOKS: &str = "This phone can only look. Decide on your computer, or remove this phone and add it again with Face ID.";
 
 const USAGE: &str = "usage: senpai phone add [NAME] | list | remove NAME | remove --all\n";
 const HELP: &str = "
-Look at your work from a phone, through your private Tailscale network.
+Look at your work and decide from a phone, through your private Tailscale network.
 
   add [NAME]     print a code for one more phone; it works once, for 5 minutes
-  list           the phones that can look
+  list           the phones, and which of them can decide
   remove NAME    end the access of one phone at once
   remove --all   end the access of every phone and take the setup back
 
 The first `add` needs `senpai address`, and Tailscale on this computer with HTTPS
 certificates turned on. It runs `tailscale serve`, so only devices in your own
-network reach the page. A phone can look at everything on the page, and it can
-change nothing.
+network reach the page. A phone can look at everything on the page. When you turn
+on Face ID or your fingerprint while you add it, it can also decide a review, answer
+a question and stop a program, and it asks for your face or finger each time.
 ";
 
 fn other(text: impl Into<String>) -> Error {
@@ -53,11 +55,17 @@ pub(crate) struct Phone {
     name: String,
     key: String,
     added: String,
+    passkey: Option<Passkey>,
 }
 
 pub(crate) struct Phones {
     host: String,
     phones: Vec<Phone>,
+}
+
+pub(crate) struct NewPhone {
+    pub(crate) id: String,
+    pub(crate) cookie: String,
 }
 
 fn hash(key: &str) -> String {
@@ -85,7 +93,11 @@ impl Phones {
     fn parse(raw: &str) -> Option<Self> {
         let list = json::loads_str(raw).ok()?;
         let phones = list.get("phones")?.as_array()?.iter().map(|phone| {
-            Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")? })
+            let passkey = match phone.get("passkey") {
+                Some(passkey) => Some(Passkey::parse(passkey)?),
+                None => None,
+            };
+            Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")?, passkey })
         });
         Some(Self { host: text(&list, "host").filter(|host| !host.is_empty())?, phones: phones.collect::<Option<_>>()? })
     }
@@ -97,7 +109,11 @@ impl Phones {
 
     fn write(&self, home: &Path) -> Result<()> {
         let phones = self.phones.iter().map(|phone| {
-            Value::Object(Object::new().with("name", phone.name.as_str()).with("key", phone.key.as_str()).with("added", phone.added.as_str()))
+            let mut saved = Object::new().with("name", phone.name.as_str()).with("key", phone.key.as_str()).with("added", phone.added.as_str());
+            if let Some(passkey) = &phone.passkey {
+                saved.insert("passkey", passkey.to_value());
+            }
+            Value::Object(saved)
         });
         let list = Object::new().with("host", self.host.as_str()).with("phones", phones.collect::<Vec<_>>());
         let path = list_path(home);
@@ -120,6 +136,10 @@ impl Phones {
         self.phones.iter().find(|phone| html::constant_time_eq(&phone.key, &key))
     }
 
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
     pub(crate) fn owns_file_token(&self, token: &str, secret: &str) -> bool {
         self.phones.iter().any(|phone| html::constant_time_eq(&phone.file_token(secret), token))
     }
@@ -130,6 +150,14 @@ impl Phone {
     /// address of the file must hold a secret, and it must end with the phone.
     pub(crate) fn file_token(&self, secret: &str) -> String {
         hash(&format!("{secret} {}", self.key))
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn passkey(&self) -> Option<&Passkey> {
+        self.passkey.as_ref()
     }
 }
 
@@ -184,27 +212,31 @@ pub(crate) fn serve_asset(request: tiny_http::Request, name: &str) {
 
 pub(crate) fn serve_add_page(request: tiny_http::Request) {
     let nonce = os::token_urlsafe(24);
-    let page = ADD_PAGE.replace("__SENPAI_NONCE__", &nonce);
+    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_NONCE__", &nonce);
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
 }
 
-pub(crate) fn add(request: tiny_http::Request, name: &str) {
+pub(crate) fn add(name: &str) -> Result<NewPhone> {
+    let home = inbox::home()?;
     let key = os::token_urlsafe(32);
-    let added = inbox::home().and_then(|home| {
-        change(&home, |list| {
-            let mut list = list.ok_or_else(|| other("the phones were removed"))?;
-            refuse_used_name(&list, name)?;
-            list.phones.push(Phone { name: name.to_string(), key: hash(&key), added: os::utc_timestamp() });
-            list.write(&home)
-        })
-    });
-    match added {
-        Ok(()) => {
-            let cookie = format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict");
-            html::respond_with_cookie(request, &cookie);
-        }
-        Err(error) => html::fail(request, 500, &error.message()),
-    }
+    let id = hash(&key);
+    change(&home, |list| {
+        let mut list = list.ok_or_else(|| other("the phones were removed"))?;
+        refuse_used_name(&list, name)?;
+        list.phones.push(Phone { name: name.to_string(), key: id.clone(), added: os::utc_timestamp(), passkey: None });
+        list.write(&home)
+    })?;
+    Ok(NewPhone { id, cookie: format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict") })
+}
+
+pub(crate) fn add_passkey(id: &str, passkey: Passkey) -> Result<()> {
+    let home = inbox::home()?;
+    change(&home, |list| {
+        let mut list = list.ok_or_else(|| other("the phones were removed"))?;
+        let phone = list.phones.iter_mut().find(|phone| phone.key == id && phone.passkey.is_none());
+        phone.ok_or_else(|| other("this phone was removed, or it has Face ID already"))?.passkey = Some(passkey);
+        list.write(&home)
+    })
 }
 
 fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
@@ -370,7 +402,7 @@ fn list_phones() -> Result<()> {
         answer.insert("address", format!("https://{}/", list.host).as_str().into());
     }
     let phones = list.iter().flat_map(|list| &list.phones);
-    let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str())));
+    let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str()).with("acts", phone.passkey.is_some())));
     inbox::print_json(answer.with("phones", phones.collect::<Vec<_>>()));
     Ok(())
 }

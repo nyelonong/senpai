@@ -27,6 +27,7 @@ mod lint_comments;
 mod lint_docs;
 mod markdown;
 mod os;
+mod passkey;
 mod phone;
 mod process;
 mod pystr;

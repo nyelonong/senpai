@@ -24,7 +24,9 @@
 @font-face{font-family:"JetBrains Mono";src:url("__SENPAI_BASE__font/jetbrains-mono-700.woff2") format("woff2");font-weight:700;font-style:normal;font-display:swap}
 *{box-sizing:border-box}
 .on-phone{display:none}
-[data-phone] .on-phone{display:block}
+[data-phone=""] .on-phone{display:block}
+/* Safari zooms the page when a field with smaller letters gets the focus. */
+[data-phone] textarea{font-size:16px}
 .top{display:flex;align-items:center;gap:2px;padding:12px 24px 0;font:400 14px/1.5 var(--font)}
 .top b{font-weight:750;font-size:16px;letter-spacing:-.01em;margin-right:14px}
 .top a{padding:5px 11px;border-radius:20px;color:var(--muted);text-decoration:none}

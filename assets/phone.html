@@ -20,10 +20,12 @@ input{width:100%;height:60px;border:1px solid var(--line);border-radius:16px;bac
 button{width:100%;margin:14px 0 0;padding:15px;border:0;border-radius:26px;background:var(--ok);color:var(--bg);font:inherit;font-weight:650}
 input:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.6}
-#problem{margin:14px 0 0;color:var(--hot)}
+button.quiet{background:none;color:var(--muted)}
+.problem{margin:14px 0 0;color:var(--hot)}
 </style>
 </head>
 <body><main>
+<section id="with-code">
 <h1>Add this phone</h1>
 <p id="install">First put senpai on your Home Screen: tap Share, then Add to Home Screen. Open it from there and type the code, because the Home Screen and the browser sign in separately.</p>
 <p>On your computer, run <code>senpai phone add</code>. It prints a code that works once, for 5 minutes.</p>
@@ -31,26 +33,74 @@ button:disabled{opacity:.6}
 <label for="code">Code</label>
 <input id="code" maxlength="6" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" required>
 <button id="send">Continue</button>
-<p id="problem" role="alert" hidden></p>
+<p id="problem" class="problem" role="alert" hidden></p>
 </form>
+</section>
+<section id="with-face" hidden>
+<h1>Decide from this phone</h1>
+<p>Turn on Face ID, or your fingerprint, to approve reviews, answer questions and stop programs here. Your phone asks for it each time.</p>
+<button id="turn-on">Turn on Face ID</button>
+<button id="only-look" class="quiet">Only look</button>
+<p id="face-problem" class="problem" role="alert" hidden></p>
+</section>
 </main>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
-const [install, form, code, send, problem] = ["install", "form", "code", "send", "problem"].map(id => document.getElementById(id));
+__SENPAI_SEND__
+const [install, form, code, send, problem, withCode, withFace, turnOn, onlyLook, faceProblem] =
+  ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "only-look", "face-problem"].map(id => document.getElementById(id));
 install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const enter = () => location.replace("/" + location.hash);
 form.addEventListener("submit", async event => {
   event.preventDefault();
   send.disabled = true;
   problem.hidden = true;
   try {
     const answer = await fetch("/phone/code", {method: "POST", cache: "no-store", body: JSON.stringify({code: code.value})});
-    if (answer.ok) return location.replace("/" + location.hash);
+    if (answer.ok) {
+      if (!window.PublicKeyCredential) return enter();
+      withCode.hidden = true;
+      withFace.hidden = false;
+      return;
+    }
     problem.textContent = (await answer.json()).error;
   } catch {
     problem.textContent = "Your computer does not answer. Check that it is awake, then try again.";
   }
   problem.hidden = false;
   send.disabled = false;
+});
+onlyLook.addEventListener("click", enter);
+turnOn.addEventListener("click", async () => {
+  turnOn.disabled = true;
+  faceProblem.hidden = true;
+  const path = "/phone/passkey";
+  let isSent = false;
+  try {
+    const {challenge} = await newChallenge(path, "");
+    const passkey = await navigator.credentials.create({publicKey: {
+      challenge, timeout: CONFIRM_MS,
+      rp: {name: "senpai"},
+      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "senpai", displayName: "senpai"},
+      pubKeyCredParams: [{type: "public-key", alg: -7}],
+      authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"},
+    }});
+    const {response} = passkey;
+    const body = {id: toHex(passkey.rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON)};
+    isSent = true;
+    const answer = await fetch(path, {method: "POST", cache: "no-store", body: JSON.stringify(body)});
+    if (answer.ok) return enter();
+    faceProblem.textContent = (await answer.json()).error;
+  } catch (failure) {
+    if (isSent) {
+      faceProblem.textContent = "No answer came back, so Face ID is maybe on. Open senpai to see if you can decide there.";
+      onlyLook.textContent = "Open senpai";
+    } else {
+      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Try again, or only look.";
+    }
+  }
+  faceProblem.hidden = false;
+  turnOn.disabled = false;
 });
 </script>
 </body>

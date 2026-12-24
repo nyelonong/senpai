@@ -294,7 +294,6 @@ struct Comment {
 enum Action {
     Approve,
     RequestChanges,
-    ReturnToPlanning,
     Comment,
     ReviewComment,
     Comments,
@@ -313,7 +312,6 @@ impl Action {
         match self {
             Action::Approve => Some("approve"),
             Action::RequestChanges => Some("request-changes"),
-            Action::ReturnToPlanning => Some("return-to-planning"),
             _ => None,
         }
     }
@@ -610,7 +608,6 @@ impl App {
                     KeyCode::Char('l') => review.showing_comments = !review.showing_comments,
                     KeyCode::Char('a') => self.act(Action::Approve, inbox),
                     KeyCode::Char('r') => self.act(Action::RequestChanges, inbox),
-                    KeyCode::Char('x') => self.act(Action::ReturnToPlanning, inbox),
                     KeyCode::Char('?') => self.help = true,
                     KeyCode::Char(c @ '1'..='9') if review.showing_comments => {
                         let index = c.to_digit(10).unwrap_or(1) as usize - 1;
@@ -803,7 +800,6 @@ impl App {
                 vec![
                     ("Approve", Action::Approve),
                     ("Request changes", Action::RequestChanges),
-                    ("Return to planning", Action::ReturnToPlanning),
                     ("Comment", Action::Comment),
                     ("Review comment", Action::ReviewComment),
                     (comments, Action::Comments),
@@ -821,7 +817,7 @@ impl App {
             let style = match action {
                 Action::Approve => Style::new().fg(Color::Black).bg(Color::Green),
                 Action::RequestChanges => Style::new().fg(Color::Black).bg(Color::Yellow),
-                Action::Dismiss | Action::ReturnToPlanning => Style::new().fg(Color::Black).bg(Color::Magenta),
+                Action::Dismiss => Style::new().fg(Color::Black).bg(Color::Magenta),
                 _ => Style::new().fg(Color::Black).bg(Color::Gray),
             };
             frame.render_widget(Paragraph::new(format!(" {label} ")).style(style), area);
@@ -921,8 +917,7 @@ impl App {
         frame.render_widget(Clear, rect);
         let label = match confirm.decision {
             "approve" => "Approve",
-            "request-changes" => "Request changes",
-            _ => "Return to planning",
+            _ => "Request changes",
         };
         let block = Block::bordered().title(format!(" {label}? "));
         let inner = block.inner(rect);
@@ -954,7 +949,7 @@ Keys
   c              comment on the selected lines
   C              comment on the whole review
   l              show comments; 1-9 edits one (empty deletes)
-  a / r / x      approve / request changes / return to planning;
+  a / r          approve / request changes;
                  the dialog starts on Cancel: Tab to Send, then Enter
   Esc            clear selection, then back      q quit
 

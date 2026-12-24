@@ -1896,7 +1896,7 @@ fn every_helper_the_page_needs_is_defined() {
         "paintSelection", "markThreadedRows", "markDocumentThreadedRows",
         "selectionTarget", "showComposer", "hideComposer", "refreshThreads",
         "saveComment", "openDialog", "closeDialog", "approve", "confirmApprove",
-        "requestChanges", "returnToPlanning", "cancelReview", "jumpToThread",
+        "requestChanges", "cancelReview", "jumpToThread",
         "threadLocation", "renderThreads", "renderFooter", "cycleThread",
         "stepFile", "loadReview",
     ] {

@@ -34,10 +34,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_address_that_was_down_forgets_the_phones", an_address_that_was_down_forgets_the_phones),
 ];
 
-const HOST: &str = "desk.example.ts.net";
+pub const HOST: &str = "desk.example.ts.net";
 const ONLY_LOOKS: &str = "can only look";
 
-struct Tailscale(PathBuf);
+pub struct Tailscale(PathBuf);
 
 impl Tailscale {
     fn new(desk: &Desk) -> Self {
@@ -100,13 +100,13 @@ esac
     }
 }
 
-struct Phones {
-    service: ActivatedService,
+pub struct Phones {
+    pub service: ActivatedService,
     tailscale: Tailscale,
 }
 
 impl Phones {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let desk = Desk::new();
         let tailscale = Tailscale::new(&desk);
         Self { service: ActivatedService::with_phone_door(desk), tailscale }
@@ -116,23 +116,27 @@ impl Phones {
         self.service.phone_door.as_ref().unwrap().local_addr().unwrap().port()
     }
 
-    fn call_as(&self, headers: &[(&str, &str)], method: &str, path: &str, body: &str) -> Response {
+    pub fn call_as(&self, headers: &[(&str, &str)], method: &str, path: &str, body: &str) -> Response {
+        self.call_slowly(headers, method, path, body, || ())
+    }
+
+    pub fn call_slowly(&self, headers: &[(&str, &str)], method: &str, path: &str, body: &str, before_body: impl FnOnce()) -> Response {
         let mut text = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
         for (name, value) in headers {
             text.push_str(&format!("{name}: {value}\r\n"));
         }
-        http_raw(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n{body}").as_bytes())
+        http_in_parts(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n").as_bytes(), before_body, body.as_bytes())
     }
 
-    fn call(&self, cookie: &str, method: &str, path: &str, body: &str) -> Response {
+    pub fn call(&self, cookie: &str, method: &str, path: &str, body: &str) -> Response {
         self.call_as(&[("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", cookie)], method, path, body)
     }
 
-    fn get(&self, cookie: &str, path: &str) -> Response {
+    pub fn get(&self, cookie: &str, path: &str) -> Response {
         self.call(cookie, "GET", path, "")
     }
 
-    fn command(&self, args: &[&str]) -> Run {
+    pub fn command(&self, args: &[&str]) -> Run {
         self.tailscale.phone(&self.service.desk, args)
     }
 
@@ -147,13 +151,13 @@ impl Phones {
         self.call("", "POST", "/phone/code", &json!({"code": code}).to_string())
     }
 
-    fn add(&self, name: &str) -> String {
+    pub fn add(&self, name: &str) -> String {
         let answer = self.send_code(&self.new_code(name));
         assert_eq!(answer.status, 204, "{}", answer.text());
         answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string()
     }
 
-    fn list(&self) -> PathBuf {
+    pub fn list(&self) -> PathBuf {
         self.service.desk.home().join("phones")
     }
 }
@@ -253,7 +257,7 @@ fn a_file_of_a_task_needs_an_address_of_its_phone() {
     assert!(!is_shown(&of_lost) && is_shown(&of_kept));
 }
 
-fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {
+pub fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {
     let desk = &phones.service.desk;
     let note = desk.tmp.path().join("plan.md");
     write(&note, "# Plan\n\nSell cups.\n");

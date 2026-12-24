@@ -26,6 +26,7 @@ use crate::html::{self, Prepared, Session, Visitor};
 use crate::screenshots::Screenshots;
 use crate::json::{self, Object, Value};
 use crate::os;
+use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
@@ -47,6 +48,9 @@ const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
 const SIGN_IN_LINK_ALIVE: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
 const PHONE_CODE_TRIES: u32 = 5;
+const PHONE_CHALLENGE_ALIVE: Duration = Duration::from_secs(120);
+const PASSKEY_HEADER: &str = "Senpai-Passkey";
+const NOT_CONFIRMED: &str = "This confirmation is used or too old. Look at the page before you try again.";
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// `sockaddr_un.sun_path` holds 104 bytes on macOS, including the final NUL.
 const MAX_SOCKET_PATH: usize = 104;
@@ -807,6 +811,8 @@ struct Inbox {
     work_tab_held_since: Option<Instant>,
     sign_in_codes: Vec<(String, Instant)>,
     phone_code: Option<PhoneCode>,
+    new_phone: Option<NewPhone>,
+    phone_challenges: Vec<PhoneChallenge>,
     next_id: u64,
 }
 
@@ -815,6 +821,23 @@ struct PhoneCode {
     name: String,
     made: Instant,
     misses: u32,
+}
+
+struct NewPhone {
+    id: String,
+    code_made: Instant,
+}
+
+impl NewPhone {
+    fn can_get_passkey(&self, now: Instant) -> bool {
+        now.duration_since(self.code_made) < Duration::from_secs(phone::CODE_MINUTES * 60)
+    }
+}
+
+struct PhoneChallenge {
+    phone: String,
+    nonce: String,
+    made: Instant,
 }
 
 impl PhoneCode {
@@ -907,15 +930,35 @@ impl Service {
         code
     }
 
-    fn use_phone_code(&self, typed: &str) -> Option<String> {
+    fn use_phone_code(&self, typed: &str) -> Option<PhoneCode> {
         let mut inbox = self.lock();
         let mut waiting = inbox.phone_code.take().filter(|code| code.is_alive(Instant::now()))?;
         if html::constant_time_eq(&waiting.code, &typed.trim().to_ascii_uppercase()) {
-            return Some(waiting.name);
+            return Some(waiting);
         }
         waiting.misses += 1;
         inbox.phone_code = Some(waiting);
         None
+    }
+
+    fn can_get_passkey(&self, phone: &phone::Phone) -> bool {
+        let is_new = |new: &NewPhone| new.id == phone.id() && new.can_get_passkey(Instant::now());
+        phone.passkey().is_none() && self.lock().new_phone.as_ref().is_some_and(is_new)
+    }
+
+    fn create_challenge(&self, phone: &phone::Phone) -> String {
+        let nonce = os::token_urlsafe(32);
+        let challenges = &mut self.lock().phone_challenges;
+        challenges.retain(|waiting| waiting.phone != phone.id() && waiting.made.elapsed() < PHONE_CHALLENGE_ALIVE);
+        challenges.push(PhoneChallenge { phone: phone.id().to_string(), nonce: nonce.clone(), made: Instant::now() });
+        nonce
+    }
+
+    fn take_challenge(&self, phone: &phone::Phone, path: &str, body: &[u8]) -> Option<Challenge> {
+        let challenges = &mut self.lock().phone_challenges;
+        challenges.retain(|waiting| waiting.made.elapsed() < PHONE_CHALLENGE_ALIVE);
+        let found = challenges.iter().position(|waiting| waiting.phone == phone.id())?;
+        Some(Challenge::new(&challenges.swap_remove(found).nonce, path, body))
     }
 
     fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
@@ -957,12 +1000,8 @@ impl Service {
         }
     }
 
-    /// The waiting items. Only the browser page counts as an open inbox tab.
-    fn items_value(&self, from_page: bool) -> Value {
-        let mut inbox = self.lock();
-        if from_page {
-            inbox.last_poll = Some(Instant::now());
-        }
+    fn items_value(&self, with_keys: bool) -> Value {
+        let inbox = self.lock();
         let items: Vec<Value> = inbox
             .items
             .iter()
@@ -977,17 +1016,25 @@ impl Service {
                         .with("kind", *mode)
                         .with("url", format!("/{}/", session.token()))
                         .with("left", seconds_left(item, session).map_or(Value::Null, |s| Value::Int(s as i128))),
-                    Kind::Question(ask) => base
-                        .with("kind", "question")
-                        .with("options", Value::Array(ask.options.iter().map(Value::from).collect())),
+                    Kind::Question(ask) => {
+                        let question = base.with("kind", "question").with("options", Value::Array(ask.options.iter().map(Value::from).collect()));
+                        match with_keys {
+                            true => question.with("key", item.key.as_str()),
+                            false => question,
+                        }
+                    }
                 })
             })
             .collect();
         Value::Array(items)
     }
 
-    fn items_json(&self, from_page: bool) -> Vec<u8> {
-        let items = self.items_value(from_page);
+    /// The waiting items for a page. Only a page on the computer counts as an open inbox tab.
+    fn items_json(&self, visitor: Visitor) -> Vec<u8> {
+        if visitor == Visitor::Computer {
+            self.lock().last_poll = Some(Instant::now());
+        }
+        let items = self.items_value(true);
         json::dumps(&Value::Object(Object::new().with("items", items)), json::COMPACT).into_bytes()
     }
 
@@ -1290,12 +1337,25 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
     }
 }
 
-fn parse_answer(body: &[u8], service: &Service) -> std::result::Result<(Arc<Ask>, Value), String> {
+fn parse_answer(body: &[u8], service: &Service, visitor: Visitor) -> std::result::Result<(Arc<Ask>, Value), String> {
     let value = std::str::from_utf8(body)
         .ok()
         .and_then(|t| json::loads_str(t).ok())
         .ok_or("the answer is not valid JSON")?;
+    let key = value.get("key");
+    if (key.is_some() || visitor != Visitor::Computer) && !is_key_of_question(service, &value) {
+        return Err("that question is no longer waiting".into());
+    }
     parse_answer_value(&value, service)
+}
+
+fn is_key_of_question(service: &Service, answer: &Value) -> bool {
+    let id = answer.get("id").and_then(Value::as_int);
+    let key = answer.get("key").and_then(Value::as_pystr).map(PyStr::display);
+    match (id.and_then(|id| service.find(id)), key) {
+        (Some(Found::Question(.., expected)), Some(key)) => html::constant_time_eq(&key, &expected),
+        _ => false,
+    }
 }
 
 fn parse_answer_value(value: &Value, service: &Service) -> std::result::Result<(Arc<Ask>, Value), String> {
@@ -1361,11 +1421,17 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             false => html::fail(request, 401, phone::NOT_ADDED),
         };
     };
+    let visitor = Visitor::Phone { acts: phone.passkey().is_some() };
     if !is_get {
-        return html::fail(request, 403, phone::ONLY_LOOKS);
+        return match parts[..] {
+            ["phone", "challenge"] => serve_challenge(service, request, phone),
+            ["phone", "passkey"] => add_passkey(service, request, &path),
+            _ if phone.passkey().is_none() => html::fail(request, 403, phone::ONLY_LOOKS),
+            _ => act_from_phone(service, request, &path, &parts),
+        };
     }
     if let Some(session) = service.session(first) {
-        return html::handle(&session, request, Some(&html::menu("/", "/inbox/")), Visitor::Phone);
+        return html::handle(&session, request, Some(&html::menu("/", "/inbox/")), visitor);
     }
     let parts = below_address(&parts);
     if let ["api", "works", work, task] = parts {
@@ -1373,7 +1439,99 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         let waiting = service.lock().items.len();
         return work_page::serve_task(request, work, task, &phone.file_token(&service.file_token), waiting);
     }
-    serve_pages(service, request, parts, "/", "/inbox/", Visitor::Phone);
+    serve_pages(service, request, parts, "/", "/inbox/", visitor);
+}
+
+fn serve_challenge(service: &Service, request: tiny_http::Request, phone: &phone::Phone) {
+    if phone.passkey().is_none() && !service.can_get_passkey(phone) {
+        return html::fail(request, 403, phone::ONLY_LOOKS);
+    }
+    let answer = Object::new().with("nonce", service.create_challenge(phone)).with("passkey", phone.passkey().map(Passkey::id));
+    html::respond(request, 200, json::dumps(&Value::Object(answer), json::COMPACT).into_bytes(), "application/json; charset=utf-8");
+}
+
+fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
+    let body = match read_answer(&mut request) {
+        Ok(body) => body,
+        Err((status, message)) => return html::fail(request, status, message),
+    };
+    let phones = phone::Phones::for_request(&request);
+    let Some((host, phone)) = phones.as_ref().and_then(|phones| Some((phones.host(), phones.signed_in(&request)?))) else {
+        return html::fail(request, 401, phone::NOT_ADDED);
+    };
+    if phone.passkey().is_some() {
+        return html::fail(request, 409, "Face ID is on already. Open senpai to use it.");
+    }
+    if !service.can_get_passkey(phone) {
+        return html::fail(request, 403, phone::ONLY_LOOKS);
+    }
+    let sent = std::str::from_utf8(&body).ok().and_then(|text| json::loads_str(text).ok());
+    let Some((sent, passkey)) = sent.as_ref().and_then(|sent| Some((sent, Passkey::parse(sent)?))) else {
+        return html::fail(request, 400, "senpai cannot use this passkey");
+    };
+    let challenge = service.take_challenge(phone, path, b"");
+    if !challenge.is_some_and(|challenge| passkey::is_new_for(sent, &challenge, host)) {
+        return html::fail(request, 403, NOT_CONFIRMED);
+    }
+    match phone::add_passkey(phone.id(), passkey) {
+        Ok(()) => html::respond(request, 204, Vec::new(), ""),
+        Err(error) => html::fail(request, 500, &error.message()),
+    }
+}
+
+enum PhoneAction {
+    Decide { session: Arc<Session>, is_document: bool },
+    Answer,
+    Keep,
+    Stop,
+}
+
+impl PhoneAction {
+    fn find(service: &Service, parts: &[&str]) -> Option<Self> {
+        match *parts {
+            ["inbox", "api", "answer"] | ["api", "answer"] => Some(Self::Answer),
+            ["api", "running", "keep"] => Some(Self::Keep),
+            ["api", "running", "stop"] => Some(Self::Stop),
+            [token, "api", kind @ ("decision" | "doc-decision")] => {
+                Some(Self::Decide { session: service.session(token)?, is_document: kind == "doc-decision" })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The phone can be removed while its request still comes in, so its rights are
+/// read again after the last byte.
+fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str, parts: &[&str]) {
+    let Some(action) = PhoneAction::find(service, parts) else {
+        return html::fail(request, 403, "This is not waiting any more, or a phone cannot do it.");
+    };
+    let proof = address::header(&request, PASSKEY_HEADER).unwrap_or_default().to_string();
+    let body = match action {
+        PhoneAction::Decide { .. } => html::read_decision(&mut request),
+        _ => read_answer(&mut request),
+    };
+    let body = match body {
+        Ok(body) => body,
+        Err((status, message)) => return html::fail(request, status, message),
+    };
+    let phones = phone::Phones::for_request(&request);
+    let Some((host, phone, passkey)) = phones.as_ref().and_then(|phones| {
+        let phone = phones.signed_in(&request)?;
+        Some((phones.host(), phone, phone.passkey()?))
+    }) else {
+        return html::fail(request, 401, phone::NOT_ADDED);
+    };
+    let challenge = service.take_challenge(phone, path, &body);
+    if !challenge.is_some_and(|challenge| passkey.has_signed(&challenge, host, &proof)) {
+        return html::fail(request, 403, NOT_CONFIRMED);
+    }
+    match action {
+        PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
+        PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone { acts: true }),
+        PhoneAction::Keep => work_page::serve_keep(request, &body),
+        PhoneAction::Stop => work_page::serve_stop(request, &body),
+    }
 }
 
 fn add_phone(service: &Service, mut request: tiny_http::Request) {
@@ -1386,7 +1544,13 @@ fn add_phone(service: &Service, mut request: tiny_http::Request) {
         return html::fail(request, 400, "send the code as JSON");
     };
     match service.use_phone_code(&code.display()) {
-        Some(name) => phone::add(request, &name),
+        Some(used) => match phone::add(&used.name) {
+            Ok(added) => {
+                service.lock().new_phone = Some(NewPhone { id: added.id, code_made: used.made });
+                html::respond_with_cookie(request, &added.cookie);
+            }
+            Err(error) => html::fail(request, 500, &error.message()),
+        },
         None => html::fail(request, 403, "This code is wrong or too old. Run `senpai phone add` again for a new one."),
     }
 }
@@ -1444,7 +1608,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get, ["api", "open"]) => {
             match visitor {
                 Visitor::Computer => service.work_page_seen(),
-                Visitor::Phone => service.keep_running(),
+                Visitor::Phone { .. } => service.keep_running(),
             }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
@@ -1463,7 +1627,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             None => html::fail(request, 404, "not found"),
         },
         (tiny_http::Method::Get, ["api", "items"]) => {
-            let body = service.items_json(visitor == Visitor::Computer);
+            let body = service.items_json(visitor);
             html::respond(request, 200, body, "application/json; charset=utf-8");
         }
         (tiny_http::Method::Get, ["api", "running"]) => {
@@ -1480,23 +1644,26 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             Err((status, message)) => html::fail(request, status, message),
         },
         (tiny_http::Method::Post, ["api", "answer"]) => {
-            let body = match read_answer(&mut request) {
-                Ok(body) => body,
-                Err((status, message)) => return html::fail(request, status, message),
-            };
-            match parse_answer(&body, service) {
-                Ok((ask, answer)) => {
-                    if ask.settle(answer) {
-                        html::respond(request, 204, Vec::new(), "");
-                    } else {
-                        html::fail(request, 409, "that question is no longer waiting");
-                    }
-                }
-                Err(message) => html::fail(request, 400, &message),
+            match read_answer(&mut request) {
+                Ok(body) => settle_answer(service, request, &body, visitor),
+                Err((status, message)) => html::fail(request, status, message),
             }
         }
         (tiny_http::Method::Get | tiny_http::Method::Post, _) => html::fail(request, 404, "not found"),
         _ => html::fail(request, 501, "unsupported method"),
+    }
+}
+
+fn settle_answer(service: &Service, request: tiny_http::Request, body: &[u8], visitor: Visitor) {
+    match parse_answer(body, service, visitor) {
+        Ok((ask, answer)) => {
+            if ask.settle(answer) {
+                html::respond(request, 204, Vec::new(), "");
+            } else {
+                html::fail(request, 409, "that question is no longer waiting");
+            }
+        }
+        Err(message) => html::fail(request, 400, &message),
     }
 }
 
@@ -1599,6 +1766,8 @@ fn run_service(activated: bool) -> Result<()> {
             work_tab_held_since: None,
             sign_in_codes: Vec::new(),
             phone_code: None,
+            new_phone: None,
+            phone_challenges: Vec::new(),
             next_id: 0,
         }),
     });
@@ -1936,6 +2105,8 @@ mod tests {
         assert!(code(0).is_alive(made) && code(4).is_alive(last));
         assert!(!code(0).is_alive(last + Duration::from_secs(1)));
         assert!(!code(5).is_alive(made));
+        let phone = NewPhone { id: "pocket".into(), code_made: made };
+        assert!(phone.can_get_passkey(last) && !phone.can_get_passkey(last + Duration::from_secs(1)));
     }
 
     #[test]

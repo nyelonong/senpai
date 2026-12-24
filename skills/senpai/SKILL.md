@@ -76,7 +76,8 @@ same, and `url` only signs a browser in, once. `senpai address` sets such an add
 It adds a service to the user's system, so run it only when the user asks for it.
 `senpai phone add` lets a phone look at the page through Tailscale, and prints an address and a
 code for the user to type there. Run it only when the user asks for it: it shows their work on
-one more device. A phone cannot decide or answer.
+one more device. With Face ID on, the user can also decide and answer there, and your command gets
+that answer like any other.
 
 # Sessions
 
@@ -292,8 +293,8 @@ The command exits 0 only for `approve`.
 - `approve` — continue; `verify` must still pass at commit time.
 - `request-changes` — apply the annotations in scope, rerun focused checks, and
   gate the corrected state again.
-- `return-to-planning` — the criterion was wrong, not the code. Stop, return to
-  planning with the user, and re-approve before further work.
+- `return-to-planning` — only another reviewer sends this; senpai's page does not
+  offer it. The criterion was wrong, not the code. Stop and plan again with the user.
 - `cancelled` — the human withdrew. Stop.
 
 Every other outcome is an error: a failed reviewer, a malformed result, a
@@ -363,7 +364,6 @@ the approval is bound to a fingerprint of the exact text, so an edit after
 approval invalidates it.
 
 - `request-changes` — revise the document against every comment, then re-review.
-- `return-to-planning` — the premise is wrong, not the prose. Stop and return.
 - `approve` — the document is approved as written; `consume-doc` retires the
   approval once the next phase has used it.
 - `cancelled` — the human withdrew. Stop.
