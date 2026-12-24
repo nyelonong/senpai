@@ -443,6 +443,8 @@ project, and click the name of a column to sort by it. It needs macOS for now.
   seconds. Nothing scans while the page is closed or hidden.
 - A program belongs to the repository of its folder, or else to that of the program that started
   it. A worktree counts for its main checkout. Each process counts once.
+- **Name** also counts what runs inside a program, such as `xargs, 7 node`: the programs that it
+  started and whose memory counts for it. Shells and the helpers of an agent are left out.
 - The page gets the name of a program and its ports, never its arguments, because they can hold a
   password.
 
@@ -466,11 +468,16 @@ project, and click the name of a column to sort by it. It needs macOS for now.
 - **Keep** moves a program to **In use**, and **Stop keeping** there brings it back. A
   service is kept by its name, ports and project, so also after a restart. An agent or a program
   without a port is kept until it ends. The list is `kept.json` in the senpai folder.
-- **Stop** asks a program to end (`SIGTERM`), after you confirm its name, ports and project. If it
-  still runs after 5 seconds, **Force stop** ends it at once (`SIGKILL`); that is always a second click.
-- senpai stops exactly the process that you saw: when its number belongs to another program by now,
-  nothing is stopped. It stops no agent session, no program with an agent session inside, and not its
-  own service. An agent that [the hooks above](#the-agents-that-run-now) do not know is a program like others.
+- **Stop** asks a program to end (`SIGTERM`), after you confirm its name, ports, project and what ends
+  with it: everything that it started, also a service in another project. The question leaves shells
+  out. The program is asked first, and what still runs below it 1 second later, also what started in the
+  meantime. If anything still runs after 5 seconds, **Force stop** ends all of it at once (`SIGKILL`);
+  that is always a second click. A program that detached itself, before or during the stop, is not
+  included; it has its own row when it runs in a project.
+- When a number belongs to another program by now, that program is not stopped. senpai stops no agent
+  session, no program with an agent session or its own service inside, and not its own service. An agent
+  that [the hooks above](#the-agents-that-run-now) do not know is a program like others. When a program
+  of another user, such as `root`, does not end and senpai may not stop it, the page says so.
 - For 15 seconds after a stop the page looks every 3 seconds, and it tells you when something, such
   as `launchd`, started the program again. A program without a port is known only by its name, so
   that message can be about another one.

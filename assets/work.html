@@ -413,6 +413,17 @@ function programName(program) {
   return program.name + (program.kind === "agent" ? "" : program.ports.map(port => " :" + port).join(""));
 }
 
+const NAMES_SHOWN = 2;
+
+function counted(program, names) {
+  return names.map(({name, count}) => count + (name === program.name ? " more " : " ") + name);
+}
+
+function shortInside(program) {
+  const more = program.inside.slice(NAMES_SHOWN).reduce((sum, {count}) => sum + count, 0);
+  return listed([...counted(program, program.inside).slice(0, NAMES_SHOWN), ...(more ? [more + " more"] : [])]);
+}
+
 let runningProblem = "";
 
 async function send(action, body) {
@@ -453,9 +464,16 @@ function stopButton(project, program) {
 
 const STOP_SECONDS = 5;
 
+function alsoEnds(project, program) {
+  const below = table.data.projects.flatMap(other => other.programs.filter(row => program.below.includes(row.id))
+    .map(row => programName(row) + (other.name === project.name ? "" : " in " + other.name)));
+  const all = [...counted(program, program.ends), ...below];
+  return all.length ? " This also ends " + listed(all) + "." : "";
+}
+
 function stopText(project, program) {
   if (program.kind === "simulator") return "It shuts down. Its apps and their data stay.";
-  if (program.kind !== "container") return "Project " + project.name + ", " + owner(program) + ". It is asked to end and gets " + STOP_SECONDS + " seconds.";
+  if (program.kind !== "container") return "Project " + project.name + ", " + owner(program) + "." + alsoEnds(project, program) + " It gets " + STOP_SECONDS + " seconds to end.";
   return project.name + ". " + (program.deleted ? "Docker deletes the container " + program.container + " when it stops, with all data that is not in a named volume."
     : "Docker stops the container " + program.container + " but keeps it, with its data.");
 }
@@ -466,7 +484,9 @@ function askToStop(project, program) {
   title.id = "stop-title";
   const text = el("p", "", stopText(project, program));
   text.setAttribute("role", "status");
+  const also = alsoEnds(project, program);
   let force = false;
+  let rest;
   const close = button("Cancel", () => box.close());
   const stop = button("Stop", async () => {
     stop.disabled = true;
@@ -475,22 +495,27 @@ function askToStop(project, program) {
     runningProblem = "";
     const wasAsked = stoppedPrograms.some(before => before.id === program.id);
     const asked = Date.now();
-    const answer = await send("stop", {id: program.id, force});
-    const ended = answer.ended || (wasAsked && answer.status === 404);
+    const answer = await send("stop", {id: program.id, force, rest});
+    const ended = answer.ended || (wasAsked && !rest && answer.status === 404);
+    rest = answer.rest;
+    const stillRuns = name + (answer.partly ? " did not end completely" : " still runs");
+    const refused = answer.refused ? answer.refused + ". " : "";
     if (!answer.problem) watchForRestart(project, program, asked);
     if (ended || !box.open) {
-      if (!ended) runningProblem = answer.problem || name + " still runs: it did not end within " + STOP_SECONDS + " seconds.";
+      if (!ended) runningProblem = answer.problem || stillRuns + ": it got " + STOP_SECONDS + " seconds. " + refused;
       await refresh();
       box.close();
       return;
     }
-    title.textContent = answer.problem ? name : name + " still runs";
+    title.textContent = answer.problem ? name : stillRuns;
     if (answer.problem || force || program.kind === "simulator") {
-      text.textContent = answer.problem || !force && "It is still shutting down. Look again later." || "The forced stop did not end it within " + STOP_SECONDS + " seconds. Look again later.";
+      text.textContent = answer.problem || refused || !force && "It is still shutting down. Look again later." || "The forced stop did not end it within " + STOP_SECONDS + " seconds. Look again later.";
       stop.hidden = true;
     } else {
       force = true;
-      text.textContent = "It did not end within " + STOP_SECONDS + " seconds. Force stop ends it at once, and it loses what it did not save.";
+      text.textContent = refused + (also || answer.partly
+        ? "Not everything ended within " + STOP_SECONDS + " seconds. Force stop ends the rest at once, and it loses what it did not save."
+        : "It did not end within " + STOP_SECONDS + " seconds. Force stop ends it at once, and it loses what it did not save.");
       stop.textContent = "Force stop";
       stop.className = "danger";
       stop.disabled = false;
@@ -594,8 +619,9 @@ function programRow({project, program}) {
   const why = reason(program);
   const ports = program.kind === "agent" ? "" : program.ports.join(", ");
   const details = [project.name, ports, program.check ? why : KINDS[program.kind], age(program.minutes)];
+  const inside = shortInside(program);
   const mark = logo(program.kind === "simulator" ? "apple" : program.image || program.name);
-  return el("tr", "", el("td", "", el("div", "marked", mark, el("div", "", program.name, el("small", "", details.filter(Boolean).join(" · "))))),
+  return el("tr", "", el("td", "", el("div", "marked", mark, el("div", "", program.name, inside ? el("span", "soft", ", " + inside) : null, el("small", "", details.filter(Boolean).join(" · "))))),
     el("td", "wide soft", project.name), el("td", "wide soft", KINDS[program.kind]),
     el("td", "wide number soft", ports), el("td", "wide " + (program.check ? "red" : "soft"), why),
     el("td", "wide number soft", age(program.minutes)), el("td", "number", size(program.memory)),

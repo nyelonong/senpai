@@ -42,15 +42,7 @@ fn parse_stat(text: &str) -> Option<Process> {
     Some(Process { parent: fields.get(1)?.parse().ok()?, terminal, started: fields.get(19)?.parse().ok()?, name })
 }
 
-pub(crate) fn ask_to_end(pid: u32) -> std::io::Result<()> {
-    signal(pid, libc::SIGTERM)
-}
-
-pub(crate) fn kill(pid: u32) -> std::io::Result<()> {
-    signal(pid, libc::SIGKILL)
-}
-
-fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
+pub(crate) fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
     // Zero and negative numbers name whole groups of processes.
     let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0).ok_or(std::io::ErrorKind::InvalidInput)?;
     // SAFETY: the call takes no pointer.
@@ -59,14 +51,28 @@ fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
 
 pub(crate) use details::*;
 
+/// One process of any user. The system never uses `unique` again.
+/// `first_parent` stays the same when that parent ends, until the process
+/// starts another program file: then the system sets it to the parent of now.
+#[derive(Clone, Default)]
+pub(crate) struct Entry {
+    pub parent: u32,
+    pub unique: u64,
+    pub first_parent: u64,
+    pub is_frozen: bool,
+    pub name: String,
+}
+
 #[cfg(target_os = "macos")]
 mod details {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::mem::{size_of, zeroed};
     use std::os::unix::ffi::OsStrExt;
-    use super::PathBuf;
+    use super::{Entry, PathBuf};
 
     const ARG_MAX: usize = 1024 * 1024;
+    const PROC_ALL_PIDS: u32 = 1;
     const PROC_UID_ONLY: u32 = 4;
     const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
     const SOCKINFO_TCP: libc::c_int = 2;
@@ -94,10 +100,13 @@ mod details {
 
     pub(crate) fn ids_of_this_user() -> Option<Vec<u32>> {
         // SAFETY: the call takes no pointer.
-        let user = unsafe { libc::geteuid() };
+        ids(PROC_UID_ONLY, unsafe { libc::geteuid() })
+    }
+
+    fn ids(kind: u32, of: u32) -> Option<Vec<u32>> {
         let list = |buffer: *mut libc::c_void, size| {
             // SAFETY: the system writes at most `size` bytes, and none to a null buffer.
-            let bytes = unsafe { libc::proc_listpids(PROC_UID_ONLY, user, buffer, size) };
+            let bytes = unsafe { libc::proc_listpids(kind, of, buffer, size) };
             usize::try_from(bytes).ok().map(|bytes| bytes / size_of::<u32>())
         };
         let mut ids = vec![0u32; list(std::ptr::null_mut(), 0)? + 64];
@@ -120,16 +129,45 @@ mod details {
         (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(&path)))
     }
 
-    /// Works for the processes of every user, unlike `find`.
-    pub(crate) fn parent(pid: u32) -> Option<u32> {
-        const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
-        // `struct proc_bsdshortinfo` of <sys/proc_info.h>: 16 numbers of 4
-        // bytes, of which the second is the parent.
-        let mut info = [0u32; 16];
+    /// The kinds of `proc_pidinfo` that answer for the processes of every user, unlike `find`.
+    fn numbers<const COUNT: usize>(pid: u32, kind: libc::c_int) -> Option<[u32; COUNT]> {
+        let mut info = [0u32; COUNT];
         let size = size_of_val(&info) as libc::c_int;
         // SAFETY: the system writes at most `size` bytes to `info`.
-        let written = unsafe { libc::proc_pidinfo(pid as libc::c_int, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
-        (written == size).then_some(info[1])
+        let written = unsafe { libc::proc_pidinfo(pid as libc::c_int, kind, 0, info.as_mut_ptr().cast(), size) };
+        (written == size).then_some(info)
+    }
+
+    /// `struct proc_bsdshortinfo` of <sys/proc_info.h>: the second number is
+    /// the parent, the fourth the state, and the name fills the numbers 4 to 7.
+    fn short_info(pid: u32) -> Option<[u32; 16]> {
+        numbers(pid, 13)
+    }
+
+    pub(crate) fn parent(pid: u32) -> Option<u32> {
+        short_info(pid).map(|info| info[1])
+    }
+
+    pub(crate) fn unique(pid: u32) -> Option<u64> {
+        unique_and_first_parent(pid).map(|(unique, _)| unique)
+    }
+
+    /// `struct proc_uniqidentifierinfo` of <sys/proc_info.h>: 16 bytes for the
+    /// program file, then two numbers of 8 bytes.
+    fn unique_and_first_parent(pid: u32) -> Option<(u64, u64)> {
+        let info = numbers::<14>(pid, 17)?;
+        let long = |at: usize| u64::from(info[at]) | u64::from(info[at + 1]) << 32;
+        Some((long(4), long(6)))
+    }
+
+    pub(crate) fn table() -> Option<BTreeMap<u32, Entry>> {
+        let entry = |pid| {
+            let (unique, first_parent) = unique_and_first_parent(pid)?;
+            let info = short_info(pid)?;
+            let name = info[4..8].iter().flat_map(|part| part.to_ne_bytes()).take_while(|c| *c != 0).collect::<Vec<_>>();
+            Some((pid, Entry { parent: info[1], unique, first_parent, is_frozen: info[3] == libc::SSTOP, name: String::from_utf8_lossy(&name).into_owned() }))
+        };
+        Some(ids(PROC_ALL_PIDS, 0)?.into_iter().filter_map(entry).collect())
     }
 
     /// The memory that Activity Monitor shows, in bytes.
@@ -226,6 +264,28 @@ mod details {
         }
 
         #[test]
+        fn the_first_parent_is_known_after_it_ended() {
+            let mut shell = std::process::Command::new("/bin/sh");
+            let shell = shell.args(["-c", "/bin/sleep 20 >/dev/null & echo $!; echo $$; read -r _"]);
+            let mut shell = shell.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+            let mut next = || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
+            let (child, parent) = (next(), next());
+            let is_sleep = |pid: &u32| names(*pid).is_some_and(|names| names[0] == "sleep");
+            while !is_sleep(&child) {
+                std::thread::yield_now();
+            }
+            let before = table().unwrap();
+            assert_eq!((before[&child].parent, before[&child].first_parent), (parent, before[&parent].unique));
+            assert_eq!(before[&1].name, "launchd");
+            shell.kill().unwrap();
+            shell.wait().unwrap();
+            let after = table().unwrap();
+            assert_eq!((after[&child].parent, after[&child].first_parent), (1, before[&parent].unique));
+            super::super::signal(child, libc::SIGKILL).unwrap();
+        }
+
+        #[test]
         fn only_listening_ports_are_found() {
             let four = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let six = std::net::TcpListener::bind("[::1]:0").unwrap();
@@ -241,7 +301,17 @@ mod details {
 
 #[cfg(not(target_os = "macos"))]
 mod details {
-    use super::PathBuf;
+    use std::collections::BTreeMap;
+
+    use super::{Entry, PathBuf};
+
+    pub(crate) fn table() -> Option<BTreeMap<u32, Entry>> {
+        None
+    }
+
+    pub(crate) fn unique(_: u32) -> Option<u64> {
+        None
+    }
 
     pub(crate) fn ids_of_this_user() -> Option<Vec<u32>> {
         None

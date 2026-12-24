@@ -63,7 +63,7 @@ pub(crate) fn serve_running(request: tiny_http::Request, waiting: usize) {
 }
 
 pub(crate) fn serve_keep(request: tiny_http::Request, body: &[u8]) {
-    let Some((id, keep)) = id_and_choice(body, "keep") else {
+    let Some((id, keep, _)) = program_and_choice(body, "keep") else {
         return html::fail(request, 400, "give the id of a program, and keep as true or false");
     };
     match running::keep(&id, keep) {
@@ -74,24 +74,30 @@ pub(crate) fn serve_keep(request: tiny_http::Request, body: &[u8]) {
 }
 
 pub(crate) fn serve_stop(request: tiny_http::Request, body: &[u8]) {
-    let Some((id, force)) = id_and_choice(body, "force") else {
+    let Some((id, force, rest)) = program_and_choice(body, "force") else {
         return html::fail(request, 400, "give the id of a program, and force as true or false");
     };
-    let ended = match running::stop(&id, force) {
-        Ok(Stopped::Ended) => Ok(true),
-        Ok(Stopped::StillRuns) => Ok(false),
+    let answer = match running::stop(&id, force, rest.as_deref()) {
+        Ok(Stopped::Ended) => Ok(Object::new().with("ended", true)),
+        Ok(Stopped::StillRuns(rest, left)) => {
+            Ok(Object::new().with("ended", false).with("rest", rest).with("partly", left.is_top_gone).with("refused", left.refused))
+        }
+        Ok(Stopped::NotFound) if rest.is_some() => {
+            return html::fail(request, 404, "senpai does not know that stop any more, so nothing was stopped; look at the list and stop it again");
+        }
         Ok(Stopped::NotFound) => return html::fail(request, 404, "that program is not in the list any more, so nothing was stopped"),
         Ok(Stopped::Refused(why)) => return html::fail(request, 403, &format!("nothing was stopped: {why}")),
         Err(error) => Err(error),
     };
-    reply(request, ended.map(|ended| Object::new().with("ended", ended)), 500);
+    reply(request, answer, 500);
 }
 
-fn id_and_choice(body: &[u8], choice: &str) -> Option<(String, bool)> {
+fn program_and_choice(body: &[u8], choice: &str) -> Option<(String, bool, Option<String>)> {
     let value = json::loads_str(std::str::from_utf8(body).ok()?).ok()?;
     let asked = value.as_object()?;
     let Value::Bool(choice) = asked.get(choice)? else { return None };
-    Some((asked.get("id")?.as_pystr()?.display(), *choice))
+    let text = |name| Some(asked.get(name)?.as_pystr()?.display());
+    Some((text("id")?, *choice, text("rest")))
 }
 
 fn reply(request: tiny_http::Request, answer: Outcome<Object>, failure: u16) {

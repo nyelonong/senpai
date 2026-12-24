@@ -13,6 +13,7 @@ mod config;
 mod containers;
 mod diag;
 mod error;
+mod family;
 mod git;
 mod github;
 mod html;

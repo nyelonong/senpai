@@ -249,7 +249,8 @@ pub fn git(root: &Path, args: &[&str]) -> String {
 
 pub fn commit(root: &Path, message: &str) {
     git(root, &["add", "-A"]);
-    git(root, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", message]);
+    // Otherwise a `git` can go on in the background and show as a program of the repository.
+    git(root, &["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message]);
 }
 
 /// A repository named `name` under `base` with `a.py` and `other/b.txt`

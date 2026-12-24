@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::agents::{self, Reports, SHELLS};
 use crate::config::Config;
 use crate::containers::{self, Container};
+use crate::family::{Family, Left, Table};
 use crate::simulators::Shutdown;
 use crate::json::{self, Object, Value};
 use crate::work::{failed, main_checkout, Outcome};
@@ -186,34 +188,55 @@ impl Programs {
         (program.parent != FIRST_PROCESS || is_app).then_some(Owner::App)
     }
 
+    fn is_below(&self, pid: u32, top: u32) -> bool {
+        self.ancestors(pid).any(|(above, _)| above == top)
+    }
+
     fn why_not_stop(&self, pid: u32) -> Option<&'static str> {
-        let is_below = |other: u32| self.ancestors(other).any(|(above, _)| above == pid);
-        if pid == std::process::id() {
+        let own = std::process::id();
+        if pid == own {
             Some("this program is the senpai service that shows the page; senpai serve --stop ends it")
+        } else if self.is_below(own, pid) {
+            Some("the senpai service that shows the page runs inside this program; senpai serve --stop ends it")
         } else if self.0.get(&pid)?.agent.is_some() {
             Some("this is an agent session, and its work can be lost; end it in its own terminal")
-        } else if self.0.iter().any(|(other, program)| program.agent.is_some() && is_below(*other)) {
+        } else if self.0.iter().any(|(other, program)| program.agent.is_some() && self.is_below(*other, pid)) {
             Some("an agent session runs inside this program, and its work can be lost; end that session first")
         } else {
             None
         }
     }
 
-    fn memory_by_program(&self) -> BTreeMap<u32, u64> {
+    fn members_by_program(&self) -> BTreeMap<u32, Vec<u32>> {
         let is_shown = |pid: u32, program: &Program| {
             let is_inside = || self.ancestors(pid).any(|(_, above)| !above.is_shell() && above.project == program.project);
             program.project.is_some() && !program.is_shell() && (program.kind() != "other" || !is_inside())
         };
-        let mut memory: BTreeMap<u32, u64> = self.0.iter().filter(|(pid, program)| is_shown(**pid, program)).map(|(pid, _)| (*pid, 0)).collect();
+        let mut members: BTreeMap<u32, Vec<u32>> = self.0.iter().filter(|(pid, program)| is_shown(**pid, program)).map(|(pid, _)| (*pid, Vec::new())).collect();
         for (pid, program) in self.0.iter().filter(|(_, program)| program.project.is_some()) {
             let line = std::iter::once((*pid, program)).chain(self.ancestors(*pid));
-            let holder = line.filter(|(_, above)| above.project == program.project).find(|(pid, _)| memory.contains_key(pid));
-            if let Some(total) = holder.and_then(|(pid, _)| memory.get_mut(&pid)) {
-                *total += program.memory;
+            let holder = line.filter(|(_, above)| above.project == program.project).find(|(pid, _)| members.contains_key(pid));
+            if let Some(found) = holder.and_then(|(holder, _)| members.get_mut(&holder)) {
+                found.push(*pid);
             }
         }
-        memory
+        members
     }
+
+    fn name(&self, pid: u32, table: &Table) -> Option<String> {
+        let name = self.0.get(&pid).map(|program| program.name.clone()).or_else(|| Some(table.0.get(&pid)?.name.clone()))?;
+        (!SHELLS.contains(&name.trim_start_matches('-'))).then_some(name)
+    }
+}
+
+fn count_names(names: impl Iterator<Item = String>) -> Vec<(String, usize)> {
+    let mut counts = BTreeMap::new();
+    for name in names {
+        *counts.entry(name).or_default() += 1;
+    }
+    let mut counts = counts.into_iter().collect::<Vec<_>>();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    counts
 }
 
 fn project(folder: &Path) -> Option<PathBuf> {
@@ -266,11 +289,15 @@ struct Row {
     check: Option<&'static str>,
     is_kept: bool,
     is_deleted_on_stop: bool,
+    inside: Vec<(String, usize)>,
+    ends: Vec<(String, usize)>,
+    below: Vec<String>,
 }
 
 impl Row {
     fn into_value(self, now: u64) -> Value {
         let minutes = |since: u64| Value::Int((now.saturating_sub(since) / 60).into());
+        let counted = |(name, count): (String, usize)| Value::Object(Object::new().with("name", name).with("count", Value::Int(count as i128)));
         Value::Object(
             Object::new()
                 .with("id", self.id)
@@ -286,15 +313,24 @@ impl Row {
                 .with("owner", self.owner.map(|owner| owner.name().to_string()))
                 .with("check", self.check.map(str::to_string))
                 .with("kept", self.is_kept)
-                .with("deleted", self.is_deleted_on_stop),
+                .with("deleted", self.is_deleted_on_stop)
+                .with("inside", self.inside.into_iter().map(counted).collect::<Vec<_>>())
+                .with("ends", self.ends.into_iter().map(counted).collect::<Vec<_>>())
+                .with("below", self.below.iter().map(|id| Value::str(id)).collect::<Vec<_>>()),
         )
     }
 }
 
-fn program_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
+fn program_rows(programs: &Programs, table: &Table, rules: &Rules) -> Vec<Row> {
     let hosts = programs.terminal_hosts();
-    let row = |(pid, memory): (u32, u64)| {
+    let members = programs.members_by_program();
+    let row = |(pid, counted): (&u32, &Vec<u32>)| {
+        let pid = *pid;
         let program = &programs.0[&pid];
+        let is_agent = program.agent.is_some();
+        let (inside, below) = if is_agent { (&[][..], Vec::new()) } else { (&counted[..], table.below(pid)) };
+        let (rows, others): (Vec<u32>, Vec<u32>) = below.into_iter().partition(|other| members.contains_key(other));
+        let names = |pids: &[u32]| count_names(pids.iter().filter(|other| **other != pid).filter_map(|pid| programs.name(*pid, table)));
         let owner = programs.owner(pid, &hosts);
         Row {
             project: program.project.clone(),
@@ -306,14 +342,17 @@ fn program_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
             ports: program.ports.clone(),
             started: program.started,
             last_report: program.last_report,
-            memory,
+            memory: counted.iter().map(|pid| programs.0[pid].memory).sum(),
             owner,
             check: rules.check(program, owner),
             is_kept: rules.kept.contains(&program.kept_as()),
             is_deleted_on_stop: false,
+            inside: names(inside),
+            ends: names(&others),
+            below: rows.iter().map(|pid| programs.0[pid].id.clone()).collect(),
         }
     };
-    programs.memory_by_program().into_iter().map(row).collect()
+    members.iter().map(row).collect()
 }
 
 fn simulator_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
@@ -337,6 +376,9 @@ fn simulator_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
         check: rules.check_left_on(&program.kept_as(), program.started),
         is_kept: rules.kept.contains(&program.kept_as()),
         is_deleted_on_stop: false,
+        inside: Vec::new(),
+        ends: Vec::new(),
+        below: Vec::new(),
     };
     simulators.into_iter().map(row).collect()
 }
@@ -370,6 +412,9 @@ fn container_row(container: Container, rules: &Rules) -> Row {
         memory: container.memory,
         owner: None,
         is_deleted_on_stop: container.is_deleted_on_stop,
+        inside: Vec::new(),
+        ends: Vec::new(),
+        below: Vec::new(),
     }
 }
 
@@ -418,7 +463,7 @@ pub(crate) fn list() -> Outcome<Object> {
         has_reports: !reports.is_empty(),
         now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs()),
     };
-    let mut rows = program_rows(&programs, &rules);
+    let mut rows = program_rows(&programs, &Table::read()?, &rules);
     rows.extend(simulator_rows(&programs, &rules));
     let listing = containers::list();
     rows.extend(listing.containers.into_iter().map(|container| container_row(container, &rules)));
@@ -471,17 +516,18 @@ pub(crate) fn keep(id: &str, keep: bool) -> Outcome<bool> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Stopped {
     Ended,
-    StillRuns,
+    /// With the name of this stop, so that a force ends only what is left of it.
+    StillRuns(Option<String>, Left),
     NotFound,
     Refused(&'static str),
 }
 
-pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
+pub(crate) fn stop(id: &str, force: bool, rest: Option<&str>) -> Outcome<Stopped> {
     if containers::is_id(id) {
         return Ok(match containers::stop(id, force, STOP_WAIT)? {
             None => Stopped::NotFound,
             Some(true) => Stopped::Ended,
-            Some(false) => Stopped::StillRuns,
+            Some(false) => Stopped::StillRuns(None, Left::default()),
         });
     }
     let programs = read_programs(&agents::reports()?)?;
@@ -491,18 +537,32 @@ pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
         shutdown.finish_alone();
         return stopped;
     }
-    let shown = programs.memory_by_program();
-    let Some(pid) = shown.into_keys().find(|pid| programs.0[pid].id == id) else { return Ok(Stopped::NotFound) };
-    if let Some(why) = programs.why_not_stop(pid) {
+    let family = match rest {
+        Some(rest) => LEFT.lock().map_err(|e| e.to_string())?.get(rest).cloned(),
+        None => match programs.members_by_program().into_keys().find(|pid| programs.0[pid].id == id) {
+            // The system can give the number to another program while the list is read.
+            Some(pid) => Family::of(pid)?.filter(|_| agents::is_running(id) == Some(true)),
+            None => None,
+        },
+    };
+    let Some(mut family) = family else { return Ok(Stopped::NotFound) };
+    if let Some(why) = family.running()?.into_iter().find_map(|pid| programs.why_not_stop(pid)) {
         return Ok(Stopped::Refused(why));
     }
-    // The system can give the number to another program while the list is read.
-    if agents::is_running(id) != Some(true) {
-        return Ok(Stopped::NotFound);
+    let ending = family.end(force)?;
+    let mut left = LEFT.lock().map_err(|e| e.to_string())?;
+    if let Some(rest) = rest {
+        left.remove(rest);
     }
-    let sent = if force { process::kill(pid) } else { process::ask_to_end(pid) };
-    wait_for_end(id, || sent.as_ref().err().map(|error| format!("unable to stop the program: {error}")))
+    let Some(ending) = ending else { return Ok(Stopped::Ended) };
+    let name = format!("{id} {}", STOPS.fetch_add(1, Ordering::Relaxed));
+    left.retain(|_, family| family.running().is_ok_and(|running| !running.is_empty()));
+    left.insert(name.clone(), family);
+    Ok(Stopped::StillRuns(Some(name), ending))
 }
+
+static STOPS: AtomicU64 = AtomicU64::new(1);
+static LEFT: Mutex<BTreeMap<String, Family>> = Mutex::new(BTreeMap::new());
 
 fn wait_for_end(id: &str, mut failure: impl FnMut() -> Option<String>) -> Outcome<Stopped> {
     let deadline = Instant::now() + STOP_WAIT;
@@ -512,7 +572,7 @@ fn wait_for_end(id: &str, mut failure: impl FnMut() -> Option<String>) -> Outcom
             return if agents::is_running(id) == Some(true) { Err(error) } else { Ok(Stopped::Ended) };
         }
         if Instant::now() >= deadline {
-            return Ok(Stopped::StillRuns);
+            return Ok(Stopped::StillRuns(None, Left::default()));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -552,7 +612,7 @@ mod tests {
 
     fn owners(programs: &Programs) -> Vec<(u32, Option<Owner>)> {
         let hosts = programs.terminal_hosts();
-        programs.memory_by_program().keys().map(|pid| (*pid, programs.owner(*pid, &hosts))).collect()
+        programs.members_by_program().keys().map(|pid| (*pid, programs.owner(*pid, &hosts))).collect()
     }
 
     const SHOP: Option<&str> = Some("/shop");
@@ -591,8 +651,30 @@ mod tests {
             (6, 5, "worker", None, Some("/books"), &[80]),
             (7, 6, "back", None, SHOP, &[]),
         ]);
-        let shown = found.memory_by_program();
-        assert_eq!(shown, BTreeMap::from([(2, (1 << 2) + (1 << 3) + (1 << 7)), (5, (1 << 5) + (1 << 6))]), "a shell above all others is not shown");
+        assert_eq!(found.members_by_program(), BTreeMap::from([(2, vec![2, 3, 7]), (5, vec![5, 6])]), "a shell above all others is not shown");
+    }
+
+    #[test]
+    fn a_row_names_what_counts_for_it_and_the_rows_below_it() {
+        let found = programs(&[
+            (2, 1, "make", None, SHOP, &[]),
+            (3, 2, "sh", None, SHOP, &[]),
+            (4, 3, "cc", None, SHOP, &[]),
+            (5, 3, "node", None, SHOP, &[]),
+            (6, 3, "node", None, SHOP, &[]),
+            (7, 5, "node", None, SHOP, &[80]),
+            (8, 7, "db", None, Some("/books"), &[]),
+        ]);
+        let entry = |(pid, program): (&u32, &Program)| (*pid, process::Entry { parent: program.parent, ..process::Entry::default() });
+        let mut table = Table(found.0.iter().map(entry).collect());
+        table.0.insert(9, process::Entry { parent: 7, name: "top".to_string(), ..process::Entry::default() });
+        let rows = program_rows(&found, &table, &RULES);
+        let shown = rows.iter().map(|row| (row.name.as_str(), row.inside.clone(), row.below.join(" "))).collect::<Vec<_>>();
+        let inside = vec![("node".to_string(), 2), ("cc".to_string(), 1)];
+        assert_eq!(shown, [("make", inside, "7-1 8-1".to_string()), ("node", vec![], "8-1".to_string()), ("db", vec![], String::new())]);
+        assert_eq!(rows[0].memory, (1 << 2) + (1 << 3) + (1 << 4) + (1 << 5) + (1 << 6));
+        let ends = [("node".to_string(), 2), ("cc".to_string(), 1), ("top".to_string(), 1)];
+        assert_eq!((rows[0].ends.as_slice(), rows[1].ends.as_slice()), (&ends[..], &ends[2..]), "top belongs to root");
     }
 
     #[test]
@@ -605,9 +687,10 @@ mod tests {
     fn a_program_with_an_agent_inside_and_senpai_itself_are_not_stopped() {
         let own = std::process::id();
         let mut found = programs(&[(2, 1, "script", None, SHOP, &[]), (3, 2, "sh", None, SHOP, &[]), (4, 3, "claude", None, SHOP, &[]), (5, 4, "node", None, SHOP, &[80])]);
-        found.0.insert(own, Program { parent: 1, ..Program::default() });
-        let refused = [2, 4, 5, own].map(|pid| found.why_not_stop(pid).is_some());
-        assert_eq!(refused, [true, true, false, true], "an agent can start a service, and the service can end");
+        found.0.insert(6, Program { parent: 1, ..Program::default() });
+        found.0.insert(own, Program { parent: 6, ..Program::default() });
+        let refused = [2, 4, 5, 6, own].map(|pid| found.why_not_stop(pid).is_some());
+        assert_eq!(refused, [true, true, false, true, true], "an agent can start a service, and the service can end");
     }
 
     #[test]
@@ -652,7 +735,7 @@ mod tests {
     #[test]
     fn a_simulator_is_not_in_the_project_of_what_started_it() {
         let found = programs(&[(2, 1, "claude", Some(1), SHOP, &[]), (3, 2, "launchd_sim", None, None, &[]), (4, 3, "app", None, None, &[])]);
-        assert_eq!(found.memory_by_program(), BTreeMap::from([(2, 1 << 2)]));
+        assert_eq!(found.members_by_program(), BTreeMap::from([(2, vec![2])]));
     }
 
     #[test]
@@ -679,6 +762,9 @@ mod tests {
             check: None,
             is_kept: false,
             is_deleted_on_stop: false,
+            inside: Vec::new(),
+            ends: Vec::new(),
+            below: Vec::new(),
         };
         let projects = projects(vec![row(None, 9), row(SHOP, 1), row(Some("/books"), 2)], 0);
         let names = projects.iter().map(|project| project.get("name").and_then(Value::as_pystr).unwrap().display()).collect::<Vec<_>>();

@@ -15,6 +15,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_agent_without_a_report_for_days_is_marked", macos::an_agent_without_a_report_for_days_is_marked),
     ("a_program_with_an_owner_ends_when_asked", macos::a_program_with_an_owner_ends_when_asked),
     ("a_program_that_ignores_the_question_ends_only_by_force", macos::a_program_that_ignores_the_question_ends_only_by_force),
+    ("a_program_ends_with_everything_below_it", macos::a_program_ends_with_everything_below_it),
+    ("a_program_that_starts_during_the_stop_ends_too", macos::a_program_that_starts_during_the_stop_ends_too),
+    ("a_program_of_root_below_another_is_named_and_ends", macos::a_program_of_root_below_another_is_named_and_ends),
+    ("an_agent_that_starts_during_the_stop_is_not_stopped", macos::an_agent_that_starts_during_the_stop_is_not_stopped),
+    ("what_ignores_the_question_below_a_program_ends_only_by_force", macos::what_ignores_the_question_below_a_program_ends_only_by_force),
     ("an_agent_is_never_stopped", macos::an_agent_is_never_stopped),
     ("a_wrong_stop_request_stops_nothing", macos::a_wrong_stop_request_stops_nothing),
     ("the_list_shows_no_command_line", macos::the_list_shows_no_command_line),
@@ -142,6 +147,10 @@ mod macos {
             post(&format!("{}api/running/stop", self.base), &json!({"id": program["id"], "force": force}))
         }
 
+        fn force_rest(&self, program: &Value, rest: &Value) -> Response {
+            post(&format!("{}api/running/stop", self.base), &json!({"id": program["id"], "force": true, "rest": rest}))
+        }
+
         fn said(&self) -> PathBuf {
             let said = self.desk.tmp.path().join("said");
             let _ = std::fs::remove_file(&said);
@@ -267,8 +276,10 @@ mod macos {
         {
             let running = Running::new(config);
             let shop = running.project("shop");
-            let _agent = running.start_agent(&shop, "/usr/bin/perl -e 'sleep 1 while getppid != 1'; :");
-            let shown = wait_for(5.0, "the agent", || running.programs(&shop).into_iter().find(|program| program["kind"] == json!("agent")));
+            let agent = running.start_agent(&shop, "/usr/bin/perl -e 'sleep 1 while getppid != 1'; :");
+            // Its child has the name of the agent too until it becomes `perl`.
+            let shown = wait_for(5.0, "the agent", || running.programs(&shop).into_iter().find(|program| pids(std::slice::from_ref(program)) == [agent.0.id() as i32]));
+            wait_for(5.0, "perl", || (running.programs(&shop).len() == 1).then_some(()));
             assert_eq!(shown["check"], Value::Null);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
             let report = json!({"agent": "claude", "session": "one", "askers": [], "folder": shop, "state": "done", "at": now - days * 86400, "target": null});
@@ -299,18 +310,144 @@ mod macos {
         let _service = running.start_alone(&shop, &[("DEAF", "1")]);
         let shown = running.only(&shop);
         let answer = running.stop(&shown, false);
-        assert_eq!((answer.status, answer.json()), (200, json!({"ended": false})));
+        assert_eq!((answer.status, &answer.json()["ended"]), (200, &json!(false)));
         assert_eq!(running.only(&shop)["id"], shown["id"]);
         let answer = running.stop(&shown, true);
         assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
         assert!(running.programs(&shop).is_empty());
     }
 
+    const SLEEP: &str = r#"$SIG{TERM} = "IGNORE" if $ENV{DEAF}; open(my $f, ">", "$ENV{SAID}-$ARGV[0]"); print $f "$$ 0\n"; close $f; sleep 60"#;
+
+    fn start_xargs_from_an_agent_in_books(running: &Running, folder: &Path, env: &[(&str, &str)]) -> (Ended, [Program; 3]) {
+        let claude = running.desk.tmp.path().join("claude");
+        std::os::unix::fs::symlink("/bin/bash", &claude).unwrap();
+        let mut agent = Command::new(claude);
+        let command = r#"/usr/bin/perl -e "$0" beside & /bin/sh -c 'cd "$1"; echo 1 2 | /usr/bin/xargs -n1 -P2 /usr/bin/perl -e "$0"' "$0" "$1" & wait; sleep 60; :"#;
+        agent.args(["-c", command, SLEEP]).arg(folder).current_dir(running.project("books"));
+        let said = running.said();
+        let agent = Ended(spawn(isolate(&mut agent).env("SAID", &said).envs(env.iter().copied())));
+        let started = ["beside", "1", "2"].map(|name| Program::from(&said.with_file_name(format!("said-{name}"))));
+        (agent, started)
+    }
+
+    fn pids(programs: &[Value]) -> Vec<i32> {
+        programs.iter().map(|program| program["id"].as_str().unwrap().split_once('-').unwrap().0.parse().unwrap()).collect()
+    }
+
+    fn is_alive(program: &Program) -> bool {
+        // `kill` with signal 0 also finds a process that ended but still has an entry.
+        let state = run(Command::new("/bin/ps").args(["-o", "stat=", "-p", &program.pid.to_string()])).stdout;
+        !state.trim().is_empty() && !state.starts_with('Z')
+    }
+
+    pub fn a_program_ends_with_everything_below_it() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let (_agent, [beside, first, second]) = start_xargs_from_an_agent_in_books(&running, &shop, &[]);
+        let xargs = running.only(&shop);
+        let inside = xargs["inside"].as_array().unwrap();
+        assert_eq!((&xargs["name"], inside.len(), &inside[0]["count"]), (&json!("xargs"), 1, &json!(2)), "{xargs}");
+
+        let answer = running.stop(&xargs, false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        assert_eq!((is_alive(&first), is_alive(&second)), (false, false));
+        assert!(is_alive(&beside), "it is in the same process group, but not below xargs");
+        assert!(running.programs(&shop).is_empty());
+    }
+
+    pub fn what_ignores_the_question_below_a_program_ends_only_by_force() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let (_agent, [beside, first, second]) = start_xargs_from_an_agent_in_books(&running, &shop, &[("DEAF", "1")]);
+        let xargs = running.only(&shop);
+        let answer = running.stop(&xargs, false);
+        let (status, answer) = (answer.status, answer.json());
+        assert_eq!((status, &answer["ended"]), (200, &json!(false)));
+        let mut left = pids(&running.programs(&shop));
+        left.sort_unstable();
+        let mut expected = [first.pid, second.pid];
+        expected.sort_unstable();
+        assert_eq!(left, expected, "xargs itself ended");
+
+        assert_eq!(running.stop(&xargs, true).status, 404, "a force that does not say which stop it follows");
+        assert_eq!(running.force_rest(&xargs, &json!("1-1 9")).status, 404, "a stop that senpai does not know");
+        assert!(is_alive(&first) && is_alive(&second));
+        let forced = running.force_rest(&xargs, &answer["rest"]);
+        assert_eq!((forced.status, forced.json()), (200, json!({"ended": true})));
+        assert_eq!((is_alive(&first), is_alive(&second), is_alive(&beside)), (false, false, true));
+        assert_eq!(running.force_rest(&xargs, &answer["rest"]).status, 404, "nothing of it is left");
+    }
+
+    /// Runs `script` with `$0` as a perl program that says its number in the file `$SAID-<argument>`.
+    fn start_wrapped(running: &Running, folder: &Path, script: &str) {
+        let mut shell = Command::new("/bin/sh");
+        let wrapper = r#"system("/bin/sh", "-c", @ARGV)"#;
+        shell.args(["-c", r#"/usr/bin/perl -e "$0" "$1" "$2" > /dev/null 2>&1 &"#, wrapper, script, SLEEP]).current_dir(folder);
+        assert!(isolate(&mut shell).env("SAID", running.said()).env("BASE", running.desk.tmp.path()).status().unwrap().success());
+    }
+
+    fn said_by(running: &Running, name: &str) -> Program {
+        Program::from(&running.desk.tmp.path().join(format!("said-{name}")))
+    }
+
+    pub fn a_program_that_starts_during_the_stop_ends_too() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        start_wrapped(&running, &shop, r#"/usr/bin/perl -e "$0" first; /usr/bin/perl -e "$0" second; :"#);
+        let first = said_by(&running, "first");
+        let shown = running.only(&shop);
+        let base = running.desk.tmp.path().to_path_buf();
+        let end_first = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(first);
+            Program::from(&base.join("said-second"))
+        });
+        let answer = running.stop(&shown, false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        assert!(!is_alive(&end_first.join().unwrap()), "its parent was asked only after it started");
+    }
+
+    pub fn a_program_of_root_below_another_is_named_and_ends() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        start_wrapped(&running, &shop, r#"cd /; /usr/bin/top -l 0 -s 60 & echo "$! 0" > "$SAID-top"; wait"#);
+        let top = said_by(&running, "top");
+        let is_named = |shown: &Value| shown["ends"].as_array().unwrap().iter().any(|end| end["name"] == json!("top"));
+        let shown = wait_for(5.0, "top", || Some(running.only(&shop)).filter(is_named));
+        let answer = running.stop(&shown, false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        assert!(!is_alive(&top));
+    }
+
+    pub fn an_agent_that_starts_during_the_stop_is_not_stopped() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        std::os::unix::fs::symlink("/bin/bash", running.desk.tmp.path().join("claude")).unwrap();
+        let script = r#"/usr/bin/perl -e "$0" first; "$BASE/claude" -c 'echo "$$ 0" > "$SAID-agent"; sleep 30; :'; :"#;
+        start_wrapped(&running, &shop, script);
+        let first = said_by(&running, "first");
+        let shown = running.only(&shop);
+        let end_first = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(first);
+        });
+        let answer = running.stop(&shown, false);
+        end_first.join().unwrap();
+        let agent = said_by(&running, "agent");
+        let answer = answer.json();
+        assert_eq!(answer["ended"], json!(false));
+        assert!(is_alive(&agent));
+        let forced = running.force_rest(&shown, &answer["rest"]);
+        assert_eq!(forced.status, 403, "{}", forced.text());
+        assert!(is_alive(&agent));
+    }
+
     pub fn an_agent_is_never_stopped() {
         let running = Running::new("");
         let shop = running.project("shop");
-        let _agent = running.start_agent(&shop, "sleep 60; :");
-        let find = || running.programs(&shop).into_iter().find(|program| program["kind"] == json!("agent"));
+        let started = running.start_agent(&shop, "sleep 60; :");
+        let find = || running.programs(&shop).into_iter().find(|program| pids(std::slice::from_ref(program)) == [started.0.id() as i32]);
         let agent = wait_for(5.0, "the agent", find);
         for force in [false, true] {
             let refused = running.stop(&agent, force);
@@ -514,7 +651,7 @@ mod macos {
         let shop = running.project("shop");
         docker.set(&[Container { is_deaf: true, ..Container::new("a1", "shop-db-1", Some(("db", &shop)), 0) }]);
         let shown = running.only(&shop);
-        assert_eq!(running.stop(&shown, false).json(), json!({"ended": false}));
+        assert_eq!(running.stop(&shown, false).json()["ended"], json!(false));
         assert_eq!(running.stop(&shown, true).json(), json!({"ended": true}));
         assert_eq!(docker.orders(), ["POST /containers/a1/stop?t=-1", "POST /containers/a1/kill"]);
     }
@@ -529,7 +666,12 @@ mod macos {
         let confused = Running::with("", |desk, open| {
             let socket = desk.tmp.path().join("docker.sock");
             let listener = UnixListener::bind(&socket).unwrap();
-            std::thread::spawn(move || listener.incoming().for_each(|stream| drop(stream.unwrap().write_all(b"HTTP/1.0 500 Error\r\n\r\n{\"message\": \"no space\"}"))));
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().map(Result::unwrap) {
+                    BufReader::new(&stream).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).for_each(drop);
+                    let _ = stream.write_all(b"HTTP/1.0 500 Error\r\n\r\n{\"message\": \"no space\"}");
+                }
+            });
             open.env(DOCKER_ENV, format!("unix://{}", socket.display()));
         });
         assert_eq!(confused.programs(&shop).len(), 1);
