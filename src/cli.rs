@@ -58,12 +58,22 @@ pub fn subcommands() -> Vec<Subcommand> {
     review.extend(repository_options(true, false));
     let mut preflight = vec![criterion, guide, screenshots];
     preflight.extend(repository_options(true, false));
+    let mut checked = vec![
+        OptionSpec { required: true, ..opt("--check", "NAME", "the check, as agent_checks in the config names it") },
+        OptionSpec { required: true, ..opt("--result", "TEXT", "what came out of it, in at most 200 characters") },
+    ];
+    checked.extend(repository_options(true, false));
     vec![
         Subcommand { name: "review", help: "open a review and wait for a human decision", options: review },
         Subcommand {
             name: "preflight",
             help: "validate scope and guide and run the checks without opening a review or changing approval",
             options: preflight,
+        },
+        Subcommand {
+            name: "checked",
+            help: "record what you checked, for the review page; it approves nothing",
+            options: checked,
         },
         Subcommand {
             name: "verify",

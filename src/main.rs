@@ -5,6 +5,7 @@
 //! no approval and a non-approval exit code.
 
 mod address;
+mod agent_checks;
 mod agents;
 mod cli;
 mod commands;
@@ -268,6 +269,10 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
         repositories_from_options(args)?
     };
     match command {
+        "checked" => {
+            let text = |name: &str| args.value(name).map(PyStr::display).unwrap_or_default();
+            agent_checks::command_checked(git, &text("--check"), &text("--result"), &repositories)
+        }
         "verify" => commands::command_verify(git, &repositories),
         "status" => commands::command_status(git, &repositories),
         "consume" => commands::command_close(git, "consumed", &repositories),

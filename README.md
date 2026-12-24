@@ -85,6 +85,29 @@ senpai:
 - For a `--staged` file, the working tree can hold more than the commit. A check that
   needs the exact text reads it with `git show :FILE`.
 
+## What the agent checked
+
+An agent can check its own work before you read it, for example for bugs or for
+needless comments. List the checks that you expect, and the review page shows which ones ran:
+
+```yaml
+# ~/.config/senpai/config.yaml, or under `senpai:` in a .workbench.yaml
+agent_checks: [comments, bugs]
+```
+
+```sh
+senpai checked --check bugs --result "OK with 1 note" --repo ~/work/shop
+```
+
+| State | Meaning |
+| --- | --- |
+| Checked | every file is as it was at the check |
+| Changed since | the named files changed after the check, or it did not cover them |
+| Not run | no check is recorded for this work |
+
+This is what the agent reports, not proof. It refuses nothing and approves nothing.
+See [REFERENCE.md](REFERENCE.md#what-the-agent-checked).
+
 ## Lint new work
 
 `senpai lint` checks what an agent wrote before you read it:

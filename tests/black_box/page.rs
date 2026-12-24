@@ -21,6 +21,19 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_untracked_file_numbering_counts_its_real_lines", an_untracked_file_numbering_counts_its_real_lines),
     // GuidedPayloadTests
     ("guide_resolves_captured_scope_without_changing_actual_diff", guide_resolves_captured_scope_without_changing_actual_diff),
+    // AgentCheckTests
+    ("agent_checks_say_what_changed_after_them", agent_checks_say_what_changed_after_them),
+    ("an_agent_check_ends_with_the_commit_of_its_file", an_agent_check_ends_with_the_commit_of_its_file),
+    ("a_second_agent_check_covers_only_its_scope", a_second_agent_check_covers_only_its_scope),
+    ("an_agent_check_never_covers_a_repository_inside", an_agent_check_never_covers_a_repository_inside),
+    ("an_agent_check_covers_a_file_that_became_a_folder", an_agent_check_covers_a_file_that_became_a_folder),
+    ("agent_checks_of_a_pull_request_ask_github_once", agent_checks_of_a_pull_request_ask_github_once),
+    ("an_agent_check_of_long_ago_is_forgotten", an_agent_check_of_long_ago_is_forgotten),
+    ("agent_checks_at_the_same_time_are_all_kept", agent_checks_at_the_same_time_are_all_kept),
+    ("agent_checks_belong_to_one_checkout", agent_checks_belong_to_one_checkout),
+    ("a_damaged_record_of_agent_checks_never_stops_a_review", a_damaged_record_of_agent_checks_never_stops_a_review),
+    ("without_a_config_the_page_has_no_agent_checks", without_a_config_the_page_has_no_agent_checks),
+    ("a_wrong_agent_check_is_refused", a_wrong_agent_check_is_refused),
     // RequestValidationTests
     ("rejects_what_rdg_rejects", rejects_what_rdg_rejects),
     ("rejects_a_request_that_is_not_json", rejects_a_request_that_is_not_json),
@@ -580,6 +593,231 @@ fn guide_resolves_captured_scope_without_changing_actual_diff() {
     assert_eq!(EXIT_ERROR, stale.code);
     assert_eq!("", stale.stdout);
     assert!(stale.stderr.contains("stale"), "{}", stale.stderr);
+}
+
+// ---------------------------------------------------------------------------
+// AgentCheckTests: what an agent says it checked, and what changed after that.
+// ---------------------------------------------------------------------------
+
+const RECORD: &str = "senpai-checked.json";
+
+struct Checked {
+    case: Case,
+    config: String,
+}
+
+impl Checked {
+    fn new() -> Self {
+        let case = Case::new();
+        let config = case.base.join("config.yaml");
+        write(&config, "agent_checks: [comments, bugs]\n");
+        Checked { config: config.to_string_lossy().into_owned(), case }
+    }
+
+    fn command(&self, root: &Path, name: &str, result: &str, more: &[&str]) -> Command {
+        let root = root.to_string_lossy();
+        let mut command = senpai(["checked", "--check", name, "--result", result, "--repo", &root]);
+        command.args(more).env(CONFIG_ENV, &self.config);
+        command
+    }
+
+    fn record(&self, name: &str, result: &str, more: &[&str]) {
+        let done = run(&mut self.command(&self.case.root, name, result, more));
+        assert_eq!(EXIT_OK, done.code, "{}", done.stderr);
+    }
+
+    fn session(&self, root: &Path) -> Review {
+        let request = review_request(&root.to_string_lossy(), json!({}));
+        self.case.session_with(Some(request), "--review", false, &[(CONFIG_ENV, self.config.clone())])
+    }
+
+    fn shown_in(&self, root: &Path) -> Vec<Value> {
+        let mut session = self.session(root);
+        let payload = session.payload();
+        self.case.keep(session);
+        let rows = payload["agent_checks"].as_array().expect("agent_checks").iter();
+        rows.map(|row| {
+            let paths: Vec<&Value> = row["files"].as_array().unwrap().iter().map(|file| {
+                assert_eq!(root.to_string_lossy(), file["repository"].as_str().unwrap());
+                &file["path"]
+            }).collect();
+            json!([row["name"], row["state"], row["results"], paths])
+        }).collect()
+    }
+
+    fn shown(&self) -> Vec<Value> {
+        self.shown_in(&self.case.root)
+    }
+}
+
+fn not_run(name: &str) -> Value {
+    json!([name, "not-run", [], []])
+}
+
+fn agent_checks_say_what_changed_after_them() {
+    let checked = Checked::new();
+    assert_eq!(vec![not_run("comments"), not_run("bugs")], checked.shown());
+
+    checked.record("comments", "2 removed,\n 1 kept", &[]);
+    assert_eq!(vec![json!(["comments", "checked", ["2 removed, 1 kept"], []]), not_run("bugs")], checked.shown());
+
+    write(&checked.case.root.join("a.py"), "print('three')\n");
+    write(&checked.case.root.join("late.txt"), "nobody checked this\n");
+    assert_eq!(json!(["comments", "changed", ["2 removed, 1 kept"], ["a.py", "late.txt"]]), checked.shown()[0]);
+
+    checked.case.git(&["rm", "-q", "other/b.txt"]);
+    checked.record("bugs", "OK", &[]);
+    assert_eq!(json!(["bugs", "checked", ["OK"], []]), checked.shown()[1]);
+    write(&checked.case.root.join("other/b.txt"), "back, and different\n");
+    std::fs::set_permissions(checked.case.root.join("late.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(json!(["bugs", "changed", ["OK"], ["late.txt", "other/b.txt"]]), checked.shown()[1]);
+}
+
+fn an_agent_check_ends_with_the_commit_of_its_file() {
+    let checked = Checked::new();
+    checked.record("bugs", "OK", &[]);
+    checked.case.git(&["add", "untracked.txt"]);
+    checked.case.git(&["commit", "-q", "-m", "one of the files"]);
+    assert_eq!(json!(["bugs", "checked", ["OK"], []]), checked.shown()[1], "a.py waits as it was checked");
+
+    commit(&checked.case.root, "the rest");
+    write(&checked.case.root.join("a.py"), "print('new work')\n");
+    assert_eq!(not_run("bugs"), checked.shown()[1], "the check belongs to the work before");
+}
+
+fn a_second_agent_check_covers_only_its_scope() {
+    let checked = Checked::new();
+    checked.record("bugs", "BLOCK: 1 bug", &[]);
+    write(&checked.case.root.join("a.py"), "print('fixed')\n");
+    checked.record("bugs", "OK", &["--paths", "a.py"]);
+    assert_eq!(json!(["bugs", "checked", ["BLOCK: 1 bug", "OK"], []]), checked.shown()[1], "the first one still speaks for untracked.txt");
+    checked.record("bugs", "OK", &[]);
+    assert_eq!(json!(["bugs", "checked", ["OK"], []]), checked.shown()[1]);
+}
+
+fn an_agent_check_never_covers_a_repository_inside() {
+    let checked = Checked::new();
+    let inside = make_repo(&checked.case.root, "inside");
+    checked.record("bugs", "OK", &[]);
+    assert_eq!(json!(["bugs", "changed", ["OK"], ["inside/"]]), checked.shown()[1], "senpai does not look into it");
+    write(&inside.join("a.py"), "print('new')\n");
+    commit(&inside, "later");
+    assert_eq!("changed", checked.shown()[1][1]);
+
+    checked.case.git(&["add", "-A"]);
+    commit(&checked.case.root, "inside is a submodule now");
+    write(&inside.join("a.py"), "print('newer')\n");
+    commit(&inside, "after the submodule");
+    checked.record("bugs", "OK", &[]);
+    assert_eq!(json!(["bugs", "changed", ["OK"], ["inside"]]), checked.shown()[1]);
+}
+
+fn an_agent_check_covers_a_file_that_became_a_folder() {
+    let checked = Checked::new();
+    std::fs::remove_file(checked.case.root.join("a.py")).unwrap();
+    write(&checked.case.root.join("a.py/one.py"), "print('one')\n");
+    checked.record("bugs", "OK", &[]);
+    assert_eq!(json!(["bugs", "checked", ["OK"], []]), checked.shown()[1]);
+    write(&checked.case.root.join("a.py/one.py"), "print('two')\n");
+    assert_eq!(json!(["bugs", "changed", ["OK"], ["a.py/one.py"]]), checked.shown()[1]);
+}
+
+fn agent_checks_of_a_pull_request_ask_github_once() {
+    let checked = Checked::new();
+    let root = checked.case.root_str();
+    let main = checked.case.git(&["rev-parse", "HEAD"]).trim().to_string();
+    commit(&checked.case.root, "feature work");
+    let head = checked.case.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let answer = json!({"number": 12, "url": "https://github.com/o/r/pull/12", "title": "Change", "body": "", "baseRefName": "main", "baseRefOid": main,
+        "headRefName": "feature", "headRefOid": head, "commits": []});
+    let (bin, asked) = (checked.case.base.join("bin"), checked.case.base.join("asked"));
+    write(&bin.join("gh"), &format!("#!/bin/sh\necho asked >> {}\ncat <<'END'\n{answer}\nEND\n", shell_quote(&asked.to_string_lossy())));
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let done = run(checked.command(&checked.case.root, "bugs", "OK", &["--pr", "12"]).env("PATH", &path));
+    assert_eq!(EXIT_OK, done.code, "{}", done.stderr);
+    std::fs::remove_file(&asked).unwrap();
+    let request = review_request(&root, json!({"repositories": [{"root": root, "pr": "12"}]}));
+    let mut session = checked.case.session_with(Some(request), "--review", false, &[(CONFIG_ENV, checked.config.clone()), ("PATH", path)]);
+    assert_eq!("checked", session.payload()["agent_checks"][1]["state"]);
+    assert_eq!("asked\n", read(&asked), "a second answer can name another head than the diff");
+}
+
+fn an_agent_check_of_long_ago_is_forgotten() {
+    let checked = Checked::new();
+    checked.record("bugs", "OK", &["--paths", "a.py"]);
+    let record = git_common_dir(&checked.case.root).join(RECORD);
+    let mut old: Value = serde_json::from_str(&read(&record)).unwrap();
+    old["bugs"]["a.py"]["at"] = json!("2026-01-02T03:04:05Z");
+    write(&record, &old.to_string());
+    assert_eq!(not_run("bugs"), checked.shown()[1]);
+    checked.record("comments", "none", &["--paths", "untracked.txt"]);
+    let kept: Value = serde_json::from_str(&read(&record)).unwrap();
+    assert_eq!((None, true), (kept.get("bugs"), kept["comments"]["untracked.txt"].is_object()), "{kept}");
+}
+
+fn agent_checks_at_the_same_time_are_all_kept() {
+    let checked = Checked::new();
+    for number in 0..12 {
+        write(&checked.case.root.join(format!("part-{number}.txt")), "part\n");
+    }
+    checked.record("comments", "none", &["--paths", "a.py,untracked.txt"]);
+    let started: Vec<Child> = (0..12).map(|number| spawn(&mut checked.command(&checked.case.root, "comments", "none", &["--paths", &format!("part-{number}.txt")]))).collect();
+    for child in started {
+        let done = finish(child, 30);
+        assert_eq!(EXIT_OK, done.code, "{}", done.stderr);
+    }
+    assert_eq!(json!(["comments", "checked", ["none"], []]), checked.shown()[0]);
+}
+
+fn agent_checks_belong_to_one_checkout() {
+    let checked = Checked::new();
+    let other = checked.case.base.join("other-checkout");
+    checked.case.git(&["worktree", "add", "-q", "-b", "side", &other.to_string_lossy()]);
+    write(&other.join("a.py"), "print('one')\nprint('two')\n");
+    checked.record("comments", "none", &[]);
+    assert_eq!(not_run("comments"), checked.shown_in(&other)[0]);
+}
+
+fn a_damaged_record_of_agent_checks_never_stops_a_review() {
+    let checked = Checked::new();
+    let record = git_common_dir(&checked.case.root).join(RECORD);
+    for damaged in ["{\"comments\": ", "[]", "{\"comments\": 3}", "{\"comments\": {\"a.py\": 3}}", "{\"comments\": {\"a.py\": {\"baseline\": 1}}}"] {
+        write(&record, damaged);
+        assert_eq!(not_run("comments"), checked.shown()[0], "{damaged}");
+    }
+    let mut session = checked.session(&checked.case.root);
+    assert_eq!(204, post(&format!("{}api/decision", session.url), &json!({"decision": "approve", "annotations": []})).status);
+    assert_eq!(EXIT_OK, session.finish(30.0).code);
+
+    checked.record("comments", "none", &[]);
+    assert_eq!(json!(["comments", "checked", ["none"], []]), checked.shown()[0], "a new check starts the record again");
+    write(Path::new(&checked.config), "agent_checks: comments\n");
+    let mut session = checked.session(&checked.case.root);
+    assert_eq!(None, session.payload().get("agent_checks"), "the client refuses a damaged config, and the page only shows less");
+}
+
+fn without_a_config_the_page_has_no_agent_checks() {
+    let checked = Checked::new();
+    let mut session = checked.case.session();
+    assert_eq!(None, session.payload().get("agent_checks"));
+    let refused = run(checked.command(&checked.case.root, "comments", "none", &[]).env(CONFIG_ENV, "/dev/null"));
+    assert_eq!(EXIT_ERROR, refused.code);
+    assert!(refused.stderr.contains("agent_checks"), "{}", refused.stderr);
+}
+
+fn a_wrong_agent_check_is_refused() {
+    let checked = Checked::new();
+    let long = "x".repeat(201);
+    for (name, result, expected) in [("comment", "none", "comments, bugs"), ("comments", " ", "--result"), ("comments", &long, "200")] {
+        let refused = run(&mut checked.command(&checked.case.root, name, result, &[]));
+        assert_eq!(EXIT_ERROR, refused.code, "{name} {result}");
+        assert!(refused.stderr.contains(expected), "{}", refused.stderr);
+    }
+    let nothing = run(&mut checked.command(&checked.case.root, "comments", "none", &["--paths", "other"]));
+    assert_eq!(EXIT_ERROR, nothing.code);
+    assert!(nothing.stderr.contains("nothing changed"), "{}", nothing.stderr);
+    assert!(!git_common_dir(&checked.case.root).join(RECORD).exists());
 }
 
 // ---------------------------------------------------------------------------

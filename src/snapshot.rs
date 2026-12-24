@@ -646,20 +646,45 @@ pub fn selected_entries(git: &dyn Git, repository: &Repository) -> Result<Vec<St
     Ok(selected)
 }
 
+fn modes_and_content(root: &[u8], range: &Range, entry: &StatusEntry) -> Result<(PyStr, PyStr, String)> {
+    if range.head.is_some() || entry.staged {
+        let old_mode = if non_zero(&entry.mode_head) { entry.mode_head.clone() } else { PyStr::new() };
+        return Ok((entry.mode_worktree.clone(), old_mode, committed_content_hash(entry)));
+    }
+    let absolute = absolute_path(root, &entry.path)?;
+    let (mode, old_mode) = entry_modes(entry, &absolute);
+    Ok((mode, old_mode, hash_working_path(&absolute)?))
+}
+
+pub struct ReviewedFile {
+    pub path: PyStr,
+    pub mode: PyStr,
+    /// None when the hash cannot tell a change: a folder that is a repository
+    /// of its own, and a file that cannot be read.
+    pub content_hash: Option<String>,
+}
+
+pub fn range_files(git: &dyn Git, repository: &Repository, range: &Range) -> Result<Vec<ReviewedFile>> {
+    let root = repository.root_bytes()?;
+    let file = |entry: StatusEntry| {
+        let (mode, _, content) = modes_and_content(&root, range, &entry)?;
+        let is_known = range.head.is_some() || entry.staged || {
+            let on_disk = mode_for_path(&absolute_path(&root, &entry.path)?);
+            let is_repository = entry.mode_worktree == "160000" || (entry.kind == EntryKind::Untracked && on_disk == "040000");
+            !is_repository && (on_disk.is_empty() || !content.is_empty())
+        };
+        Ok(ReviewedFile { path: entry.path, mode, content_hash: is_known.then_some(content) })
+    };
+    range_entries(git, repository, range)?.into_iter().map(file).collect()
+}
+
 pub fn collect_repository(git: &dyn Git, repository: &Repository) -> Result<RepositorySnapshot> {
     let root = repository.root_bytes()?;
     let range = resolve_range(git, &root, repository)?;
     let mut files = Vec::new();
     for entry in range_entries(git, repository, &range)? {
         let patch = entry_patch(git, &root, &range, &entry)?;
-        let (mode, old_mode, content_hash) = if range.head.is_some() || entry.staged {
-            let old_mode = if non_zero(&entry.mode_head) { entry.mode_head.clone() } else { PyStr::new() };
-            (entry.mode_worktree.clone(), old_mode, committed_content_hash(&entry))
-        } else {
-            let absolute = absolute_path(&root, &entry.path)?;
-            let (mode, old_mode) = entry_modes(&entry, &absolute);
-            (mode, old_mode, hash_working_path(&absolute)?)
-        };
+        let (mode, old_mode, content_hash) = modes_and_content(&root, &range, &entry)?;
         files.push(FileSnapshot {
             path: entry.path.clone(),
             old_path: entry.original_path.clone(),

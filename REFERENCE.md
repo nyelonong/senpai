@@ -211,6 +211,28 @@ Only the current local review page can load the captured attachments. Their byte
 stay out of the request and recovery records, and neither a screenshot nor a diagram
 changes what the approval covers. They are guidance, not proof of the behavior.
 
+## What the agent checked
+
+`agent_checks` in the global config, or `senpai.agent_checks` in a `.workbench.yaml`,
+lists the checks that the review page expects. The lists of all levels add up, the global one
+first. Without a list the page stays as it is, and `checked` refuses to record.
+
+```sh
+"$SENPAI" checked --check bugs --result "OK with 1 note" --repo "$TARGET" --paths src/example.py
+```
+
+- Run it right after the check, with the scope that the check covered: `--paths`, `--staged`,
+  `--base`, `--head` and `--pr` mean the same as for `review`. A review with another kind of scope,
+  such as a pull request after a check of uncommitted work, can show unchanged files as changed.
+- senpai keeps the content hash of each changed file. A later check with the same name replaces
+  only the files in its scope, and the page shows each result that still speaks for a file.
+- Once a file is committed, the check no longer counts for later work on it. senpai forgets a
+  check after 30 days.
+- senpai does not look into a submodule or another repository inside, so it always shows as changed.
+- The record is `senpai-checked.json` in the Git folder of the checkout, so each worktree has its own.
+  When it is damaged, the checks count as not run.
+- It is not part of the fingerprint, the ledger or the result. The terminal UI does not show it.
+
 ## Verify and commit
 
 ```text

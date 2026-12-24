@@ -3,11 +3,12 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 
 /// `posixpath.normpath`.
@@ -306,6 +307,24 @@ pub fn is_program(path: &Path) -> bool {
 pub fn programs(name: &str) -> impl Iterator<Item = PathBuf> + '_ {
     let folders: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
     folders.into_iter().map(move |folder| folder.join(name)).filter(|path| is_program(path))
+}
+
+/// Holds `path` until the file is dropped. None when another process holds it for longer than `wait`.
+pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
+    let file = fs::File::options().create(true).truncate(false).write(true).open(path)?;
+    let deadline = Instant::now() + wait;
+    // SAFETY: flock on a descriptor that `file` owns; closing it releases the lock.
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(Some(file))
 }
 
 /// Replaces `path` in one step, so a reader never sees a part of the content.

@@ -136,6 +136,18 @@ Your workflow policy decides when a review runs and which agent or model runs
 the command. This skill covers using senpai. Wherever it says "runner", read the
 agent that runs `senpai review`, whether that is you or a delegated helper.
 
+## Tell what you checked
+
+When `agent_checks` in the config lists checks, record each one right after it ran, with the
+scope that it covered:
+
+```sh
+senpai checked --check bugs --result "OK with 1 note" --repo ROOT --paths a,b
+```
+
+Report what came out, also when it is bad. Record a check only when it ran. When you change a file after it, the page
+names that file; run the check again for that file if the change is more than a small fix.
+
 ## Guided diff view
 
 The bundled HTML page opens **Diff** by default and offers **Guided** beside it.

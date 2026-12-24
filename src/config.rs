@@ -17,6 +17,7 @@ use crate::yaml;
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 const PROJECT_NAME: &str = "senpai.yaml";
 const WORKBENCH_NAME: &str = ".workbench.yaml";
+const MAX_AGENT_CHECK: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConfigKind {
@@ -60,6 +61,7 @@ struct Settings {
     running: RunningRules,
     doc_tools: Vec<String>,
     go_config: Option<PathBuf>,
+    agent_checks: Vec<String>,
     has_senpai: bool,
 }
 
@@ -171,6 +173,16 @@ impl Config {
         let mut layers: Vec<Vec<Check>> = self.ancestor_settings(repository)?.into_iter().map(|s| s.checks).collect();
         layers.push(self.global.checks.clone());
         Ok(layers.into_iter().rev().flatten().collect())
+    }
+
+    pub fn agent_checks_for(&self, repository: &Path) -> Result<Vec<String>> {
+        let mut names = self.global.agent_checks.clone();
+        for name in self.ancestor_settings(repository)?.into_iter().rev().flat_map(|settings| settings.agent_checks) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Ok(names)
     }
 
     #[cfg(test)]
@@ -313,6 +325,19 @@ fn parse_go_config(lint: &Object, directory: &Path) -> std::result::Result<Optio
     Ok(Some(directory.join(os::os_path(&os::expanduser(path.display().as_bytes())))))
 }
 
+fn parse_agent_checks(names: &Value, label: &str) -> std::result::Result<Vec<String>, String> {
+    let mut found: Vec<String> = Vec::new();
+    for name in texts(names, label)? {
+        if name.chars().count() > MAX_AGENT_CHECK {
+            return Err(format!("{label} must hold names of at most {MAX_AGENT_CHECK} characters: {name}"));
+        }
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
 fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
     let mut settings = Settings::default();
     let value = yaml::parse(text)?;
@@ -335,7 +360,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             if senpai_value.as_object().is_some_and(|o| o.contains_key("trusted_roots")) {
                 return Err("trusted_roots is allowed only in the global config".into());
             }
-            let senpai = section(senpai_value, "senpai", &["require_review", "checks", "lint"])?;
+            let senpai = section(senpai_value, "senpai", &["require_review", "checks", "lint", "agent_checks"])?;
             match senpai.get("require_review") {
                 None => {}
                 Some(Value::Bool(v)) => settings.require_review = Some(*v),
@@ -344,6 +369,9 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             if let Some(checks) = senpai.get("checks") {
                 settings.checks = parse_checks(checks, directory, "senpai.checks")?;
             }
+            if let Some(names) = senpai.get("agent_checks") {
+                settings.agent_checks = parse_agent_checks(names, "senpai.agent_checks")?;
+            }
             if let Some(lint) = senpai.get("lint") {
                 settings.go_config = parse_go_config(section(lint, "senpai.lint", &["go_config"])?, directory)?;
             }
@@ -351,7 +379,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         return Ok(settings);
     }
     settings.has_senpai = true;
-    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running", "lint"])?;
+    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running", "lint", "agent_checks"])?;
     if let Some(roots) = config.get("trusted_roots") {
         if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
@@ -391,6 +419,12 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         if let Some(tools) = section(lint, "lint", &["doc_tools"])?.get("doc_tools") {
             settings.doc_tools = texts(tools, "lint.doc_tools")?;
         }
+    }
+    if let Some(names) = config.get("agent_checks") {
+        if kind != ConfigKind::Global {
+            return Err("agent_checks is allowed only in the global config and in .workbench.yaml".into());
+        }
+        settings.agent_checks = parse_agent_checks(names, "agent_checks")?;
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -471,6 +505,16 @@ mod tests {
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
         for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  left_on_days: soon\n", "running:\n  days: 5\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("running"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn agent_checks_are_names_in_the_global_config_or_a_workspace() {
+        assert_eq!(parsed("agent_checks: [comments, bugs, comments]\n", ConfigKind::Global).unwrap().agent_checks, ["comments", "bugs"]);
+        assert_eq!(parsed("senpai:\n  agent_checks: [copy]\n", ConfigKind::Workbench).unwrap().agent_checks, ["copy"]);
+        assert!(parsed("agent_checks: [copy]\n", ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        for bad in ["agent_checks: comments\n".to_string(), "agent_checks: [1]\n".into(), format!("agent_checks: [{}]\n", "x".repeat(41))] {
+            assert!(parsed(&bad, ConfigKind::Global).unwrap_err().contains("agent_checks"), "{bad}");
         }
     }
 
@@ -609,6 +653,7 @@ empty_tool:
                 running: RunningRules::default(),
                 doc_tools: Vec::new(),
                 go_config: None,
+                agent_checks: Vec::new(),
                 has_senpai: true,
             },
             home: Some(real(&base)),

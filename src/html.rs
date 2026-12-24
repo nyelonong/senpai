@@ -353,6 +353,7 @@ pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
         validate_guide_snapshot(guide, &collect_snapshot(git, &request.repositories)?)?;
     }
     let mut repositories = Vec::new();
+    let mut ranges = Vec::new();
     let (mut total_files, mut total_added, mut total_removed) = (0usize, 0i128, 0i128);
     for repository in &request.repositories {
         let range = snapshot::resolve_range(git, &repository.root_bytes()?, repository)?;
@@ -378,23 +379,30 @@ pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
                 .with("removed", Value::Int(removed))
                 .with("files", Value::Array(diffs.into_iter().map(Value::Object).collect())),
         );
+        ranges.push((repository, range));
     }
     let guide = build_guide(request.guide.as_ref(), &repositories)?;
-    Ok(Value::Object(
-        Object::new()
-            .with("version", PROTOCOL_VERSION)
-            .with("review_id", &request.review_id)
-            .with("criterion", &request.criterion)
-            .with("repositories", Value::Array(repositories.into_iter().map(Value::Object).collect()))
-            .with(
-                "totals",
-                Object::new()
-                    .with("files", total_files)
-                    .with("added", Value::Int(total_added))
-                    .with("removed", Value::Int(total_removed)),
-            )
-            .with("guide", guide),
-    ))
+    let agent_checks = crate::agent_checks::rows(git, &ranges).unwrap_or_else(|error| {
+        crate::diag::write(&format!("{PRODUCER}: the page does not show the checks of the agent: {}\n", error.message()));
+        None
+    });
+    let mut payload = Object::new()
+        .with("version", PROTOCOL_VERSION)
+        .with("review_id", &request.review_id)
+        .with("criterion", &request.criterion)
+        .with("repositories", Value::Array(repositories.into_iter().map(Value::Object).collect()))
+        .with(
+            "totals",
+            Object::new()
+                .with("files", total_files)
+                .with("added", Value::Int(total_added))
+                .with("removed", Value::Int(total_removed)),
+        )
+        .with("guide", guide);
+    if let Some(agent_checks) = agent_checks {
+        payload.insert("agent_checks", agent_checks);
+    }
+    Ok(Value::Object(payload))
 }
 
 fn pystr_field(object: &Object, key: &str) -> PyStr {

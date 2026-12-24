@@ -191,7 +191,7 @@ class Element {
   get textContent() { return this.children.map(child => child.textContent).join(''); }
   get childNodes() { return this.children; }
   get firstElementChild() { return this.children.find(child => child.nodeType === 1) || null; }
-  append(...children) { children.forEach(child => this.appendChild(child)); }
+  append(...children) { children.forEach(child => this.appendChild(typeof child === 'string' ? new TextNode(child) : child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   after(node) { const siblings = this.parent.children; siblings.splice(siblings.indexOf(this) + 1, 0, node); node.parent = this.parent; }
@@ -238,7 +238,7 @@ function page(lines, file = {}) {
     'markThreadedRows', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
     'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
-    'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff'];
+    'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile'];
   vm.createContext(context);
   vm.runInContext(functions.map(pageFunction).join('\n'), context);
   context.renderDiff();
@@ -799,12 +799,58 @@ test('render keeps every file field the diff view reads', () => {
     repositories: [{root: '/repo', added: 1, removed: 0, files: [file]}]}, expanded: new Set()};
   const nodes = {};
   const context = {state, boot: {mode: 'diff'}, el: id => (nodes[id] ||= new Element()),
-    document: {createElement: tag => new Element(tag)}, renderBrief() {}, renderPullRequest() {}, renderFiles() {},
+    document: {createElement: tag => new Element(tag)}, renderBrief() {}, renderPullRequest() {}, renderAgentChecks() {}, renderFiles() {},
     renderDiff() {}, renderThreads() {}, renderFooter() {}};
   vm.createContext(context);
   vm.runInContext(['repositoryNames', 'render'].map(pageFunction).join('\n'), context);
   context.render();
   assert.equal(JSON.stringify(state.files[0]), JSON.stringify(file));
+});
+
+test('the checks of the agent fold only when all of them still hold', () => {
+  const ui = Object.fromEntries(['agent-checks', 'agent-checked', 'agent-checked-names', 'agent-check-rows'].map(id => [id, new Element()]));
+  new Element().append(ui['agent-checked'], ui['agent-checks']);
+  const context = {el: id => ui[id], document: {createElement: tag => new Element(tag)}};
+  vm.createContext(context);
+  const states = /const AGENT_CHECK_STATES = .*;/.exec(pageSource)[0];
+  vm.runInContext(['const MAX_CHANGED_SHOWN = 4;', states, pageFunction('changedFiles'), pageFunction('renderAgentChecks')].join('\n'), context);
+  const rows = () => ui['agent-check-rows'].children.map(row => row.children.map(cell => cell.textContent.trim()));
+  const comments = {name: 'comments', state: 'checked', results: ['BLOCK: 1 bug', 'OK'], files: []};
+  const shown = () => [ui['agent-checked'].hidden, ui['agent-checks'].hidden];
+
+  context.renderAgentChecks([]);
+  assert.deepEqual(shown(), [true, true]);
+  context.renderAgentChecks([comments, {name: 'bugs', state: 'changed', results: ['OK'], files: [{repository: '/repo', path: 'inside/'}]},
+    {name: 'copy', state: 'not-run', results: [], files: []}]);
+  assert.deepEqual(shown(), [true, false]);
+  assert.deepEqual(rows(), [['comments', 'BLOCK: 1 bug; OK', 'Checked'], ['bugs', 'OK', 'Changed sinceinside/'], ['copy', '', 'Not run']]);
+  context.renderAgentChecks([comments]);
+  assert.deepEqual(shown(), [false, false]);
+  assert.equal(ui['agent-checks'].parent, ui['agent-checked']);
+  assert.equal(ui['agent-checked-names'].textContent, 'Checked by the agent: comments');
+});
+
+test('the files that changed after a check are named, and only the first few', () => {
+  const context = {MAX_CHANGED_SHOWN: 4, document: {createElement: tag => new Element(tag)}, state: {files: [{repository: '/repo', path: 'b.js'}]}, shown: [],
+    showFile: index => context.shown.push(index)};
+  vm.createContext(context);
+  vm.runInContext(pageFunction('changedFiles'), context);
+  const named = paths => context.changedFiles(paths.map(path => ({repository: '/repo', path})));
+  assert.equal(named(['one/a.js', 'two/a.js', 'src/b.js']).textContent, 'one/a.js two/a.js b.js ');
+  assert.equal(named(['1', '2', '3', '4', '5', '6']).textContent, '1 2 3 4 and 2 more');
+  named(['b.js']).querySelector('.link').listeners.click();
+  assert.deepEqual(context.shown, [0]);
+});
+
+test('a file that changed after a check opens in the diff, also from a filter or the guide', () => {
+  const {context, state, ui} = page([line('add', null, 1)]);
+  state.data = {guide: {authored: false, chapters: [{title: 'All', summary: '', file_indices: [0]}]}};
+  state.filter = ui['file-filter'].value = 'other';
+  context.setReviewView('guided');
+  context.showFile(0);
+  assert.deepEqual([state.filter, ui['file-filter'].value, state.reviewView], ['', '', 'diff']);
+  assert.ok(ui.diff.querySelector('.file').scrolled);
+  context.showFile(-1);
 });
 
 function draftPage(kept, {url = '/one/', hasMenu = true} = {}) {

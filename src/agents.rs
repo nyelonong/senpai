@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Object, Value};
 use crate::process;
@@ -177,20 +176,7 @@ fn lock(folder: &Path) -> Outcome<Option<fs::File>> {
     inbox::ensure_home().map_err(|e| e.message())?;
     fs::create_dir_all(folder).map_err(|e| failed("create", folder, &e))?;
     let path = folder.join("lock");
-    let file = fs::File::options().create(true).truncate(false).write(true).open(&path).map_err(|e| failed("open", &path, &e))?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    // SAFETY: flock on a descriptor that `file` owns; closing it releases the lock.
-    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::WouldBlock {
-            return Err(failed("lock", &path, &error));
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    Ok(Some(file))
+    os::lock(&path, LOCK_WAIT).map_err(|e| failed("lock", &path, &e))
 }
 
 pub(crate) fn report(agent: &str, event: &Object) -> Outcome<()> {
