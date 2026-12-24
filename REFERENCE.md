@@ -78,7 +78,9 @@ relaunching; recovery does not replace `verify`/`verify-doc` or `consume`.
 
 ## Guided Diff
 
-**Diff** remains the default. **Guided** shows an overview, before/after cards,
+A guide has one of two formats. [Version 2](#guide-version-2) opens on a guide whose parts are
+linked to lines of the change, with **All code** as the last tab. With version 1, or without a guide,
+**Diff** is the default and **Guided** shows an overview, before/after cards,
 optional flow labels, a diagram, UI screenshots, and explained chapters beside
 the same real diffs. Comments, drafts, layout controls and approval checks are
 shared. Chapter checkboxes track reading for this page session, not approval.
@@ -111,7 +113,9 @@ references fail. The best-effort runtime workflow skips a guide that still fails
 after one correction and preflights the unchanged base request without one; it
 does not weaken validation or retry a failed review. Manually supplied `--guide` requests still fail strictly.
 
-Guide format (replace the fingerprint and repository root):
+### Guide version 1
+
+Replace the fingerprint and repository root:
 
 ```json
 {
@@ -147,8 +151,8 @@ Guide format (replace the fingerprint and repository root):
   range holds it, so one hunk can be split between steps; context lines follow
   the nearest changed line. Changed lines outside every step, and chapter files
   no step names, show as **Other lines**. 1–64 steps.
-- `flow`, `diagram`, `ui`, and chapter `steps` are optional. Guide version is integer `1`; total serialized size is
-  at most 48 KiB. Text fields allow 8,000 characters, titles/flow labels 200;
+- `flow`, `diagram`, `ui`, and chapter `steps` are optional. Total serialized size is
+  at most 48 KiB, for both versions. Text fields allow 8,000 characters, titles/flow labels 200;
   at most 128 chapters and 1–20 flow labels per side. Each chapter has at least one file.
 - File references use canonical repository roots and current diff paths (rename
   destinations), never old paths. Unknown or duplicate references fail locally;
@@ -163,9 +167,49 @@ Guide format (replace the fingerprint and repository root):
   other backends fail explicitly rather than silently ignoring it.
 - Guides apply to diff reviews only.
 
+### Guide version 2
+
+The agent sends data and senpai draws it. `skills/senpai/SKILL.md` has a complete example.
+
+| Field | Content |
+| --- | --- |
+| `version`, `fingerprint` | Integer `2`, and the scoped fingerprint from `status` |
+| `title`, `summary` | At most 100 and 600 characters |
+| `parts` | 1–40 parts. Each one must be in a section |
+| `sections` | 1–8 sections, one tab each |
+| `chapters` | Optional, as in version 1. They group the files in All code |
+| `ui` | Optional [screenshots](#before-and-after-ui-screenshots). The first section shows them |
+
+A part has:
+
+- `id`: 1–40 lowercase letters, digits, `-` or `_`, starting with a letter.
+- `name` (60 characters), `note` (600) and `kind`: `new`, `changed`, `same` or `removed`.
+- `code`, optional: at most 4 snippets with `repository`, `path`, `lines` as `[start, end]` (at most 60
+  lines) and `starts`. `side` is `after` unless you write `before`.
+- `says`, optional: at most 10 sentences with `text` (300), `lines` inside a snippet, `starts`, and
+  `code`, the index of the snippet, which is 0 when left out.
+
+`starts` is the beginning of the first line. senpai compares it with the change, without the spaces around it. If it
+differs, the guide is refused, and the message names the right line when only one line starts like that.
+The after side has every line of the file when the page can highlight it; otherwise, and on the before
+side, only the lines that the diff shows can be named.
+
+Every section has `kind`, `name` (the tab, 24 characters), `title` (100) and `summary` (300), and:
+
+| `kind` | Fields |
+| --- | --- |
+| `map` | `boxes`: 1–12 part ids. `arrows`, optional: at most 24 `{"from", "to"}` between two boxes |
+| `sequence` | `actors`: 2–4 names (24). `steps`: 1–12 `{"from", "to", "text", "part"}`, with a `text` of 40 characters |
+| `cases` | `gates`: 1–8 part ids in order. `cases`: 1–8 `{"name", "shows"}` with 40 and 200 characters, plus optional `stops_at` (a gate) and `note` (300) |
+| `reasons` | `reasons`: 1–8 `{"part", "instead", "source"}`; `source` is `commit`, `code`, `person` or `guess`. `knobs`, optional: at most 10 `{"part", "name", "value"}` |
+
+senpai places the boxes of a map itself, from the arrows, with at most three in a row. **Before** hides the
+new parts and **After** the removed ones. A line of a snippet that is in the diff takes a comment, the
+same one as in All code. The arrow keys ← and → move between the tabs.
+
 ### Mermaid diagrams
 
-A guide can include one Mermaid `diagram`. Use the simplest visual that answers
+A version 1 guide can include one Mermaid `diagram`. Use the simplest visual that answers
 an actual review question; existing `flow` labels are enough for small linear changes.
 `source` is at most 8 KiB and starts with the corresponding Mermaid type, without
 configuration directives. The isolated local renderer falls back to the real diff
@@ -201,7 +245,7 @@ and place matching local `before.png` and `after.png` in it. If no baseline can
 run, add `before_unavailable` with a reason and supply only `after.png`. For more
 than one scenario, make `ui` a list of 1 to 8 such objects and number the files
 from 1 in list order: `1-before.png`, `1-after.png`, `2-before.png` and so on; the
-Guided tab shows one comparison per scenario. Screenshots must be static PNGs of at
+Guided tab, or the first section of a version 2 guide, shows one comparison per scenario. Screenshots must be static PNGs of at
 most 2 MiB each and 16 MiB in all, up to 4096 px per side and 8 million pixels,
 with equal dimensions for a pair. Use the same synthetic or redacted
 fixture data, viewport and interaction. The client checks the format and bounds;

@@ -308,6 +308,108 @@ body.document .thread-card{margin:4px 0 14px}
 .guide-step .guide-code > .empty{padding:10px 20px; margin:0}
 .guide-code > .file:last-child{border-bottom:0}
 
+body.guide-section :is(#sidebar,#toolbar>:not(#review-tabs)){display:none}
+body.guide-section main{grid-template-columns:minmax(0,1fr)}
+body.linked #review-tabs{flex-wrap:wrap; gap:2px}
+body.linked #review-tabs [aria-selected="true"]{background:var(--accent-soft)}
+#diff.section{container-type:inline-size; padding:22px 24px; position:relative;
+  display:grid; grid-template-columns:minmax(0,600px) minmax(0,1fr); gap:0 40px; align-items:start; align-content:start}
+#diff.section::after{display:none}
+.section h2{font-size:21px; font-weight:700; letter-spacing:-.015em; line-height:1.3; text-wrap:balance; overflow-wrap:anywhere}
+.section h3{font-size:15.5px; font-weight:650; margin:18px 0 10px}
+.section .guide-lead{margin:2px 0 14px; color:var(--muted); overflow-wrap:anywhere}
+.section .guide-picture > h3:first-child{margin-top:0}
+.section .guide-origin{margin:14px 0 0; font-size:13px; color:var(--faint)}
+.section .guide-next{margin-top:20px}
+.guide-versions{display:flex; gap:4px; margin:0 0 6px}
+.guide-versions button{background:none; color:var(--muted)}
+.guide-versions button[aria-pressed="true"]{background:var(--raised); color:var(--fg)}
+.guide-map{position:relative; display:grid; gap:40px 28px; padding:8px 18px; margin:0 -18px}
+.guide-map svg{position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
+.guide-map path{fill:none; stroke:var(--c); stroke-width:1.8; stroke-linejoin:round}
+.guide-map path.back{stroke-dasharray:4 5}
+:is(.guide-map path,.guide-box){--c:var(--faint)}
+:is(.guide-map path,.guide-box).new{--c:var(--ok)}
+.guide-box.changed{--c:var(--warn-fg)}
+:is(.guide-map path,.guide-box).removed{--c:var(--del-fg)}
+.guide-box{position:relative; display:grid; align-content:center; min-width:0; min-height:56px; padding:7px 13px; white-space:normal;
+  text-align:left; line-height:1.3; background:var(--surface); border:1.5px solid var(--c); border-radius:14px}
+.guide-box b{font-weight:600; font-size:14.5px; overflow-wrap:anywhere}
+.guide-box small{color:var(--c); font-size:13px; font-weight:500}
+.guide-box:hover:not(:disabled){border-color:var(--c); background:var(--raised)}
+.guide-box[aria-pressed="true"]{background:var(--accent-soft); box-shadow:0 0 0 3px var(--accent-soft)}
+.guide-actors{display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); text-align:center}
+.guide-actors b{font-weight:650; padding:0 4px; overflow-wrap:anywhere}
+.guide-steps-body{position:relative; padding:8px 0}
+.guide-lifeline{position:absolute; top:4px; bottom:0; border-left:1px solid var(--line)}
+.guide-step-row{position:relative; display:block; width:100%; padding:7px 0 12px; background:none; border:0; border-radius:12px; white-space:normal; font-weight:500}
+.guide-step-row:hover:not(:disabled){background:var(--raised)}
+.guide-step-row[aria-pressed="true"]{background:var(--accent-soft)}
+.guide-step-row.later{opacity:.5}
+.guide-label{display:block; text-align:center; font-size:14px; line-height:1.35; color:var(--muted); overflow-wrap:anywhere}
+.guide-label span{background:var(--surface); border-radius:6px; padding:0 6px; box-decoration-break:clone; -webkit-box-decoration-break:clone}
+.guide-message{position:relative; display:block; margin-top:7px; border-top:1.8px solid var(--faint)}
+.guide-message::after{content:""; position:absolute; top:-5px; width:7px; height:7px; border:solid var(--faint); border-width:1.8px 1.8px 0 0}
+.guide-message.right::after{right:1px; transform:rotate(45deg)}
+.guide-message.left::after{left:1px; transform:rotate(-135deg)}
+.guide-step-row[aria-pressed="true"] :is(.guide-label,.guide-label span){color:var(--accent); background:none; font-weight:650}
+.guide-step-row[aria-pressed="true"] .guide-message,.guide-step-row[aria-pressed="true"] .guide-message::after{border-color:var(--accent)}
+.guide-walk{display:flex; align-items:center; gap:14px; margin-top:12px; color:var(--muted); font-variant-numeric:tabular-nums}
+.guide-cases{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px}
+.guide-cases button{white-space:normal; text-align:left}
+.guide-cases button[aria-pressed="true"]{background:var(--accent-soft); border-color:var(--accent)}
+.guide-gates{list-style:none; margin:0 0 16px; padding:0; display:grid; gap:18px}
+.guide-gates li{position:relative}
+.guide-gates li:not(:last-child)::after{content:""; position:absolute; left:30px; top:100%; height:18px; border-left:2px solid var(--line)}
+.guide-gates li.pass::after{border-color:var(--ok)}
+.guide-gates .guide-box{width:100%; min-height:48px; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; --c:var(--line)}
+.guide-gates .guide-box small{color:var(--muted); font-weight:600}
+.guide-gates .pass .guide-box{--c:var(--ok)}
+.guide-gates .stop .guide-box{--c:var(--del-fg)}
+.guide-gates :is(.pass,.stop) small{color:var(--c)}
+.guide-gates .idle .guide-box{color:var(--muted)}
+.guide-result{border-radius:14px; background:var(--add-bg); padding:11px 16px; overflow-wrap:anywhere}
+.guide-result.stopped{background:var(--del-bg)}
+.guide-result small{font-size:13px; color:var(--muted)}
+.guide-result b{display:block; font-size:16.5px; font-weight:600}
+.guide-result p{margin:2px 0 0; color:var(--muted)}
+:is(.guide-reason,.guide-knob){width:100%; background:none; border:0; border-radius:14px; white-space:normal; text-align:left; font-weight:400; font-size:14.5px; overflow-wrap:anywhere}
+.guide-reason{display:grid; gap:1px; padding:10px 14px; margin-bottom:4px}
+.guide-reason b{font-weight:600}
+.guide-reason small{font-size:13px; color:var(--muted)}
+.guide-reason small.guess{color:var(--warn-fg); font-weight:600}
+.guide-knob{display:flex; justify-content:space-between; gap:16px; padding:9px 14px}
+.guide-knob b{font-weight:600; text-align:right}
+:is(.guide-reason,.guide-knob):hover{background:var(--raised)}
+:is(.guide-reason,.guide-knob)[aria-pressed="true"]{background:var(--accent-soft)}
+.guide-pane{position:sticky; top:0; min-width:0}
+.guide-pane h2{font-size:18px}
+.guide-pane > p{margin:2px 0 12px; font-size:15.5px; white-space:pre-wrap; overflow-wrap:anywhere}
+.guide-says{list-style:none; margin:0 0 14px -10px; padding:0; counter-reset:say}
+.guide-says li{counter-increment:say}
+.guide-says button{display:flex; gap:10px; width:100%; padding:6px 10px; background:none; border:0; border-radius:10px; white-space:normal; text-align:left; font-weight:400; font-size:14.5px}
+.guide-says button::before{content:counter(say); min-width:12px; color:var(--faint); font-variant-numeric:tabular-nums}
+.guide-says button:hover{background:var(--raised)}
+.guide-says button[aria-pressed="true"]{background:var(--accent-soft)}
+.guide-snippet{margin:0 0 12px; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--code-bg)}
+.guide-place{display:block; width:100%; padding:5px 12px; border:0; border-radius:0; background:var(--raised); color:var(--muted);
+  text-align:left; white-space:normal; overflow-wrap:anywhere; font:400 12px/1.6 var(--mono)}
+.guide-place:hover:not(:disabled){color:var(--accent)}
+.guide-snippet .rows{padding:4px 0; font-size:12.5px; line-height:20px}
+.guide-snippet .row{grid-template-columns:46px minmax(0,1fr)}
+.guide-snippet .row .sign{display:none}
+.guide-snippet .row:is(.add,.remove){background:none}
+.guide-snippet .row[data-row]:hover{background:var(--accent-soft)}
+.guide-snippet .row:not([data-row]) .ln{cursor:default}
+.guide-snippet .row:not([data-row]) .ln:hover{color:var(--tok-com)}
+.guide-snippet .dim .row:not(.lit){opacity:.42}
+.guide-snippet .row:is(.lit,.sel){background:var(--accent-soft); border-left-color:var(--accent); opacity:1}
+.guide-snippet .thread-card{margin:4px 12px 10px}
+@container (max-width:860px){
+  .guide-pane{position:static; grid-column:1 / -1; margin-top:24px; padding-top:18px; border-top:1px solid var(--line-soft); scroll-margin-top:60px}
+  .guide-left{grid-column:1 / -1; max-width:600px}
+}
+
 /* ----------------------------------------------- comment list (sidebar) */
 .thread{padding:10px 12px; background:var(--surface); border-radius:12px; cursor:pointer; margin-bottom:6px}
 .thread:hover{background:var(--raised)}
@@ -511,6 +613,17 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   footer .actions{justify-content:flex-start}
   #counts{flex:1 1 100%}
   #composer{bottom:auto; top:16px}
+  body.linked #toolbar{position:sticky; top:0; z-index:9; background:var(--bg); padding:6px 0}
+  body.linked #review-tabs{flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding:3px 12px; margin:0}
+  body.linked #review-tabs button{min-height:42px; flex:none}
+  body.guide-section main{padding:0}
+  body.guide-section #review-pane{border:0; border-radius:0; scroll-margin-top:60px}
+  #diff.section{padding:12px 16px 20px}
+  .guide-map{gap:34px 18px; padding:8px 12px; margin:0 -12px}
+  .guide-box{padding:7px 9px}
+  :is(.guide-versions,.guide-cases,.guide-walk) button,.guide-says button,.guide-knob{min-height:44px}
+  .guide-walk button{flex:1}
+  .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
 [data-phone] :is(#help-open,#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
@@ -644,6 +757,7 @@ __SENPAI_MENU__
       <tr><td><kbd>Shift ↑</kbd> <kbd>Shift ↓</kbd></td><td>Extend / shrink a continuous same-side range</td></tr>
       <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Choose Before / After when that source side exists</td></tr>
       <tr><td><kbd>Enter</kbd></td><td>Write a comment on the selected lines</td></tr>
+      <tr id="help-guide" hidden><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next part of the guide, outside the code pane</td></tr>
       <tr><td><kbd>/</kbd></td><td>Filter files</td></tr>
       <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close a box, or clear the selection</td></tr>
@@ -659,6 +773,9 @@ __SENPAI_MENU__
 <script nonce="__SENPAI_NONCE__" src="vendor/highlight-protobuf.min.js"></script>
 <script nonce="__SENPAI_NONCE__">
 __HTML_DIFF_VIEW__
+</script>
+<script nonce="__SENPAI_NONCE__">
+__HTML_GUIDE_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
@@ -690,6 +807,7 @@ const state = {
   diffView: "inline",
   reviewView: "diff",
   reviewScroll: {},
+  sections: [],
   reviewedChapters: new Set(),
   wrapLines: true,
   dragging: false,
@@ -922,6 +1040,10 @@ function render() {
     item.textContent = repository.root + scope + range + " \u00b7 +" + repository.added + " / \u2212" + repository.removed;
     repos.appendChild(item);
   }
+  if (isLinked()) {
+    el("task-summary").textContent = data.guide.title;
+    el("review-title").textContent = reviewSummary(data.criterion);
+  }
   renderPullRequest(data.repositories.map((r) => r.range && r.range.pull_request).find(Boolean));
   state.files = [];
   for (const repository of data.repositories) {
@@ -995,7 +1117,7 @@ function showFile(index) {
     state.filter = el("file-filter").value = "";
     renderFiles();
   }
-  setReviewView("diff");
+  setReviewView(codeView());
   state.expanded.add(index);
   renderDiff();
   el("diff").querySelector('.file[data-file="' + index + '"]')?.scrollIntoView({block: "start"});
@@ -1280,6 +1402,7 @@ function trackFile() {
 }
 
 function collectChangeStops() {
+  if (isSectionView()) return [];
   const pieces = state.reviewView === "guided" && state.data?.guide
     ? guideLayout().flatMap(unit => [...unit.steps.flatMap(step => step.pieces), ...unit.rest])
     : visibleFiles().map(file => ({fileIndex: state.files.indexOf(file), rows: null}));
@@ -1583,7 +1706,7 @@ function setWrapLines(wrap) {
 }
 
 function onDiffKey(event) {
-  if (boot.mode === "document" || state.submitted || state.dialog || !el("help").hidden || !el("composer").hidden ||
+  if (boot.mode === "document" || isSectionView() || state.submitted || state.dialog || !el("help").hidden || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey ||
       !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   event.preventDefault();
@@ -1634,12 +1757,12 @@ function onSelectionEnter(event) {
 }
 
 function setReviewView(view) {
-  if (boot.mode === "document" || state.submitted || state.dialog || !["diff", "guided"].includes(view) || state.reviewView === view) return;
+  if (boot.mode === "document" || state.submitted || state.dialog || !reviewViews().includes(view) || state.reviewView === view) return;
   state.reviewScroll ||= {};
   state.reviewScroll[state.reviewView] = el("diff").scrollTop;
   state.reviewView = view;
   state.dragging = false;
-  for (const name of ["diff", "guided"]) {
+  for (const name of reviewViews()) {
     const tab = el("tab-" + name);
     tab.setAttribute("aria-selected", name === view ? "true" : "false");
     tab.tabIndex = name === view ? 0 : -1;
@@ -1647,13 +1770,16 @@ function setReviewView(view) {
   renderFiles();
   renderDiff();
   el("diff").scrollTop = state.reviewScroll[view] || 0;
+  if (isLinked()) showGuideTab(view);
   trackFile();
 }
 
 function onReviewTabKey(event) {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || state.submitted || state.dialog) return;
   event.preventDefault();
-  const view = event.key === "Home" ? "diff" : event.key === "End" ? "guided" : state.reviewView === "diff" ? "guided" : "diff";
+  const views = reviewViews();
+  const step = {ArrowLeft: views.length - 1, ArrowRight: 1}[event.key];
+  const view = event.key === "Home" ? views[0] : event.key === "End" ? views[views.length - 1] : views[(views.indexOf(state.reviewView) + step) % views.length];
   setReviewView(view);
   el("tab-" + view).focus();
 }
@@ -1836,7 +1962,7 @@ function renderGuideOverview(host) {
     overview.appendChild(comparison);
   }
   if (guide.authored) {
-    if (guide.ui) overview.appendChild(renderGuideScreenshots(guide.ui));
+    if (guide.ui && !isLinked()) overview.appendChild(renderGuideScreenshots(guide.ui));
     if (guide.diagram) overview.appendChild(renderGuideDiagram(guide.diagram));
   }
   host.appendChild(overview);
@@ -1950,10 +2076,17 @@ function renderDiff() {
   } else {
     host.textContent = "";
   }
-  host.className = state.reviewView === "guided" ? "guided" : "";
+  host.className = isSectionView() ? "section" : state.reviewView === "guided" ? "guided" : "";
+  document.body.classList.toggle("guide-section", isSectionView());
   host.tabIndex = 0;
   host.setAttribute("role", "tabpanel");
-  host.setAttribute("aria-labelledby", state.reviewView === "guided" ? "tab-guided" : "tab-diff");
+  host.setAttribute("aria-labelledby", "tab-" + state.reviewView);
+  if (isSectionView()) {
+    host.removeAttribute("aria-label");
+    renderGuideSection(host);
+    trackFile();
+    return;
+  }
   host.setAttribute("aria-label", "Code diff. Arrow keys select lines; Shift extends a range; Enter comments.");
   if (!state.files.length) {
     const empty = document.createElement("div");
@@ -2084,7 +2217,7 @@ function renderFileDiff(file, only) {
 }
 
 function renderedMarkdown(fileIndex) {
-  return !!state.files[fileIndex].md_blocks && !state.markdownSource.has(fileIndex);
+  return !isSectionView() && !!state.files[fileIndex].md_blocks && !state.markdownSource.has(fileIndex);
 }
 
 function markdownToggle(fileIndex) {
@@ -2589,6 +2722,7 @@ function jumpToThread(thread) {
   const fileIndex = state.files.findIndex(
     (file) => file.path === thread.target.path && file.repository === thread.target.repository);
   if (fileIndex < 0) return;
+  if (isSectionView()) setReviewView(codeView());
   if (!visibleFiles().includes(state.files[fileIndex])) {
     state.filter = "";
     el("file-filter").value = "";
@@ -2976,6 +3110,7 @@ function cycleThread(step) {
 }
 
 function stepFile(step) {
+  if (isSectionView()) return;
   const shown = visibleFiles();
   if (!shown.length) return;
   const anchors = shown.map((file) => state.files.indexOf(file));
@@ -3033,6 +3168,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "?") { event.preventDefault(); el("help").hidden = !el("help").hidden; return; }
   // Decisions are clicks only: modified keys belong to the browser (copy, select all, reload).
   if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const isInCode = event.target === el("diff") && !isSectionView();
+  if (isLinked() && !event.defaultPrevented && !isInCode && el("help").hidden && el("composer").hidden && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+    event.preventDefault();
+    stepGuide(event.key === "ArrowRight" ? 1 : -1);
+    return;
+  }
   if (event.target.tagName === "BUTTON" || !el("help").hidden) return;
   if (event.key === "/") { event.preventDefault(); el("file-filter").focus(); return; }
   if (!state.armed) return;
@@ -3066,6 +3207,7 @@ loadReview().then((data) => {
   state.data = data;
   // Open every file: a reviewer should see the whole change, not hunt for it.
   state.expanded = new Set([]);
+  openLinkedGuide();
   render();
   document.body.dataset.ready = "1";
 }).catch((error) => {

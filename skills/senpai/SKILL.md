@@ -154,12 +154,77 @@ names that file; run the check again for that file if the change is more than a 
 
 ## Guided diff view
 
-The bundled HTML page opens **Diff** by default and offers **Guided** beside it.
-Write a concise guide for every diff review except a single small file; it is a
-best-effort enhancement, not a prerequisite for human review. Include inspected before/after
-behavior and whole-file chapters ordered by logic and risk. A small UI change with
-before/after screenshots is still worth a guide.
-A guide needs `version` (integer `1`), `fingerprint` (the scoped one from
+A guide helps the reviewer understand the change before they read the diff. Write one for every
+diff review except a single small file, which opens as a plain diff. A small UI change with
+before/after screenshots is still worth a guide. A guide is a best-effort enhancement, not a
+prerequisite for human review.
+
+Use version 2. Its page opens on the first section; a click on a part shows the explanation beside
+its lines, and **All code** is the last tab. senpai compares each line you name with the change and
+refuses the guide when one is wrong.
+
+```json
+{
+  "version": 2,
+  "fingerprint": "<fingerprint from status>",
+  "title": "A cup costs 14",
+  "summary": "The price is new, and a negative order now fails.",
+  "parts": [
+    {"id": "order", "name": "Order", "kind": "same", "note": "The number of cups that somebody asks for."},
+    {
+      "id": "total", "name": "Total", "kind": "changed", "note": "Works out the price of one order.",
+      "code": [{"repository": "/absolute/repo/root", "path": "src/example.py", "lines": [3, 6], "starts": "def total("}],
+      "says": [
+        {"text": "An order below zero stops here.", "lines": [4, 5], "starts": "if cups < 0"},
+        {"text": "Every other order pays 14 per cup.", "lines": [6, 6], "starts": "return cups"}
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "kind": "map", "name": "Overview", "title": "What changed", "summary": "One function decides the price.",
+      "boxes": ["order", "total"], "arrows": [{"from": "order", "to": "total"}]
+    },
+    {
+      "kind": "cases", "name": "Try it", "title": "Which orders pass?", "summary": "One question decides.",
+      "gates": ["total"],
+      "cases": [
+        {"name": "2 cups", "shows": "28"},
+        {"name": "-1 cups", "stops_at": "total", "shows": "ValueError", "note": "Nobody pays."}
+      ]
+    }
+  ]
+}
+```
+
+- **Parts** are the things the reviewer must know: a function, a check, a file, a person. `kind` is
+  `new`, `changed`, `same` or `removed`. Each part must be in at least one section.
+- **`code`** names after-side lines, at most 60 in a row, of a file in the diff. Add
+  `"side": "before"` for lines that the change removed. `starts` is the beginning of the first line,
+  copied from the file. Read the file before you write the numbers.
+- **`says`** explains some of these lines in one sentence each. `code` is the index of the snippet
+  when the part has more than one.
+- Write the text in the language of the reviewer, in plain words, and say what the lines do for a
+  user of the program. Do not repeat the code in words.
+
+Choose the sections that answer a question of the reviewer, the most important one first. One or two are often enough.
+
+| Question | `kind` | Fields |
+| --- | --- | --- |
+| Which parts are there, and what is new? | `map` | `boxes` (at most 12), `arrows` |
+| Who does what, in what order? | `sequence` | 2–4 `actors`; `steps` with `from`, `to`, `text` and `part` |
+| What happens in this case? | `cases` | `gates` in order; `cases` with `name`, `shows` and, when a gate stops it, `stops_at` |
+| Why is it so, and where do I change it? | `reasons` | `reasons` with `part`, `instead` and `source`; `knobs` with `part`, `name` and `value` |
+
+`source` tells where a reason comes from: `commit`, `code`, `person`, or `guess` when you worked it out
+yourself. The page shows a guess as a guess. You can add `chapters` as below, to group the files in
+All code, and `ui` for screenshots. `REFERENCE.md` has every limit.
+
+### Version 1
+
+Version 1 still works. Use it when the change needs a diagram that version 2 does not have, such as
+an ERD, a state machine or a rollout timeline. Its page opens **Diff** and offers **Guided** beside it.
+It needs `version` (integer `1`), `fingerprint` (the scoped one from
 `status`), `summary`, `before`, `after` and `chapters`; each chapter has a
 `title`, a `summary` and at least one file. `flow`, `diagram`, `ui` and chapter
 `steps` are optional; `flow` is `{"before": [labels], "after": [labels]}`.

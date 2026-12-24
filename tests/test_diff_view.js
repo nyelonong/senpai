@@ -228,7 +228,7 @@ function page(lines, file = {}) {
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
   const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
     md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
-    el: id => ui[id], document: {createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
+    el: id => ui[id], document: {body: new Element('body'), createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
     lineTokens: () => null, fileIcon: () => new Element(), statusClass: () => '',
     getComputedStyle: node => ({scrollMarginTop: node.dataset.row === undefined ? '0px' : '44px'}),
     hideComposer() {}, setCommentsCollapsed() {}, renderFiles() {},
@@ -240,7 +240,7 @@ function page(lines, file = {}) {
     'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
     'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile'];
   vm.createContext(context);
-  vm.runInContext(functions.map(pageFunction).join('\n'), context);
+  vm.runInContext(functions.map(pageFunction).join('\n') + '\n' + pageOf('review-guide.js'), context);
   context.renderDiff();
   return {context, state, ui};
 }
@@ -799,7 +799,7 @@ test('render keeps every file field the diff view reads', () => {
     repositories: [{root: '/repo', added: 1, removed: 0, files: [file]}]}, expanded: new Set()};
   const nodes = {};
   const context = {state, boot: {mode: 'diff'}, el: id => (nodes[id] ||= new Element()),
-    document: {createElement: tag => new Element(tag)}, renderBrief() {}, renderPullRequest() {}, renderAgentChecks() {}, renderFiles() {},
+    document: {createElement: tag => new Element(tag)}, isLinked: () => false, renderBrief() {}, renderPullRequest() {}, renderAgentChecks() {}, renderFiles() {},
     renderDiff() {}, renderThreads() {}, renderFooter() {}};
   vm.createContext(context);
   vm.runInContext(['repositoryNames', 'render'].map(pageFunction).join('\n'), context);
@@ -1141,4 +1141,176 @@ test('a page with its own palette uses the shared colours', () => {
       }
     });
   }
+});
+
+const {mapLayout, snippetRows, gateStates, isInVersion} = require('../assets/review-guide.js');
+const arrow = (from, to) => ({from, to});
+const rowsOf = ({places}) => Object.entries(places).reduce((rows, [box, place]) => {
+  (rows[place.row] ||= []).push(box);
+  return rows;
+}, []);
+
+test('a map puts each box under the boxes that point to it, and a source next to its target', () => {
+  const boxes = ['laptop', 'phone', 'tunnel', 'door', 'side', 'list', 'page'];
+  const arrows = [arrow('laptop', 'door'), arrow('phone', 'tunnel'), arrow('tunnel', 'side'), arrow('list', 'side'), arrow('door', 'page'), arrow('side', 'page')];
+  const layout = mapLayout(boxes, arrows);
+  assert.equal(layout.columns, 3);
+  assert.deepEqual(rowsOf(layout).map(row => row.sort()), [['laptop', 'phone'], ['door', 'list', 'tunnel'], ['side'], ['page']]);
+  assert.deepEqual(layout.arrows.map(({from, to, isBack}) => [from, to, isBack]), arrows.map(({from, to}) => [from, to, false]));
+});
+
+test('a map never has more than three boxes in a row, two boxes in one place, or an arrow over a box', () => {
+  let seed = 7;
+  const random = limit => (seed = (seed * 48271) % 2147483647) % limit;
+  for (let round = 0; round < 400; round++) {
+    const boxes = Array.from({length: 1 + random(12)}, (_, i) => 'b' + i);
+    const arrows = Array.from({length: random(25)}, () => arrow(boxes[random(boxes.length)], boxes[random(boxes.length)])).filter(({from, to}) => from !== to);
+    const layout = mapLayout(boxes, arrows);
+    assert.deepEqual(Object.keys(layout.places).sort(), [...boxes].sort());
+    const taken = new Set();
+    for (const {row, column, span} of Object.values(layout.places)) {
+      for (let at = column; at < column + span; at++) {
+        assert.ok(at >= 0 && at < layout.columns && layout.columns <= 3);
+        assert.ok(!taken.has(row + ':' + at), 'two boxes in one place');
+        taken.add(row + ':' + at);
+      }
+    }
+    assert.equal(layout.arrows.length, arrows.length);
+    for (const {from, to, isBack, lanes} of layout.arrows) {
+      const [start, end] = [layout.places[from].row, layout.places[to].row];
+      assert.equal(isBack, start > end);
+      assert.notEqual(start, end);
+      assert.equal(lanes.length, Math.abs(end - start) - 1);
+      lanes.forEach((lane, k) => {
+        const row = start + (isBack ? -1 : 1) * (k + 1);
+        const isCrossed = Object.values(layout.places).some(place => place.row === row && lane >= place.column && lane <= place.column + place.span - 1);
+        assert.ok(!isCrossed, 'an arrow runs over a box');
+      });
+    }
+  }
+});
+
+test('a map can hold a loop', () => {
+  const layout = mapLayout(['a', 'b', 'c'], [arrow('a', 'b'), arrow('b', 'c'), arrow('c', 'a')]);
+  assert.deepEqual(rowsOf(layout), [['a'], ['b'], ['c']]);
+  assert.deepEqual(layout.arrows.map(({isBack}) => isBack), [false, false, true]);
+});
+
+test('only lines of the diff can take a comment from a snippet', () => {
+  const lines = [line('meta', null, null), line('context', 4, 4), line('remove', 5, null), line('add', null, 5)];
+  assert.deepEqual(snippetRows(lines, {side: 'after', lines: [3, 5], rows: ['x', 'y', 'z']}),
+    [{number: 3, text: 'x', index: null}, {number: 4, text: 'y', index: 1}, {number: 5, text: 'z', index: 3}]);
+  assert.deepEqual(snippetRows(lines, {side: 'before', lines: [5, 5], rows: ['old']}), [{number: 5, text: 'old', index: 2}]);
+});
+
+test('a case passes each question before the one that stops it', () => {
+  const gates = ['a', 'b', 'c'];
+  assert.deepEqual(gateStates(gates, {stops_at: 'b'}), ['pass', 'stop', 'idle']);
+  assert.deepEqual(gateStates(gates, {}), ['pass', 'pass', 'pass']);
+  assert.deepEqual(['new', 'changed', 'same', 'removed'].map(kind => [isInVersion(kind, true), isInVersion(kind, false)]),
+    [[true, false], [true, true], [true, true], [false, true]]);
+});
+
+function linkedPage() {
+  const setup = page([line('meta', null, null, '@@ -3,2 +3,2 @@'), line('context', 3, 3, 'def total():'), line('remove', 4, null, '  old'), line('add', null, 4, '  new')]);
+  const {context, state, ui} = setup;
+  context.document.createElementNS = (_, tag) => new Element(tag);
+  context.document.activeElement = null;
+  context.ResizeObserver = class { observe() {} disconnect() {} };
+  context.matchMedia = () => ({matches: false});
+  const code = {file_index: 0, side: 'after', lines: [2, 4], rows: ['# price', 'def total():', '  new']};
+  const head = {name: 'Name', title: 'Title', summary: 'Summary'};
+  state.data = {guide: {version: 2, authored: true, title: 'A cup costs 14', summary: 'Why',
+    parts: [{id: 'order', name: 'Order', kind: 'same', note: 'Cups.', code: [], says: []},
+      {id: 'total', name: 'Total', kind: 'changed', note: '<b>literal</b>', code: [code], says: [{text: 'The price.', code: 0, lines: [4, 4]}]},
+      {id: 'fee', name: 'Fee', kind: 'new', note: 'A fee.', code: [], says: []},
+      {id: 'gone', name: 'Gone', kind: 'removed', note: 'Was here.', code: [], says: []}],
+    sections: [{...head, kind: 'map', boxes: ['order', 'total', 'fee', 'gone'], arrows: [arrow('order', 'total')]},
+      {...head, kind: 'sequence', actors: ['Shop', 'Till'], steps: [{from: 'Shop', to: 'Till', text: 'asks', part: 'order'}, {from: 'Till', to: 'Shop', text: 'answers', part: 'total'}]},
+      {...head, kind: 'cases', gates: ['order', 'total', 'fee'], cases: [{name: '2 cups', shows: '28'}, {name: '-1 cups', stops_at: 'total', shows: 'An error', note: 'No price.'}]},
+      {...head, kind: 'reasons', reasons: [{part: 'fee', instead: 'No fee', source: 'guess'}], knobs: [{part: 'total', name: 'Price', value: '14'}]}],
+    chapters: [{title: 'Core', summary: '', file_indices: [0]}]}};
+  state.sections = [];
+  ['review-tabs', 'help-guide', 'review-pane'].forEach(id => { ui[id] = new Element(); });
+  ui['review-tabs'].append(ui['tab-diff'], ui['tab-guided']);
+  ui['tab-diff'].before = (...tabs) => { tabs.forEach(tab => { ui[tab.id] = tab; }); ui['review-tabs'].children.unshift(...tabs); };
+  context.openLinkedGuide();
+  context.renderDiff();
+  const press = key => ui.diff.querySelector('[data-key="' + key + '"]').listeners.click();
+  const pressed = () => ui.diff.querySelectorAll('[data-key]').filter(node => node.attributes['aria-pressed'] === 'true').map(node => node.dataset.key);
+  const pane = () => ui.diff.querySelector('.guide-pane').textContent;
+  return {...setup, press, pressed, pane};
+}
+
+test('a linked guide opens on its first section and keeps all code in the last tab', () => {
+  const {context, state, ui, pane} = linkedPage();
+  assert.equal(state.reviewView, 'section-0');
+  assert.deepEqual(ui['review-tabs'].children.filter(tab => !tab.hidden).map(tab => tab.textContent), ['1. Name', '2. Name', '3. Name', '4. Name', '5. All code']);
+  assert.equal(ui.diff.querySelectorAll('.file').length, 0);
+  assert.equal(ui.diff.attributes['aria-labelledby'], 'tab-section-0');
+  assert.match(pane(), /Total.*<b>literal<\/b>/, 'the first changed part is open, and its text is literal');
+  context.onReviewTabKey({key: 'End', preventDefault() {}});
+  assert.equal(state.reviewView, 'guided');
+  assert.equal(ui['tab-guided'].focused, true);
+  assert.equal(ui.diff.querySelectorAll('.file').length, 1);
+  context.onReviewTabKey({key: 'ArrowRight', preventDefault() {}});
+  assert.equal(state.reviewView, 'section-0');
+  context.showFile(0);
+  assert.equal(state.reviewView, 'guided', 'a changed file opens in all code');
+});
+
+test('a map shows the state before the change without its new parts', () => {
+  const {ui, press, pressed, pane} = linkedPage();
+  const hidden = () => ui.diff.querySelectorAll('.guide-box').filter(box => box.style.visibility === 'hidden').map(box => box.dataset.key);
+  assert.deepEqual(hidden(), ['part-gone']);
+  press('part-fee');
+  assert.match(pane(), /A fee/);
+  press('before');
+  assert.deepEqual(hidden(), ['part-fee']);
+  assert.ok(!pressed().includes('part-fee'));
+  assert.doesNotMatch(pane(), /A fee/, 'a hidden part does not stay open');
+});
+
+test('steps, cases and reasons open the part that they name', () => {
+  const {context, press, pressed, pane, ui} = linkedPage();
+  context.setReviewView('section-1');
+  assert.match(pane(), /^Order/);
+  press('next');
+  assert.match(pane(), /^Total/);
+  context.setReviewView('section-2');
+  assert.match(pane(), /^Fee/, 'a case that passes shows the last question');
+  press('case-1');
+  assert.match(pane(), /^Total/);
+  assert.match(ui.diff.querySelector('.guide-result').textContent, /An error.*No price\./);
+  context.setReviewView('section-3');
+  assert.match(ui.diff.textContent, /guess/i);
+  press('knob-0');
+  assert.match(pane(), /^Total/);
+  assert.deepEqual(pressed(), ['knob-0']);
+  context.setReviewView('section-1');
+  assert.match(pane(), /^Total/, 'a section stays where the reader left it');
+});
+
+test('a sentence lights its lines, and a snippet takes a comment on a line of the diff', () => {
+  const {context, state, ui, press} = linkedPage();
+  const rows = () => ui.diff.querySelectorAll('.row');
+  assert.deepEqual(rows().map(row => row.dataset.row), [undefined, '1', '3']);
+  press('say-0');
+  assert.deepEqual(rows().map(row => row.classes.has('lit')), [false, false, true]);
+  rows()[2].listeners.mousedown({button: 0, target: rows()[2]});
+  assert.deepEqual(plain(context.selectionTarget()), {scope: 'line', repository: '/repo', path: 'src/example.js', side: 'new', start_line: 4, end_line: 4});
+  state.threads.push({id: 1, text: 'Why 14?', target: plain(context.selectionTarget())});
+  context.markThreadedRows();
+  assert.equal(ui.diff.querySelectorAll('.thread-card').length, 1);
+  press('say-0');
+  assert.equal(ui.diff.querySelectorAll('.thread-card').length, 1, 'the comment stays when the snippet is drawn again');
+  context.jumpToThread(state.threads[0]);
+  assert.equal(state.reviewView, 'guided');
+});
+
+test('a guide in the old format, or none, keeps the Diff and Guided tabs', () => {
+  const {context, state, ui} = guidedPage();
+  context.openLinkedGuide();
+  assert.equal(state.reviewView, 'diff');
+  assert.deepEqual(plain(context.reviewViews()), ['diff', 'guided']);
 });

@@ -19,7 +19,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("missing_home_or_source_is_an_error", missing_home_or_source_is_an_error),
     ("the_built_in_skill_is_kept_in_senpais_home", the_built_in_skill_is_kept_in_senpais_home),
     ("the_skill_and_the_help_name_every_command", the_skill_and_the_help_name_every_command),
-    ("the_skills_guide_example_passes_preflight", the_skills_guide_example_passes_preflight),
+    ("the_skills_guide_examples_pass_preflight", the_skills_guide_examples_pass_preflight),
 ];
 
 /// A downloaded binary has no checkout: `SENPAI_SKILL_DIR=built-in` makes this
@@ -219,29 +219,34 @@ fn the_skill_and_the_help_name_every_command() {
     }
 }
 
-/// The one ```json block in SKILL.md that holds `"version": 1`.
-fn guide_example() -> String {
+fn guide_example(version: u8) -> String {
+    let version = format!("\"version\": {version}");
     let text = read(&source().join("SKILL.md"));
     let blocks: Vec<&str> = text
         .split("```json\n")
         .skip(1)
         .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
-        .filter(|block| block.contains("\"version\": 1"))
+        .filter(|block| block.contains(&version))
         .collect();
-    assert_eq!(blocks.len(), 1, "SKILL.md needs exactly one ```json guide example with \"version\": 1");
+    assert_eq!(blocks.len(), 1, "SKILL.md needs exactly one ```json guide example with {version}");
     blocks[0].to_string()
 }
 
 /// Agents load the skill, not REFERENCE.md, so the skill's own example guide
 /// must be complete enough to pass preflight once its placeholders are filled.
-fn the_skills_guide_example_passes_preflight() {
-    let example = guide_example();
+fn the_skills_guide_examples_pass_preflight() {
+    for version in [1, 2] {
+        preflight_example(&guide_example(version));
+    }
+}
+
+fn preflight_example(example: &str) {
     let tmp = TempDir::new();
     let root = tmp.path().join("repo");
     write(&root.join("lib/app.py"), "print('one')\n");
     git(&root, &["init", "-q", "-b", "main", "."]);
     commit(&root, "initial");
-    write(&root.join("lib/app.py"), "print('two')\n");
+    write(&root.join("lib/app.py"), "PRICE = 14\n\ndef total(cups):\n    if cups < 0:\n        raise ValueError\n    return cups * PRICE\n");
     let root_text = root.to_string_lossy().into_owned();
     let senpai_home = tmp.path().join("senpai-home");
     let client = |args: &[&str]| {

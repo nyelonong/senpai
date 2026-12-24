@@ -208,8 +208,11 @@ senpai phone remove phone
 
 ## Guided Diff
 
-When the agent supplies a guide, open **Guided** to explore the same diff with
-more context:
+When the agent supplies a guide, the review opens on it. You see the parts of the change as boxes, the
+order of the steps, the cases you can try and the reasons. Click a part to read what it does beside its
+code; senpai checks that these lines are really in the change. **All code** has the complete diff.
+
+A guide can also be in the older format. Then the review opens on the diff, and **Guided** has:
 
 - **Mermaid diagrams** explain a changed flow, call sequence, or state transition.
   Use **Play** or **Step** when the guide includes a highlighted path.
@@ -218,7 +221,7 @@ more context:
   captures; senpai does not take screenshots automatically.
 
 Both are optional. The real diff, line comments, and approval checks are the
-same in either tab.
+same in every tab.
 
 ## Review a document
 
