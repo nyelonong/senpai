@@ -1290,7 +1290,11 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     }
     if !html::constant_time_eq(first, &service.token) {
         return match (service.session(first), &service.fixed) {
-            (Some(session), _) => html::handle(&session, request),
+            (Some(session), fixed) => {
+                let has_menu = fixed.as_ref().is_some_and(|fixed| address::is_for(&request, fixed.port));
+                let menu = has_menu.then(|| html::menu("/", "/inbox/"));
+                html::handle(&session, request, menu.as_deref())
+            }
             (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
             _ => html::fail(request, 404, "not found"),
         };
@@ -1324,8 +1328,11 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Requ
 fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, inbox_path: &str) {
     match (request.method(), parts) {
         (tiny_http::Method::Get, []) => {
+            let work = if base_path == "/" { base_path.to_string() } else { work_page::url(base_path) };
             let boot = Object::new().with("itemsUrl", "api/items").with("answerUrl", "api/answer");
-            let page = INBOX_PAGE.replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
+            let page = html::with_look(INBOX_PAGE, "")
+                .replace("__SENPAI_MENU__", &html::menu(&work, inbox_path))
+                .replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
             let policy = format!("{}; frame-ancestors 'none'", html::CONTENT_SECURITY_POLICY);
             html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &policy);
         }

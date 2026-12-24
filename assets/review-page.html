@@ -5,60 +5,33 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Task review</title>
 <style>
+__SENPAI_LOOK__
 :root{
-  color-scheme: light dark;
-  --font:"Nunito","Segoe UI",system-ui,-apple-system,sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
   --nerd:"FiraCode Nerd Font Mono","JetBrains Mono NF","Hack Nerd Font Mono",
          "JetBrains Mono","Nerd Font",ui-monospace,monospace;
-  --bg:#f6f8fc; --surface:#ffffff; --raised:#eef2f9; --sunken:#f3f6fb; --code-bg:#fbfcfe;
-  --fg:#16233b; --muted:#5b6b85; --faint:#7a879c;
-  --line:#c9d3e3; --line-soft:#e1e7f1;
-  --accent:#1352bf; --accent-soft:#e4edfc; --on-accent:#ffffff;
   --add-bg:#e6f6ec; --add-fg:#1f7a4d; --add-edge:#9fd7b5;
   --del-bg:#fdecec; --del-fg:#b3382f; --del-edge:#f0b4ae;
   --warn-bg:#fff4d6; --warn-fg:#7a5600;
-  --tok-kw:#9a2f7c; --tok-str:#1f7a4d; --tok-com:#7a879c; --tok-num:#a3541a;
+  --tok-kw:#9a2f7c; --tok-str:#1f7a4d; --tok-com:#7d766c; --tok-num:#a3541a;
   --tok-title:#1352bf; --tok-type:#8a5a00; --tok-tag:#b3382f;
-  --scrim:rgba(22,35,59,.38);
-  --shadow:0 1px 2px rgba(22,35,59,.08),0 12px 32px rgba(22,35,59,.16);
+  --scrim:rgba(37,34,30,.38);
 }
 @media (prefers-color-scheme: dark){
   :root{
-    --bg:#0e1626; --surface:#162136; --raised:#1b2840; --sunken:#111a2c; --code-bg:#111a2c;
-    --fg:#e6ecf7; --muted:#9aa9c2; --faint:#7786a0;
-    --line:#33425e; --line-soft:#24324b;
-    --accent:#7fa8f5; --accent-soft:#1b2c4d; --on-accent:#0e1626;
     --add-bg:#12301f; --add-fg:#8bd3a8; --add-edge:#2c6a47;
     --del-bg:#3a1a1c; --del-fg:#f2a19a; --del-edge:#7d3a36;
     --warn-bg:#3a2f12; --warn-fg:#f1cf7c;
-    --tok-kw:#e08fcb; --tok-str:#8bd3a8; --tok-com:#7786a0; --tok-num:#e6a977;
+    --tok-kw:#e08fcb; --tok-str:#8bd3a8; --tok-com:#978f84; --tok-num:#e6a977;
     --tok-title:#9cbcf7; --tok-type:#f1cf7c; --tok-tag:#f2a19a;
-    --scrim:rgba(3,7,15,.62);
-    --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
+    --scrim:rgba(8,7,6,.62);
   }
 }
-/* Fonts ship with this reviewer and are served from the review's own origin,
-   so the page needs no network and its CSP names no third party. */
-@font-face{
-  font-family:"Nunito"; src:url("font/nunito-latin-var.woff2") format("woff2");
-  font-weight:200 1000; font-style:normal; font-display:swap;
-}
-@font-face{
-  font-family:"JetBrains Mono"; src:url("font/jetbrains-mono-400.woff2") format("woff2");
-  font-weight:400; font-style:normal; font-display:swap;
-}
-@font-face{
-  font-family:"JetBrains Mono"; src:url("font/jetbrains-mono-700.woff2") format("woff2");
-  font-weight:700; font-style:normal; font-display:swap;
-}
-*{box-sizing:border-box}
 html,body{height:100%}
 body{
   margin:0; background:var(--bg); color:var(--fg);
   font:14.5px/1.5 var(--font);
   -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
-  display:grid; grid-template-rows:auto auto 1fr auto; overflow:hidden;
+  display:flex; flex-direction:column; overflow:hidden;
 }
 @media (prefers-reduced-motion: reduce){*{scroll-behavior:auto !important; transition:none !important; animation:none !important}}
 code,kbd,.mono,.rows{font-family:var(--mono); font-variant-ligatures:none;
@@ -67,57 +40,51 @@ code,kbd,.mono,.rows{font-family:var(--mono); font-variant-ligatures:none;
 :is(body.document,.md-diff) .md code,body.document .blk.code pre code{
   font-variant-ligatures:normal; font-feature-settings:"liga" 1,"calt" 1}
 button{
-  font:inherit; font-size:13px; font-weight:800; color:var(--fg); background:var(--surface);
-  border:1.5px solid var(--line); border-radius:8px; padding:6px 12px; cursor:pointer; white-space:nowrap;
+  font:inherit; font-size:13.5px; font-weight:600; color:var(--fg); background:var(--raised);
+  border:1.5px solid transparent; border-radius:20px; padding:6px 14px; cursor:pointer; white-space:nowrap;
   transition:background .12s ease,border-color .12s ease,color .12s ease;
 }
-button:hover:not(:disabled){border-color:var(--accent)}
+button:hover:not(:disabled){border-color:var(--line)}
 button:focus-visible,textarea:focus-visible,input:focus-visible,li:focus-visible,a:focus-visible,
 summary:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--accent); outline-offset:2px}
 button:disabled{opacity:.45; cursor:not-allowed}
 button.primary{background:var(--accent); border-color:var(--accent); color:var(--on-accent)}
-button.go{background:var(--add-fg); border-color:var(--add-fg); color:var(--surface)}
+button.go{background:var(--ok); border-color:var(--ok); color:var(--bg)}
 button.primary:hover:not(:disabled),button.go:hover:not(:disabled){filter:brightness(1.08)}
-button.danger{color:var(--del-fg); border-color:var(--del-edge)}
-button.danger:hover:not(:disabled){border-color:var(--del-fg)}
 button.link{border:0; background:none; padding:2px 4px; color:var(--accent); text-decoration:underline; font-weight:700}
-button.tiny{padding:4px 10px; font-size:12.5px}
+button.tiny{padding:4px 11px; font-size:13px; background:none; color:var(--muted)}
+button.tiny:hover:not(:disabled){color:var(--fg)}
+button.tiny.primary{background:var(--accent); color:var(--on-accent)}
 button.ghost{background:transparent; border-color:transparent; color:var(--muted)}
 button.ghost:hover:not(:disabled){color:var(--fg)}
-button[aria-pressed="true"]{background:var(--accent-soft); border-color:var(--accent); color:var(--accent)}
+button[aria-pressed="true"]{background:var(--raised); color:var(--fg)}
 textarea,input{
-  font:inherit; width:100%; background:var(--surface); color:var(--fg);
-  border:1.5px solid var(--line); border-radius:8px; padding:8px 11px; resize:vertical;
+  font:inherit; width:100%; background:var(--raised); color:var(--fg);
+  border:0; border-radius:14px; padding:8px 14px; resize:vertical;
 }
 textarea::placeholder,input::placeholder{color:var(--faint)}
 ul{list-style:none; margin:0; padding:0}
-h2{font-size:11.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:800; margin:0}
+h2{font-size:14px; font-weight:650; margin:0}
 kbd{
   font:11px/1.6 var(--mono); border:1px solid var(--line); border-bottom-width:2px;
   border-radius:4px; padding:0 5px; margin-left:6px; color:var(--muted); background:var(--bg);
 }
 
 /* ---------------------------------------------------------------- header */
-header{padding:16px 22px 10px; min-height:0; max-height:34vh; overflow:auto}
-/* The body is a four-row grid whose last row is the decision footer, and the
-   body is overflow:hidden so the diff can scroll on its own. An unbounded
-   header therefore does not just grow: a criterion with a long URL in it wraps
-   until the header is taller than the window, the footer is pushed past the
-   bottom edge, and every decision button becomes unreachable. Capping the
-   header keeps the footer on screen; the header scrolls when it has to. */
+/* The body cannot scroll, so without a limit a long brief pushes the decision
+   buttons out of the window. */
+header{flex:none; padding:12px 24px 4px; max-height:34vh; overflow:auto}
 .rhead{display:flex; flex-wrap:wrap; gap:10px 24px; align-items:flex-start; justify-content:space-between}
-.rhead .what{min-width:0; flex:1 1 420px; display:flex; flex-direction:column; gap:4px}
+.rhead .what{min-width:0; flex:1 1 420px; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px}
 .rhead .side{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
-.eyebrow,header h1{font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); margin:0}
-#task-summary{font-size:19px; font-weight:800; margin:0; line-height:1.3; text-wrap:balance; overflow-wrap:anywhere; max-width:90ch}
-.where-line{display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; font:12px/1.5 var(--mono); color:var(--muted)}
-#repos{display:contents}
-#repos li,.docpath{overflow-wrap:anywhere}
-#review-id{color:var(--faint); font-size:12px}
-#review-brief,#pull-request{margin-top:8px}
-#review-brief summary,#pull-request summary{cursor:pointer; color:var(--muted); font-size:13px; font-weight:700; width:fit-content}
+#task-summary{font-size:21px; font-weight:700; letter-spacing:-.015em; margin:0; line-height:1.3; text-wrap:balance; overflow-wrap:anywhere; max-width:90ch}
+.where-line{margin:0; color:var(--muted); overflow-wrap:anywhere}
+#repos{margin-top:8px; font:12px/1.6 var(--mono); color:var(--muted); overflow-wrap:anywhere}
+#review-id{color:var(--muted); font-size:12px}
+#review-brief,#pull-request{margin-top:2px}
+#review-brief summary,#pull-request summary{cursor:pointer; color:var(--muted); font-size:13px; font-weight:600; width:fit-content}
 #criterion,#pr-body,#pr-commits{max-width:90ch; margin-top:8px; overflow-wrap:anywhere; line-height:1.6;
-  background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px 14px}
+  background:var(--surface); border-radius:14px; padding:12px 16px}
 #criterion{white-space:pre-wrap}
 #pr-body > :first-child{margin-top:0}
 #pr-body > :last-child{margin-bottom:0}
@@ -129,7 +96,7 @@ header{padding:16px 22px 10px; min-height:0; max-height:34vh; overflow:auto}
 .chips{display:flex; gap:6px; align-items:center; flex-wrap:wrap}
 .chip{
   display:inline-flex; align-items:center; gap:4px; padding:2px 10px; border-radius:999px;
-  background:var(--accent-soft); color:var(--accent); font-size:12.5px; font-weight:800;
+  background:var(--raised); color:var(--fg); font-size:13px; font-weight:600;
   white-space:nowrap; font-variant-numeric:tabular-nums;
 }
 .chip.add{background:var(--add-bg); color:var(--add-fg)}
@@ -142,57 +109,52 @@ header{padding:16px 22px 10px; min-height:0; max-height:34vh; overflow:auto}
 .chev:hover:not(:disabled){color:var(--accent)}
 
 /* --------------------------------------------------------------- toolbar */
-#toolbar{display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:4px 22px 12px}
-#toolbar input{max-width:240px; font-size:13px; padding:5px 11px}
-#toolbar .spacer{flex:1}
-#toolbar .hint{color:var(--faint); font-size:12.5px}
+#toolbar{display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:4px 24px 10px; flex:none}
+#toolbar input{max-width:240px; font-size:13.5px; padding:5px 14px; border-radius:20px; margin-right:6px}
 #review-tabs{display:flex; gap:6px; margin-right:6px}
-#review-tabs [role="tab"]{font-size:13.5px; padding:6px 14px}
-#review-tabs [aria-selected="true"]{background:var(--fg); border-color:var(--fg); color:var(--surface)}
+#review-tabs [role="tab"]{background:none; color:var(--muted); font-size:14px}
+#review-tabs [aria-selected="true"]{background:var(--raised); color:var(--fg)}
 .diff-view-controls{display:flex; gap:4px}
 
 /* ------------------------------------------------------------------ main */
-main{display:grid; grid-template-columns:minmax(0,300px) minmax(0,1fr); gap:20px; min-height:0; padding:0 22px 12px}
+main{display:grid; grid-template-columns:minmax(0,300px) minmax(0,1fr); gap:20px; flex:1; min-height:0; padding:0 24px 12px}
 #sidebar{display:flex; flex-direction:column; gap:18px; min-height:0; overflow:auto; padding:2px 4px 12px 2px}
 #files-panel,#threads-panel{display:flex; flex-direction:column; gap:8px}
 .panel-head{display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:26px}
 #review-pane{
   display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden;
-  background:var(--surface); border:1px solid var(--line); border-radius:10px;
+  background:var(--surface); border:1px solid var(--line-soft); border-radius:18px;
 }
 #diff{overflow:auto; min-height:0; flex:1; background:var(--code-bg); scroll-behavior:smooth}
 #diff:focus-visible{outline:3px solid var(--accent); outline-offset:-3px}
 #diff::after{content:""; display:block; height:45vh}
-#current-file{display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--surface)}
+#current-file{display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--line-soft); background:var(--surface)}
 #current-file-path{min-width:0; flex:1 1 180px; overflow:auto; white-space:nowrap; font:700 13px/1.5 var(--mono)}
-#current-file-position{flex:none; color:var(--muted); font-size:12.5px; font-weight:700; font-variant-numeric:tabular-nums}
+#current-file-position{flex:none; color:var(--muted); font-size:13px; font-weight:500; font-variant-numeric:tabular-nums}
 #change-navigation{display:flex; flex-wrap:wrap; align-items:center; gap:6px}
-#change-position{color:var(--muted); font-size:12.5px; font-weight:700; font-variant-numeric:tabular-nums}
+#change-position{color:var(--muted); font-size:13px; font-weight:500; font-variant-numeric:tabular-nums}
 body.document #current-file{display:none}
 
 /* ------------------------------------------------------- file boxes (left) */
 .node{
   font:inherit; color:var(--fg); text-align:left; cursor:pointer; white-space:normal;
-  background:var(--surface); border:1.5px solid var(--line); border-radius:8px;
-  padding:9px 12px; min-width:0; display:flex; flex-direction:column; gap:2px;
+  background:none; border:1.5px solid transparent; border-radius:12px;
+  padding:7px 12px; min-width:0; display:flex; flex-direction:column; gap:2px;
   transition:border-color .12s,background .12s;
 }
-.node b{font-weight:800; font-size:14px; overflow-wrap:anywhere; display:flex; gap:8px; align-items:baseline; justify-content:space-between}
-.node .sub{font-size:12.5px; color:var(--muted); font-weight:600; overflow-wrap:anywhere}
+.node b{font-weight:600; font-size:14px; overflow-wrap:anywhere; display:flex; gap:8px; align-items:baseline; justify-content:space-between}
+.node .sub{font-size:13px; color:var(--muted); font-weight:400; overflow-wrap:anywhere}
 .node .stat{font-family:var(--mono); font-size:11.5px; font-weight:600; white-space:nowrap}
 .node .stat .p{color:var(--add-fg)} .node .stat .m{color:var(--del-fg)}
-.node:hover{border-color:var(--accent)}
-.node[aria-pressed="true"],#files li.node.active{background:var(--accent); border-color:var(--accent); color:var(--on-accent)}
-.node[aria-pressed="true"] .sub,.node[aria-pressed="true"] .stat .p,.node[aria-pressed="true"] .stat .m,.node[aria-pressed="true"] .ficon,
-#files li.node.active .sub,#files li.node.active .stat .p,#files li.node.active .stat .m,#files li.node.active .ficon{color:var(--on-accent); opacity:.9}
-.node.main{border-color:var(--accent); background:var(--accent-soft)}
-.node.main[aria-pressed="true"]{background:var(--accent)}
-.node .badge{font-size:11px; font-weight:800; padding:0 7px; border-radius:999px; background:var(--warn-bg); color:var(--warn-fg); align-self:flex-start; margin-top:2px}
-#files{display:flex; flex-direction:column; gap:8px}
+.node:hover{background:var(--raised)}
+.node[aria-pressed="true"],#files li.node.active{background:var(--raised)}
+.node.main{border-color:var(--line)}
+.node .badge{font-size:11px; font-weight:650; padding:0 7px; border-radius:999px; background:var(--warn-bg); color:var(--warn-fg); align-self:flex-start; margin-top:2px}
+#files{display:flex; flex-direction:column; gap:2px}
 #files .fname{display:flex; align-items:baseline; gap:7px; min-width:0}
-#files .fname strong{font-weight:800}
-.path .directory{color:var(--muted); font-weight:600}
-.path strong{font-weight:800}
+#files .fname strong{font-weight:600}
+.path .directory{color:var(--muted); font-weight:400}
+.path strong{font-weight:700}
 #current-file-path .path,.file > h3 > .path{display:inline}
 /* File icons are Nerd Font private-use glyphs: the patched font is already on
    this machine, and --nerd falls back to the bundled code font if it is not. */
@@ -209,7 +171,7 @@ body.document #current-file{display:none}
 .node .count{font-family:var(--mono); font-size:11.5px; font-weight:600; white-space:nowrap; opacity:.85}
 .node.filtered{opacity:.55}
 #guide-flow .node .sub{display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden}
-.guide-group{display:flex; flex-direction:column; gap:8px; padding:8px; border:1.5px dashed var(--line); border-radius:10px}
+.guide-group{display:flex; flex-direction:column; gap:4px; padding:6px; border:1px dashed var(--line); border-radius:14px}
 .guide-steps{display:flex; flex-wrap:wrap; gap:6px}
 .guide-steps .node{flex:1 1 118px; padding:6px 9px}
 .guide-steps .node b{font-size:13px}
@@ -217,7 +179,7 @@ body.document #current-file{display:none}
 .guide-steps .node.rest{border-style:dashed}
 
 /* ----------------------------------------------------------- diff (right) */
-.file{margin:0; border-bottom:1px solid var(--line); background:var(--code-bg)}
+.file{margin:0; border-bottom:1px solid var(--line-soft); background:var(--code-bg)}
 .file > h3{
   margin:0; padding:9px 16px; display:flex; gap:9px; align-items:center; flex-wrap:wrap;
   background:var(--surface); border-bottom:1px solid var(--line-soft); font:700 12.5px/1.5 var(--mono);
@@ -225,8 +187,8 @@ body.document #current-file{display:none}
 .file > h3 .counts{margin-left:auto; color:var(--muted); font:700 12px/1.5 var(--mono); font-variant-numeric:tabular-nums}
 .file > h3 > span{overflow-wrap:anywhere; min-width:0}
 .badge{
-  font:800 11px/1.7 var(--font); text-transform:uppercase; letter-spacing:.06em;
-  padding:0 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent);
+  font:600 12px/1.7 var(--font);
+  padding:0 9px; border-radius:999px; background:var(--raised); color:var(--muted);
 }
 .badge.add{color:var(--add-fg); background:var(--add-bg)}
 .badge.del{color:var(--del-fg); background:var(--del-bg)}
@@ -248,7 +210,7 @@ body.document #current-file{display:none}
 .row.add .sign{color:var(--add-fg)}
 .row.remove{background:var(--del-bg); border-left-color:var(--del-edge)}
 .row.remove .sign{color:var(--del-fg)}
-.row.meta{background:var(--bg); color:var(--muted); font-size:11.5px; border-block:1px solid var(--line-soft); cursor:default}
+.row.meta{background:var(--bg); color:var(--muted); font-size:11.5px; cursor:default}
 .row.meta:hover{background:var(--bg)}
 .row.meta .code{padding:3px 16px; color:var(--muted)}
 .row.sel,.row.sel:hover{background:var(--accent-soft); border-left-color:var(--accent)}
@@ -263,7 +225,7 @@ body.document #current-file{display:none}
 .split-row > .row{grid-template-columns:48px 20px minmax(0,1fr)}
 .split-row > .row:first-child{border-right:1px solid var(--line-soft)}
 .split-row > .blank{background:var(--sunken); min-height:22px}
-.split-labels span{position:sticky; top:0; z-index:2; padding:5px 16px; background:var(--surface); color:var(--muted); font:800 11.5px/1.5 var(--font); text-transform:uppercase; letter-spacing:.08em; border-bottom:1px solid var(--line-soft)}
+.split-labels span{position:sticky; top:0; z-index:2; padding:5px 16px; background:var(--surface); color:var(--muted); font:600 13px/1.5 var(--font); border-bottom:1px solid var(--line-soft)}
 .file.nowrap{min-width:max-content}
 .file.nowrap .rows{grid-template-columns:minmax(max-content,1fr)}
 .file.split.nowrap .rows{grid-template-columns:repeat(2,minmax(max-content,1fr))}
@@ -278,37 +240,36 @@ body.document .diff-view-controls,body.document #wrap-lines,body.document #revie
 .thread-card{
   grid-column:1 / -1; margin:4px 16px 10px 116px; max-width:62ch; cursor:default;
   font-family:var(--font); white-space:normal; background:var(--surface);
-  border:1.5px solid var(--accent); border-radius:10px; padding:10px 12px;
+  box-shadow:var(--shadow); border-radius:14px; padding:12px 14px;
   display:flex; flex-direction:column; gap:6px;
 }
 .file.split .thread-card{margin-left:16px}
-.thread-card .who{font-size:12px; font-weight:800; color:var(--accent)}
+.thread-card .who{font-size:13px; font-weight:600; color:var(--accent)}
 .thread-card .text{margin:0; font-size:14px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--fg)}
 .thread-card .acts{display:flex; gap:6px; justify-content:flex-end}
-.thread-card.resolved{border-color:var(--line)}
 .thread-card.resolved .who{color:var(--muted)}
 body.document .thread-card{margin:4px 0 14px}
 
 /* -------------------------------------------------- guided view (right) */
 .guide-overview{padding:18px 20px; border-bottom:1px solid var(--line); background:var(--surface); scroll-margin-top:0}
-.guide-overview h2,.guide-context h2{font-size:20px; font-weight:800; color:var(--fg); text-transform:none; letter-spacing:-.01em; margin:0 0 4px; text-wrap:balance}
+.guide-overview h2,.guide-context h2{font-size:20px; font-weight:650; color:var(--fg); text-transform:none; letter-spacing:-.01em; margin:0 0 4px; text-wrap:balance}
 .guide-overview p,.guide-context p{white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; margin:4px 0 0; max-width:75ch}
 .guide-note{display:inline-block; font-size:12.5px; font-weight:700; color:var(--warn-fg); background:var(--warn-bg); border-radius:999px; padding:1px 10px}
 .guide-comparison{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:16px}
-.guide-side{padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--code-bg); min-width:0}
-.guide-side h3{margin:0; font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
+.guide-side{padding:12px 14px; border:1px solid var(--line); border-radius:14px; background:var(--code-bg); min-width:0}
+.guide-side h3{margin:0; font-size:13px; font-weight:600; color:var(--muted)}
 .guide-side.after{border-color:var(--add-edge); background:var(--add-bg)}
 .guide-side.after h3{color:var(--add-fg)}
 .guide-flow{display:flex; flex-wrap:wrap; gap:8px 26px; padding:0; margin:10px 0 0; list-style:none}
 .guide-flow li{position:relative; background:var(--surface); border:1.5px solid var(--line); border-radius:8px; padding:3px 10px; font-size:12.5px; font-weight:700; overflow-wrap:anywhere}
-.guide-flow li + li::before{content:"\2192"; position:absolute; left:-19px; top:50%; transform:translateY(-50%); color:var(--muted); font-weight:800}
-.guide-visual{margin-top:14px; border:1px solid var(--line); border-radius:10px; padding:12px 14px; background:var(--code-bg)}
+.guide-flow li + li::before{content:"\2192"; position:absolute; left:-19px; top:50%; transform:translateY(-50%); color:var(--muted); font-weight:650}
+.guide-visual{margin-top:14px; border:1px solid var(--line); border-radius:14px; padding:12px 14px; background:var(--code-bg)}
 .guide-visual-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:8px 14px}
 .guide-visual h3{font-size:16px; margin:0; text-wrap:balance}
 .guide-visual p{color:var(--muted); font-size:13px; margin:2px 0 0}
 .guide-pair{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr)); gap:12px; margin-top:10px}
 .guide-pair figure{margin:0; min-width:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--surface)}
-.guide-pair figcaption{padding:5px 9px; font-size:12px; font-weight:800; background:var(--raised)}
+.guide-pair figcaption{padding:5px 9px; font-size:12px; font-weight:650; background:var(--raised)}
 .guide-pair figure:last-child figcaption{background:var(--add-bg); color:var(--add-fg)}
 .guide-pair img{display:block; width:100%; height:auto}
 .guide-pair .guide-image-note{padding:12px; margin:0; overflow-wrap:anywhere; color:var(--muted)}
@@ -320,7 +281,7 @@ body.document .thread-card{margin:4px 0 14px}
 .guide-diagram-frame[hidden]{display:none}
 .guide-chapter{border-bottom:1px solid var(--line); scroll-margin-top:0}
 .guide-context{padding:16px 20px 14px; background:var(--surface); border-bottom:1px solid var(--line-soft)}
-.guide-context .guide-position{font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); margin:0 0 2px}
+.guide-context .guide-position{font-size:13px; font-weight:600; color:var(--accent); margin:0 0 2px}
 .guide-context > p:not(.guide-position){color:var(--muted)}
 .guide-progress{display:flex; gap:7px; align-items:center; font-size:13px; font-weight:700; color:var(--muted); margin:10px 0 8px; width:fit-content}
 .guide-progress input{width:auto; accent-color:var(--accent)}
@@ -329,47 +290,44 @@ body.document .thread-card{margin:4px 0 14px}
 .guide-code{min-width:0}
 .guide-step{scroll-margin-top:0}
 .guide-step-head{padding:10px 20px 9px; background:var(--surface); border-bottom:1px solid var(--line-soft); border-left:3px solid var(--accent)}
-.guide-step-head h3{margin:0; font-size:15px; font-weight:800; overflow-wrap:anywhere}
+.guide-step-head h3{margin:0; font-size:15px; font-weight:650; overflow-wrap:anywhere}
 .guide-step-head p{margin:2px 0 0; color:var(--muted); font-size:13.5px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; max-width:75ch}
 .guide-step-head .guide-where{font:600 12px/1.5 var(--mono)}
 .guide-step .guide-code > .empty{padding:10px 20px; margin:0}
 .guide-code > .file:last-child{border-bottom:0}
 
 /* ----------------------------------------------- comment list (sidebar) */
-.thread{padding:9px 12px; background:var(--surface); border:1.5px solid var(--line); border-left:4px solid var(--warn-fg); border-radius:8px; cursor:pointer; margin-bottom:8px}
-.thread:hover{border-color:var(--accent); border-left-color:var(--warn-fg)}
-.thread.resolved{opacity:.7; border-left-color:var(--accent)}
+.thread{padding:10px 12px; background:var(--surface); border-radius:12px; cursor:pointer; margin-bottom:6px}
+.thread:hover{background:var(--raised)}
+.thread.resolved{color:var(--muted)}
 .thread .where{font:12px/1.5 var(--mono); color:var(--muted); word-break:break-all}
 .thread .text{margin:4px 0 8px; white-space:pre-wrap; font-size:13.5px; line-height:1.5; overflow-wrap:anywhere}
 .thread .acts{display:flex; gap:6px; align-items:center}
-#threads .group{padding:4px 2px 6px; font-size:11.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:800}
-#threads .empty{background:var(--surface); border:1px dashed var(--line); border-radius:10px; padding:12px}
+#threads .group{padding:4px 12px 6px; font-size:13px; color:var(--muted); font-weight:500}
+#threads .empty{padding:0 12px}
 
 /* -------------------------------------------------------------- composer */
 #composer{
   position:fixed; left:50%; bottom:132px; transform:translateX(-50%); width:min(640px,92vw);
-  background:var(--surface); border:1.5px solid var(--accent); border-radius:10px;
-  padding:12px; box-shadow:var(--shadow); z-index:20; display:flex; flex-direction:column; gap:8px;
+  background:var(--surface); border-radius:18px;
+  padding:14px; box-shadow:var(--shadow); z-index:20; display:flex; flex-direction:column; gap:8px;
 }
-#composer .where{font:800 12px/1.5 var(--font); color:var(--accent); word-break:break-all}
+#composer .where{font:12.5px/1.5 var(--mono); color:var(--muted); word-break:break-all}
 #composer .acts{display:flex; gap:6px; justify-content:flex-end}
 
 /* ---------------------------------------------------- decision bar footer */
 footer{
-  margin:0 22px 14px; background:var(--surface); border:1px solid var(--line); border-radius:10px;
-  padding:10px 16px; display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:8px 18px; align-items:end;
+  flex:none; margin:0 24px 14px; background:var(--surface); box-shadow:var(--shadow); border-radius:20px;
+  padding:10px 14px; display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:4px 18px; align-items:start;
 }
-footer label{display:block; color:var(--muted); font-size:11.5px; text-transform:uppercase;
-  letter-spacing:.08em; font-weight:800; margin-bottom:4px}
-footer textarea{min-height:38px}
+footer textarea{display:block; min-height:38px}
 footer .actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end}
-#counts{color:var(--muted); font-size:13px; font-weight:700; margin-right:6px; font-variant-numeric:tabular-nums}
-#message{grid-column:1 / -1; min-height:18px; font-size:13.5px; color:var(--muted)}
-#message:empty{min-height:0}
+#counts{color:var(--muted); font-size:13.5px; font-weight:500; margin-right:6px; font-variant-numeric:tabular-nums}
+#message{grid-column:1 / -1; font-size:13.5px; color:var(--muted)}
 #message.warn{color:var(--warn-fg)} #message.error{color:var(--del-fg); font-weight:700}
 #banner{
   margin-top:8px; background:var(--warn-bg); color:var(--warn-fg);
-  border-radius:8px; padding:6px 10px; font-size:13px; font-weight:700;
+  border-radius:14px; padding:6px 12px; font-size:13.5px; font-weight:500;
   display:flex; gap:12px; align-items:center; justify-content:space-between;
 }
 #banner button{background:var(--surface)}
@@ -378,15 +336,15 @@ footer .actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justi
 #backdrop{position:fixed; inset:0; background:var(--scrim); display:flex; align-items:center;
   justify-content:center; z-index:30; padding:24px}
 #dialog,#help .card{
-  background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:20px;
+  background:var(--surface); border-radius:18px; padding:22px;
   max-width:520px; width:100%; box-shadow:var(--shadow);
 }
-#dialog h2,#help h2{color:var(--fg); font-size:17px; text-transform:none; letter-spacing:0; font-weight:800}
+#dialog h2,#help h2{color:var(--fg); font-size:17px; text-transform:none; letter-spacing:0; font-weight:650}
 #dialog .body{margin:8px 0 16px; color:var(--muted); white-space:pre-wrap; line-height:1.55}
 #dialog .acts{display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap}
 #overlay{
   position:fixed; inset:0; background:var(--bg); z-index:40; display:flex;
-  align-items:center; justify-content:center; font-size:17px; font-weight:800; color:var(--fg); padding:24px; text-align:center;
+  flex-direction:column; gap:14px; align-items:center; justify-content:center; font-size:20px; font-weight:650; color:var(--fg); padding:24px; text-align:center;
 }
 #help{
   position:fixed; inset:0; background:var(--scrim); z-index:35; display:flex;
@@ -426,17 +384,17 @@ body.document .at{
 }
 body.document .blk.blank .at,body.document .blk.rule .at{display:none}
 body.document .blk:hover .at,body.document .blk.sel .at{color:var(--accent)}
-body.document .blk.h1 .bd{font-size:26px; font-weight:800; line-height:1.25; margin:22px 0 6px; letter-spacing:-.01em; text-wrap:balance}
-body.document .blk.h2 .bd{font-size:20px; font-weight:800; margin:20px 0 4px; letter-spacing:-.01em}
+body.document .blk.h1 .bd{font-size:26px; font-weight:650; line-height:1.25; margin:22px 0 6px; letter-spacing:-.01em; text-wrap:balance}
+body.document .blk.h2 .bd{font-size:20px; font-weight:650; margin:20px 0 4px; letter-spacing:-.01em}
 body.document .blk.h3 .bd,body.document .blk.h4 .bd,body.document .blk.h5 .bd,body.document .blk.h6 .bd{
-  font-size:16px; font-weight:800; margin:14px 0 2px}
+  font-size:16px; font-weight:650; margin:14px 0 2px}
 body.document .blk.h1:first-child .bd{margin-top:0}
 body.document .blk.p .bd{margin:0 0 .5em; color:var(--fg); font-size:16px; line-height:1.7}
 :is(body.document,.md-diff) .md > :first-child{margin-top:0}
 :is(body.document,.md-diff) .md > :last-child{margin-bottom:0}
 :is(body.document,.md-diff) .md p{margin:0 0 .8em}
 :is(body.document,.md-diff) .md h1,:is(body.document,.md-diff) .md h2,:is(body.document,.md-diff) .md h3,
-:is(body.document,.md-diff) .md h4,:is(body.document,.md-diff) .md h5,:is(body.document,.md-diff) .md h6{font-weight:800; margin:0; line-height:1.3;
+:is(body.document,.md-diff) .md h4,:is(body.document,.md-diff) .md h5,:is(body.document,.md-diff) .md h6{font-weight:650; margin:0; line-height:1.3;
   text-transform:none; letter-spacing:inherit; color:inherit}
 :is(body.document,.md-diff) .md h1{font-size:1em} :is(body.document,.md-diff) .md h2{font-size:1em} :is(body.document,.md-diff) .md h3{font-size:1em}
 :is(body.document,.md-diff) .md ul,:is(body.document,.md-diff) .md ol{margin:.2em 0 .8em; padding-left:1.4em}
@@ -447,10 +405,10 @@ body.document .blk.p .bd{margin:0 0 .5em; color:var(--fg); font-size:16px; line-
   margin:.6em 0; padding:.2em 0 .2em 1em; border-left:3px solid var(--accent-soft); color:var(--muted)}
 :is(body.document,.md-diff) .md hr{border:0; border-top:1px solid var(--line); margin:1.2em 0}
 :is(body.document,.md-diff) .md a{color:var(--accent); text-underline-offset:2px}
-:is(body.document,.md-diff) .md strong{font-weight:800}
+:is(body.document,.md-diff) .md strong{font-weight:650}
 :is(body.document,.md-diff) .md table{margin:.4em 0 1em; border-collapse:collapse; font-size:14px; width:100%}
 :is(body.document,.md-diff) .md th,:is(body.document,.md-diff) .md td{border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top}
-:is(body.document,.md-diff) .md th{background:var(--raised); font-weight:800; color:var(--muted)}
+:is(body.document,.md-diff) .md th{background:var(--raised); font-weight:650; color:var(--muted)}
 :is(body.document,.md-diff) .md code{font-family:var(--mono); font-size:.88em; background:var(--raised);
   padding:.1em .38em; border-radius:4px}
 :is(body.document,.md-diff) .md pre{background:var(--code-bg); border:1px solid var(--line); border-radius:8px}
@@ -459,18 +417,17 @@ body.document .blk.blank{height:8px; padding:0}
 body.document .blk.rule .bd{color:var(--line)}
 body.document .blk.li .bd{font-size:16px; margin:0 0 3px; padding-left:20px; position:relative; line-height:1.6}
 body.document .blk.li .bd::before{content:"\2022"; position:absolute; left:4px; color:var(--accent)}
-body.document .blk.li.task .bd::before{content:none}
+body.document .blk.li.task .bd::before,body.document .blk.li .bd:has(ol)::before{content:none}
 :is(body.document,.md-diff) .md .task-list-item-checkbox{margin:0 8px 0 0; accent-color:var(--add-fg)}
 body.document .blk.tb .bd{margin:0 0 14px; border-collapse:collapse; font-size:13px; width:100%}
 body.document .blk.tb .bd td{border:1px solid var(--line); padding:5px 9px; vertical-align:top}
-body.document .blk.tb .bd tr:first-child td{background:var(--raised); font-weight:800; color:var(--muted)}
+body.document .blk.tb .bd tbody:first-child tr:first-child td{background:var(--raised); font-weight:650; color:var(--muted)}
 body.document .blk.code{margin:0 0 12px}
 body.document .blk.code pre{margin:0; padding:12px 14px; background:var(--code-bg); border:1px solid var(--line);
   border-radius:8px; overflow-x:auto; font:400 13px/22px var(--mono); white-space:pre}
-body.document .blk.code .lang{display:inline-block; margin-bottom:4px; font:800 11px/1.6 var(--font);
-  text-transform:uppercase; letter-spacing:.08em; color:var(--faint)}
+body.document .blk.code .lang{display:inline-block; margin-bottom:4px; font:500 12px/1.6 var(--font); color:var(--faint)}
 body.document .doc code{font-family:var(--mono); font-size:.88em; background:var(--raised); padding:1px 5px; border-radius:4px}
-body.document .doc b{font-weight:800} body.document .doc i{font-style:italic} body.document .doc s{opacity:.7}
+body.document .doc b{font-weight:650} body.document .doc i{font-style:italic} body.document .doc s{opacity:.7}
 .md-diff{display:grid; gap:2px; padding:10px 14px; font-family:var(--font); font-size:15px; line-height:1.6}
 .md-item{position:relative; padding:6px 12px; border-left:3px solid transparent; border-radius:4px; overflow-wrap:anywhere}
 .md-item.context{opacity:.55}
@@ -482,7 +439,7 @@ body.document .doc b{font-weight:800} body.document .doc i{font-style:italic} bo
 body .md-diff .md h1{font-size:24px} body .md-diff .md h2{font-size:19px} body .md-diff .md h3{font-size:16px}
 body .md-diff .md ul{list-style:disc} body .md-diff .md :is(ul,ol){margin:0}
 .md-diff .md pre{padding:10px 12px; overflow-x:auto}
-.md-diff .lang{display:inline-block; margin-bottom:4px; font:800 11px/1.6 var(--font); text-transform:uppercase; letter-spacing:.08em; color:var(--faint)}
+.md-diff .lang{display:inline-block; margin-bottom:4px; font:500 12px/1.6 var(--font); color:var(--faint)}
 .md-diff .lang + pre{margin:0}
 h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 .diagram{margin:0 0 14px; padding:14px; background:var(--surface); border:1px solid var(--line);
@@ -491,13 +448,13 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 .diagram.undrawn{white-space:pre; text-align:left; font-family:var(--mono); font-size:12.5px; color:var(--muted)}
 /* the outline: every heading, with the one you are reading marked */
 #outline{display:flex; flex-direction:column; gap:2px}
-#outline .group{font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); padding:0 0 8px}
+#outline .group{font-size:13px; font-weight:600; color:var(--muted); padding:0 0 8px}
 #outline a{display:block; padding:4px 10px; border-radius:6px; color:var(--fg); text-decoration:none;
-  font-size:14px; font-weight:700; line-height:1.4; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  font-size:14px; font-weight:500; line-height:1.4; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 #outline a:hover{background:var(--raised)}
-#outline a.lv3,#outline a.lv4,#outline a.lv5,#outline a.lv6{padding-left:22px; font-weight:600; color:var(--muted)}
+#outline a.lv3,#outline a.lv4,#outline a.lv5,#outline a.lv6{padding-left:22px; font-weight:400; color:var(--muted)}
 #outline a.lv4,#outline a.lv5,#outline a.lv6{padding-left:34px; font-size:13px}
-#outline a.here{background:var(--accent-soft); color:var(--accent)}
+#outline a.here{background:var(--raised); font-weight:600}
 /* Code tokens: one palette for the engine the page uses, drawn from the
    page's own tokens so highlighted and plain code follow the theme. */
 .hljs-comment,.hljs-quote{color:var(--tok-com); font-style:italic}
@@ -513,7 +470,6 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 .hljs-link{text-decoration:underline}
 @media(max-width:1100px){
   main{grid-template-columns:minmax(0,240px) minmax(0,1fr); gap:16px}
-  #toolbar .hint{display:none}
   footer{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:860px){
@@ -523,7 +479,7 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 @media(max-width:760px){
   html,body{height:auto}
   body{display:block; overflow:visible}
-  header{max-height:none; padding:14px 16px 8px}
+  header{max-height:none; padding:12px 16px 6px}
   #toolbar{padding:4px 16px 10px}
   #toolbar input{max-width:none; flex:1 1 100%}
   main{display:flex; flex-direction:column; gap:14px; padding:0 16px 12px}
@@ -538,21 +494,22 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .thread-card{margin-left:12px; margin-right:12px}
   body.document #diff{padding:20px 16px 20px 48px}
   body.document .at{left:-38px; width:28px}
-  footer{position:sticky; bottom:0; margin:0; border-radius:10px 10px 0 0; border-bottom:0; padding:10px 16px; z-index:10}
+  footer{position:sticky; bottom:0; margin:0; border-radius:20px 20px 0 0; padding:10px 16px; z-index:10}
   footer .actions{justify-content:flex-start}
   #counts{flex:1 1 100%}
   #composer{bottom:auto; top:16px}
 }
+.overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
 </style>
 </head>
 <body>
+__SENPAI_MENU__
 <header>
   <div class="rhead">
     <div class="what">
-      <h1 id="review-title">Diff review</h1>
-      <p id="task-summary"></p>
-      <div class="where-line"><ul id="repos"></ul><code id="review-id"></code></div>
+      <h1 id="task-summary"></h1>
+      <p class="where-line"><span id="review-title">Diff review</span> · <span id="repo-names"></span></p>
     </div>
     <div class="side">
       <div class="chips">
@@ -561,12 +518,14 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
         <span class="chip del" id="chip-del"></span>
         <span class="chip warn" id="chip-comments" hidden></span>
       </div>
-      <button id="help-open" class="tiny ghost" title="Keyboard shortcuts">? shortcuts</button>
+      <button id="help-open" class="tiny ghost" >Shortcuts</button>
     </div>
   </div>
   <details id="review-brief">
     <summary>Review brief</summary>
     <div id="criterion"></div>
+    <ul id="repos"></ul>
+    <code id="review-id"></code>
   </details>
   <details id="pull-request" hidden>
     <summary id="pr-summary"></summary>
@@ -588,8 +547,6 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   </div>
   <button id="wrap-lines" class="tiny" aria-pressed="true">Wrap lines</button>
   <button id="comments-toggle" class="tiny" aria-controls="threads-panel" aria-expanded="true">Hide comments (0)</button>
-  <span class="spacer"></span>
-  <span class="hint">Click a line or drag a range to comment &middot; <kbd>?</kbd> for shortcuts</span>
 </div>
 <main>
   <div id="sidebar">
@@ -633,20 +590,19 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 </div>
 <footer>
   <div>
-    <label for="review-comment">Overall comment (optional)</label>
-    <textarea id="review-comment" rows="1" placeholder="Sent with your decision, for the whole change rather than one line."></textarea>
+    <textarea id="review-comment" rows="1" aria-label="Comment on the whole change" placeholder="Comment on the whole change (optional)"></textarea>
   </div>
   <div>
     <div class="actions">
       <span id="counts"></span>
-      <button id="cancel" class="danger">Cancel</button>
-      <button id="planning">Return to planning</button>
-      <button id="changes" class="primary">Request changes</button>
+      <button id="cancel" class="ghost">Cancel</button>
+      <button id="planning" class="ghost">Return to planning</button>
+      <button id="changes">Request changes</button>
       <button id="approve" class="go">Approve</button>
     </div>
     <div id="banner" hidden>
       <span id="banner-text"></span>
-      <button id="banner-resolve" class="tiny">Keep as non-blocking nits</button>
+      <button id="banner-resolve" class="tiny">Keep as notes</button>
     </div>
   </div>
   <div id="message" role="status" aria-live="polite"></div>
@@ -675,7 +631,7 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
     </table>
   </div>
 </div>
-<div id="overlay" hidden>Decision sent. You can close this window.</div>
+<div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/inbox/" hidden>Open the inbox</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
@@ -783,11 +739,60 @@ async function sendDecision(decision) {
     return false;
   }
   state.submitted = true;
+  dropDraft();
   el("overlay").hidden = false;
   // Browsers close only tabs that a script or the OS opened with a single
   // history entry; any other tab ignores this and keeps the overlay.
   window.close();
   return true;
+}
+
+// Every tab with this review shares the draft: a tab that knows nothing of an
+// open comment would approve without a word about it.
+const DRAFTS = "senpai-draft ";
+const DRAFT_DAYS = 7;
+const draftKey = DRAFTS + boot.url;
+
+function keepDraft() {
+  try {
+    localStorage.setItem(draftKey, JSON.stringify({threads: state.threads, comment: el("review-comment").value, saved: Date.now()}));
+  } catch {}
+}
+
+function readDraft(text) {
+  try {
+    const {threads, comment} = JSON.parse(text);
+    const isWhole = typeof comment === "string" && threads.every((thread) =>
+      Number.isSafeInteger(thread.id) && typeof thread.text === "string" && typeof thread.target.scope === "string");
+    return isWhole ? {threads, comment} : null;
+  } catch { return null; }
+}
+
+function useDraft(text) {
+  const draft = readDraft(text);
+  if (!draft) return;
+  state.threads = draft.threads;
+  state.nextThreadId = 1 + Math.max(0, ...draft.threads.map((thread) => thread.id));
+  el("review-comment").value = draft.comment;
+}
+
+function restoreDraft() {
+  try { useDraft(localStorage.getItem(draftKey)); } catch {}
+}
+
+function dropDraft() {
+  try { localStorage.removeItem(draftKey); } catch {}
+}
+
+function dropOldDrafts() {
+  const oldest = Date.now() - DRAFT_DAYS * 24 * 3600 * 1000;
+  try {
+    for (const key of Object.keys(localStorage).filter((name) => name.startsWith(DRAFTS))) {
+      let saved = 0;
+      try { saved = JSON.parse(localStorage.getItem(key)).saved; } catch {}
+      if (!(saved > oldest)) localStorage.removeItem(key);
+    }
+  } catch {}
 }
 
 function visibleFiles() {
@@ -858,6 +863,7 @@ function render() {
   el("chip-files").textContent = data.totals.files + " file" + (data.totals.files === 1 ? "" : "s");
   el("chip-add").textContent = "+" + data.totals.added;
   el("chip-del").textContent = "\u2212" + data.totals.removed;
+  el("repo-names").textContent = repositoryNames(data.repositories);
   const repos = el("repos");
   repos.textContent = "";
   for (const repository of data.repositories) {
@@ -892,6 +898,17 @@ function render() {
   renderDiff();
   renderThreads();
   renderFooter();
+}
+
+function repositoryNames(repositories) {
+  const folders = repositories.map((repository) => repository.root.split("/").filter(Boolean).pop());
+  return repositories.map((repository, index) => {
+    const isShared = folders.filter((folder) => folder === folders[index]).length > 1;
+    const name = isShared ? repository.root : folders[index];
+    return name + (repository.range && repository.range.head ? " " + repository.range.head : "")
+      + (repository.paths ? ", only " + repository.paths.join(", ") : "")
+      + (repository.staged ? ", only the staged part of " + repository.staged.join(", ") : "");
+  }).join(" · ");
 }
 
 function reviewSummary(criterion) {
@@ -1351,6 +1368,10 @@ function markCodeChanges(code, ranges) {
     }
     offset = end;
   }
+}
+
+function isRepeatedHeader(line) {
+  return line.type === "meta" && /^(diff --git |--- |\+\+\+ |index \S+( 100644)?$)/.test(line.text);
 }
 
 function makeRow(fileIndex, line, index, changes) {
@@ -1927,6 +1948,7 @@ function renderFileDiff(file, only) {
         }
         rows.appendChild(labels);
         for (const pair of pairs) {
+          if (pair.meta !== undefined && isRepeatedHeader(file.lines[pair.meta])) continue;
           if (pair.meta !== undefined) rows.appendChild(makeRow(fileIndex, file.lines[pair.meta], pair.meta));
           else {
             const row = document.createElement("div");
@@ -1936,7 +1958,7 @@ function renderFileDiff(file, only) {
           }
         }
       } else {
-        for (const row of shown) rows.appendChild(makeRow(fileIndex, file.lines[row], row, changes.get(row)));
+        for (const row of shown) if (!isRepeatedHeader(file.lines[row])) rows.appendChild(makeRow(fileIndex, file.lines[row], row, changes.get(row)));
       }
       if (file.binary) {
         const note = document.createElement("div");
@@ -2129,9 +2151,8 @@ function renderDocument() {
   document.body.classList.add("document");
   el("review-title").textContent = "Document review";
   renderBrief(data.criterion);
-  el("review-id").textContent = data.name || data.path;
-  const line = document.createElement("div");
-  line.className = "docpath";
+  el("repo-names").textContent = data.name || data.path;
+  const line = document.createElement("li");
   line.textContent = data.path;
   el("repos").textContent = "";
   el("repos").appendChild(line);
@@ -2496,8 +2517,7 @@ function renderThreads() {
   if (!state.threads.length) {
     const empty = document.createElement("li");
     empty.className = "empty";
-    empty.innerHTML = "No comments yet.<br><br>Click a line, or drag across a range, then write your note. " +
-      "Comments you leave open are what the coding agent receives when you choose <b>Request changes</b>.";
+    empty.textContent = "Click a line, or drag over a few, to write a comment. The agent gets your comments with your decision.";
     list.appendChild(empty);
     return;
   }
@@ -2559,18 +2579,21 @@ function setCommentsCollapsed(collapsed) {
   trackFile();
 }
 
+function countOf(number, name) {
+  return number + " " + name + (number === 1 ? "" : "s");
+}
+
 function renderFooter() {
   const unresolved = unresolvedThreads().length;
   const resolved = resolvedThreads().length;
-  const review = reviewText() ? 1 : 0;
-  el("counts").textContent = unresolved + " to fix, " + resolved + " resolved, " + review + " review";
+  el("counts").textContent = [unresolved ? unresolved + " to fix" : "", resolved ? resolved + " resolved" : ""].filter(Boolean).join(", ");
   const comments = state.threads.length;
   el("chip-comments").hidden = comments === 0;
   el("chip-comments").textContent = comments + " comment" + (comments === 1 ? "" : "s");
   el("discard").hidden = unresolved === 0;
   el("banner").hidden = unresolved === 0;
   el("banner-text").textContent = unresolved
-    ? unresolved + " comment(s) to send back. They block approval until you resolve, delete, or keep them as nits."
+    ? countOf(unresolved, "open comment") + ". Approve works after you resolve, delete or keep " + (unresolved === 1 ? "it as a note." : "them as notes.")
     : "";
   // Feedback is never blocked: the open comments are the point of it.
   el("changes").disabled = false;
@@ -2655,9 +2678,12 @@ function hideComposer() {
   el("composer").hidden = true;
 }
 
-// Every panel that counts or lists comments reads the same thread set, so one
-// call after any change to it keeps the counts honest.
 function refreshThreads() {
+  keepDraft();
+  showThreads();
+}
+
+function showThreads() {
   renderThreads();
   renderFiles();
   renderFooter();
@@ -2673,7 +2699,7 @@ function saveComment() {
   state.selection = null;
   paintSelection();
   refreshThreads();
-  say("Comment added. It is sent with the decision once resolved.", "");
+  say("Comment added. The agent gets it with your decision.", "");
 }
 
 // -------------------------------------------------------------------- dialog
@@ -2707,11 +2733,11 @@ function approve() {
   const unresolved = unresolvedThreads();
   if (unresolved.length) {
     openDialog(
-      unresolved.length + " unresolved comment(s) block approval",
-      "Resolve or delete each comment first, or keep them as non-blocking nits: they will be sent with an approval instead of holding it back.",
+      "Approve with " + countOf(unresolved.length, "open comment") + "?",
+      "Go back to resolve or delete them. If you approve now, the agent gets them as notes and the review is approved.",
       [
         {label: "Back", run: () => {}},
-        {label: "Keep as nits and approve", primary: true, run: () => { unresolved.forEach((t) => { t.resolved = true; }); confirmApprove(); }},
+        {label: "Approve with notes", primary: true, run: () => { unresolved.forEach((t) => { t.resolved = true; }); confirmApprove(); }},
       ]);
     return;
   }
@@ -2722,11 +2748,11 @@ function confirmApprove() {
   const carried = resolvedThreads().length + (reviewText() ? 1 : 0);
   if (!carried) { sendDecision("approve"); return; }
   openDialog(
-    "Approve with " + carried + " comment(s)?",
-    "The comments are sent as non-blocking nits. The review is still approved.",
+    "Approve with " + countOf(carried, "note") + "?",
+    "The agent gets your comments as notes, and the review is approved.",
     [
       {label: "Back", run: () => {}},
-      {label: "Approve anyway", primary: true, run: () => { sendDecision("approve"); }},
+      {label: "Approve", primary: true, run: () => { sendDecision("approve"); }},
     ]);
 }
 
@@ -2753,7 +2779,7 @@ function cancelReview() {
   if (!threads && !review) { sendDecision("cancelled"); return; }
   openDialog(
     "Cancel the review?",
-    threads + " comment(s) and " + review + " review comment(s) will be discarded. Nothing is approved.",
+    countOf(threads + review, "comment") + " will be lost, and nothing is approved.",
     [
       {label: "Back", run: () => {}},
       {label: "Cancel the review", primary: true, run: () => { sendDecision("cancelled"); }},
@@ -2806,6 +2832,12 @@ el("diff").addEventListener("mousedown", () => { state.armed = true; });
 document.addEventListener("click", (event) => {
   if (event.target.closest("button")) state.armed = false;
 });
+
+const inboxLink = document.querySelector(".top a:last-child");
+if (inboxLink) {
+  inboxLink.setAttribute("aria-current", "true");
+  el("overlay-inbox").hidden = false;
+}
 
 el("approve").addEventListener("click", approve);
 el("changes").addEventListener("click", requestChanges);
@@ -2865,12 +2897,12 @@ function stepFile(step) {
 el("discard").addEventListener("click", () => {
   state.threads = state.threads.filter((t) => t.resolved);
   refreshThreads();
-  say("Unresolved comments discarded.", "");
+  say("Open comments discarded.", "");
 });
 el("banner-resolve").addEventListener("click", () => {
   unresolvedThreads().forEach((t) => { t.resolved = true; });
   refreshThreads();
-  say("Unresolved comments kept as non-blocking nits.", "");
+  say("The comments are notes now. You can approve.", "");
 });
 el("composer-save").addEventListener("click", saveComment);
 el("composer-cancel").addEventListener("click", () => { hideComposer(); });
@@ -2878,7 +2910,7 @@ el("composer-text").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); saveComment(); }
   if (event.key === "Escape") { event.preventDefault(); hideComposer(); }
 });
-el("review-comment").addEventListener("input", renderFooter);
+el("review-comment").addEventListener("input", () => { keepDraft(); renderFooter(); });
 
 document.addEventListener("keydown", (event) => {
   if (event.target.closest?.(".guide-zoom")) return;
@@ -2913,6 +2945,13 @@ document.addEventListener("keydown", (event) => {
   if (action) { event.preventDefault(); action(); }
 });
 
+window.addEventListener("beforeunload", (event) => {
+  if (!state.submitted && !el("composer").hidden && el("composer-text").value.trim()) event.preventDefault();
+});
+
+// The browser can show the old page again after Back, and that page is ended.
+window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
+
 window.addEventListener("pagehide", () => {
   // A closed window is a withdrawn review, but a reload also ends the page: the
   // server withdraws the review only if this is still the newest page.
@@ -2923,6 +2962,14 @@ window.addEventListener("pagehide", () => {
   } catch (ignored) {}
 });
 
+window.addEventListener("storage", (event) => {
+  if (event.key !== draftKey || !event.newValue || !state.data) return;
+  useDraft(event.newValue);
+  showThreads();
+});
+
+dropOldDrafts();
+restoreDraft();
 loadReview().then((data) => {
   state.data = data;
   // Open every file: a reviewer should see the whole change, not hunt for it.

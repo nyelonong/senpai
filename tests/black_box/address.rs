@@ -10,6 +10,7 @@ use crate::work::Desk;
 pub const TESTS: &[(&str, fn())] = &[
     ("a_browser_that_is_not_signed_in_sees_no_work", a_browser_that_is_not_signed_in_sees_no_work),
     ("a_sign_in_link_works_once", a_sign_in_link_works_once),
+    ("a_review_has_the_menu_only_at_the_fixed_address", a_review_has_the_menu_only_at_the_fixed_address),
     ("a_sign_in_survives_a_restart", a_sign_in_survives_a_restart),
     ("the_sign_in_counts_only_at_the_fixed_address", the_sign_in_counts_only_at_the_fixed_address),
     ("an_answer_needs_the_key", an_answer_needs_the_key),
@@ -190,8 +191,27 @@ fn a_sign_in_link_works_once() {
     let works = service.get("/api/works", Some(&key));
     assert_eq!(works.json()["works"][0]["title"], json!("Build with AI"));
     assert!(works.header("Set-Cookie").is_none(), "a cookie would go to every port");
-    assert_eq!(service.get("/font/nunito-latin-var.woff2", None).status, 200);
+    assert_eq!(service.get("/font/allo-latin-var.woff2", None).status, 200);
     assert_eq!(service.get("/missing", Some(&key)).status, 404);
+}
+
+fn a_review_has_the_menu_only_at_the_fixed_address() {
+    let service = ActivatedService::new();
+    let key = service.sign_in();
+    let note = service.desk.home().join("plan.md");
+    std::fs::write(&note, "# Plan\n").unwrap();
+    let mut review = spawn(service.desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]).arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html"));
+    let path = wait_for(10.0, "the review", || {
+        service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    let menu = "<nav class=\"top\"";
+    let page = service.get(&path, None).text();
+    assert!(page.contains(menu) && page.contains("href=\"/inbox/\""), "{page}");
+    assert!(!page.contains(&key), "the page of a review holds no key");
+    let elsewhere = service.call("GET", &format!("127.0.0.1:{}", service.port()), &path, None, &[], "").text();
+    assert!(elsewhere.contains("id=\"approve\"") && !elsewhere.contains(menu), "the links work only at the fixed address");
+    review.kill().unwrap();
+    review.wait().unwrap();
 }
 
 fn a_sign_in_survives_a_restart() {

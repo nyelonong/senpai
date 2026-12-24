@@ -14,11 +14,12 @@ Mermaid 11.4.1: assets/vendor/LICENSE.mermaid.txt (MIT; bundled notices below)
 Inter: assets/fonts/OFL-inter.txt (SIL OFL 1.1)
 Source Serif 4: assets/fonts/OFL-source-serif-4.txt (SIL OFL 1.1; Reserved Font Name Source)
 JetBrains Mono: assets/fonts/OFL.txt (SIL OFL 1.1)
-Nunito: assets/fonts/OFL-nunito.txt (SIL OFL 1.1)
+Allo: assets/fonts/OFL-allo.txt (SIL OFL 1.1)
 
-The shipped fonts are unchanged copies of matching Fontsource files: 5.0.20
-for Inter, Source Serif 4 and JetBrains Mono, and 5.3.0 for Nunito.
-Those numbers identify the Fontsource package, not the font design version.
+Inter, Source Serif 4 and JetBrains Mono are unchanged copies of the matching
+files of Fontsource 5.0.20. That number identifies the Fontsource package, not
+the font design version. Allo is a modified copy of its version 1.2.5: it holds
+only Latin characters, weights 400 to 800 and one optical size.
 See assets/PROVENANCE.md for actual files, source links and SHA-256 hashes.
 
 BUNDLED CODE AND NOTICE SCOPE
@@ -2672,17 +2673,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ========================================================================
 N54
-Component: Nunito (Fontsource 5.3.0)
-Scope: Unmodified bundled font
-Source: https://registry.npmjs.org/%40fontsource-variable%2Fnunito/5.3.0
-Published notice: package/LICENSE
+Component: Allo 1.2.5
+Scope: Modified bundled font, a Latin subset
+Source: https://allo.joshpuckett.me/downloads/Allo-1.2.5.zip
+Published notice: OFL.txt
 
-Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito) Nunito-Italic[wght].ttf: Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
+Copyright 2026 Josh Puckett (https://joshpuckett.me)
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 http://scripts.sil.org/OFL
-
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -2723,7 +2724,7 @@ new environment.
 "Author" refers to any designer, engineer, programmer, technical
 writer or other person who contributed to the Font Software.
 
-PERMISSION & CONDITIONS
+PERMISSION AND CONDITIONS
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of the Font Software, to use, study, copy, merge, embed, modify,
 redistribute, and sell modified and unmodified copies of the Font

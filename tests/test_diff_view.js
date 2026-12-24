@@ -233,7 +233,7 @@ function page(lines, file = {}) {
     getComputedStyle: node => ({scrollMarginTop: node.dataset.row === undefined ? '0px' : '44px'}),
     hideComposer() {}, setCommentsCollapsed() {}, renderFiles() {},
     visibleFiles: () => state.files.filter(file => file.path.includes(state.filter))};
-  const functions = ['sideNumber', 'pathLabel', 'makeRow', 'makeSideCell', 'diffRow', 'setDiffView', 'renderDiff', 'renderFileDiff',
+  const functions = ['isRepeatedHeader', 'sideNumber', 'pathLabel', 'makeRow', 'makeSideCell', 'diffRow', 'setDiffView', 'renderDiff', 'renderFileDiff',
     'setReviewView', 'onReviewTabKey', 'renderGuideOverview', 'renderGuidedDiff', 'guideLayout', 'visibleFiles',
     'markThreadedRows', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
@@ -802,7 +802,94 @@ test('render keeps every file field the diff view reads', () => {
     document: {createElement: tag => new Element(tag)}, renderBrief() {}, renderPullRequest() {}, renderFiles() {},
     renderDiff() {}, renderThreads() {}, renderFooter() {}};
   vm.createContext(context);
-  vm.runInContext(pageFunction('render'), context);
+  vm.runInContext(['repositoryNames', 'render'].map(pageFunction).join('\n'), context);
   context.render();
   assert.equal(JSON.stringify(state.files[0]), JSON.stringify(file));
+});
+
+function draftPage(kept, url = '/one/') {
+  const ui = {'review-comment': {value: ''}};
+  const state = {threads: [], nextThreadId: 1};
+  const localStorage = new Proxy({getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)},
+    {ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({enumerable: true, configurable: true})});
+  const context = {state, DRAFTS: 'senpai-draft ', DRAFT_DAYS: 7, draftKey: 'senpai-draft ' + url, el: id => ui[id], localStorage};
+  vm.createContext(context);
+  vm.runInContext(['keepDraft', 'readDraft', 'useDraft', 'restoreDraft', 'dropDraft', 'dropOldDrafts'].map(pageFunction).join('\n'), context);
+  return {context, state, ui};
+}
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test('unsent comments come back in the same review only', () => {
+  const kept = new Map();
+  const comment = {id: 4, resolved: true, text: 'Rename this', target: {scope: 'line'}};
+  const first = draftPage(kept);
+  first.state.threads.push(comment);
+  first.ui['review-comment'].value = 'Almost there';
+  first.context.keepDraft();
+
+  const again = draftPage(kept);
+  again.context.restoreDraft();
+  assert.deepEqual(plain(again.state.threads), [comment]);
+  assert.equal(again.state.nextThreadId, 5);
+  assert.equal(again.ui['review-comment'].value, 'Almost there');
+
+  const other = draftPage(kept, '/two/');
+  other.context.restoreDraft();
+  assert.equal(other.state.threads.length, 0);
+
+  again.context.dropDraft();
+  assert.equal(kept.size, 0);
+});
+
+test('a damaged draft leaves an empty review', () => {
+  for (const text of ['{"threads": 3', '{"threads":3}', '{"comment":"x"}', '{"threads":[null],"comment":""}', '{"threads":[{"id":1}],"comment":""}', 'null']) {
+    const {context, state, ui} = draftPage(new Map([['senpai-draft /one/', text]]));
+    context.restoreDraft();
+    assert.equal(state.threads.length, 0, text);
+    assert.equal(ui['review-comment'].value, '', text);
+  }
+});
+
+test('only old and damaged drafts are removed', () => {
+  const day = 24 * 3600 * 1000;
+  const draft = days => JSON.stringify({threads: [], comment: 'x', saved: Date.now() - days * day});
+  const kept = new Map([['senpai-draft /new/', draft(1)], ['senpai-draft /old/', draft(8)], ['senpai-draft /bad/', '{'], ['senpai-key', 'secret']]);
+  draftPage(kept).context.dropOldDrafts();
+  assert.deepEqual([...kept.keys()], ['senpai-draft /new/', 'senpai-key']);
+});
+
+test('the comments are there before the review can load or be approved', () => {
+  assert.ok(pageSource.lastIndexOf('restoreDraft();') < pageSource.indexOf('loadReview().then('));
+});
+
+test('the diff keeps the mode of a file that is not a plain one', () => {
+  const context = {};
+  vm.createContext(context);
+  vm.runInContext(pageFunction('isRepeatedHeader'), context);
+  const hides = text => context.isRepeatedHeader({type: 'meta', text});
+  assert.ok(hides('index 5c17798..34ed534') && hides('index 5c17798..34ed534 100644'));
+  assert.ok(!hides('index 5c17798..34ed534 120000') && !hides('index 5c17798..34ed534 100755'));
+});
+
+test('the header names each repository and says when only a part is reviewed', () => {
+  const context = {};
+  vm.createContext(context);
+  vm.runInContext(pageFunction('repositoryNames'), context);
+  const names = repositories => context.repositoryNames(repositories);
+  assert.equal(names([{root: '/code/shop'}]), 'shop');
+  assert.equal(names([{root: '/a/shop'}, {root: '/b/shop'}, {root: '/b/till'}]), '/a/shop · /b/shop · till');
+  assert.equal(names([{root: '/code/shop', range: {base: 'main', head: 'discount'}, paths: ['src', 'docs']}]), 'shop discount, only src, docs');
+  assert.equal(names([{root: '/code/shop', staged: ['cart.js']}]), 'shop, only the staged part of cart.js');
+});
+
+test('the diff leaves out only the header lines that repeat the file name', () => {
+  const hunk = text => line('meta', null, null, text);
+  const lines = [hunk('diff --git a/x.sh b/x.sh'), hunk('old mode 100644'), hunk('new mode 100755'), hunk('index 1..2 100644'), hunk('--- a/x.sh'),
+    hunk('+++ b/x.sh'), hunk('@@ -1 +1 @@'), line('remove', 1, null, '-- a note'), line('add', null, 1, '++ a note')];
+  const {context, ui} = page(lines);
+  for (const view of ['inline', 'split']) {
+    context.setDiffView(view);
+    const shown = ui.diff.querySelectorAll('.row').filter(row => !row.classes.has('blank')).map(row => row.querySelector('.code').textContent);
+    assert.deepEqual(shown, ['old mode 100644', 'new mode 100755', '@@ -1 +1 @@', '-- a note', '++ a note'], view);
+  }
 });

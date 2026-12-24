@@ -11,7 +11,7 @@ legal comments and all shipped binary/minified bytes are preserved.
 Versions below identify npm packages, not necessarily font design versions.
 Source links identify a verified matching publication, not an unrecorded original
 download URL. Publisher tarball integrity metadata was checked and shipped bytes
-compared to archive members; the task-list wrapper is the stated exception.
+compared to archive members; the task-list wrapper and Allo are the stated exceptions.
 
 | Shipped file | Matching package/publication | Archive member | Terms |
 | --- | --- | --- | --- |
@@ -24,18 +24,28 @@ compared to archive members; the task-list wrapper is the stated exception.
 | `fonts/source-serif-4-latin-var.woff2` | [@fontsource-variable/source-serif-4 5.0.20](https://registry.npmjs.org/%40fontsource-variable%2Fsource-serif-4/5.0.20) | `files/source-serif-4-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-source-serif-4.txt), Reserved Font Name Source |
 | `fonts/jetbrains-mono-400.woff2` | [@fontsource/jetbrains-mono 5.0.20](https://registry.npmjs.org/%40fontsource%2Fjetbrains-mono/5.0.20) | `files/jetbrains-mono-latin-400-normal.woff2` | [OFL-1.1](fonts/OFL.txt) |
 | `fonts/jetbrains-mono-700.woff2` | Same JetBrains publication | `files/jetbrains-mono-latin-700-normal.woff2` | [OFL-1.1](fonts/OFL.txt) |
-| `fonts/nunito-latin-var.woff2` | [@fontsource-variable/nunito 5.3.0](https://registry.npmjs.org/%40fontsource-variable%2Fnunito/5.3.0) | `files/nunito-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-nunito.txt) |
+| `fonts/allo-latin-var.woff2` | [Allo 1.2.5](https://allo.joshpuckett.me/downloads/Allo-1.2.5.zip) | `fonts/webfonts/AlloVariableFriendly.woff2`, reduced as described below | [OFL-1.1](fonts/OFL-allo.txt), no Reserved Font Name |
 
 Nerd-font names in CSS prefer fonts already installed on the user's system; no
-Nerd Font binary is bundled. Fonts above are redistributed unchanged with their
-names and OFL notices. Package 5.0.20 is the matching JetBrains publication;
+Nerd Font binary is bundled. Fonts above, except Allo, are redistributed
+unchanged with their names and OFL notices. Package 5.0.20 is the matching JetBrains publication;
 current latest is not used as a substitute source/version claim.
+
+Allo was reduced with fonttools 4.69.1 from an archive member with SHA-256
+`4ca1c2d0ea559d193f638f3eefdad054b1eb838866eac115465556120a351ddb`:
+
+```sh
+pyftsubset AlloVariableFriendly.woff2 --flavor=woff2 --output-file=latin.woff2 \
+  --layout-features=kern,liga,tnum,ccmp,mark,locl \
+  --unicodes=U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2190-2193,U+2212,U+2215
+fonttools varLib.instancer latin.woff2 wght=400:800 opsz=16 -o allo-latin-var.woff2
+```
 
 The task-list file preserves its existing 22-character function/return wrapper
 insertion relative to the 2.1.0 published minified build. Complete byte comparison
 found only those insertions; all other code and the banner are unchanged. This is
 a modified ISC distribution, not an assertion of byte-identical upstream content.
-No asset was upgraded or modified during public-readiness preparation.
+No other asset was upgraded or modified during public-readiness preparation.
 
 ## Bundled attribution and version limits
 
@@ -79,7 +89,7 @@ modification. They are content checks, not a security or vulnerability assessmen
 | `fonts/source-serif-4-latin-var.woff2` | `42c9a2125f752f225d8aa7b1d95075c4c6a7f91e78d521a50ae318b9ab15bd04` |
 | `fonts/jetbrains-mono-400.woff2` | `7c53386f55c866c1b4c9309c4bcf74eda10896aab3a1780b0af5cc4976e27a27` |
 | `fonts/jetbrains-mono-700.woff2` | `ed8b8f71b22bf3b6e1ec1cf9b24dd999785aae33d6256950c1f86c97e423b6ef` |
-| `fonts/nunito-latin-var.woff2` | `ba344451eab25b217a165363b1982048a5e5830a0daf36577973955a04cac793` |
+| `fonts/allo-latin-var.woff2` | `4ee0c976bf87b448fad968b027081f5e72afc8f02b296cf48def69f6a961f153` |
 
 ## Updating assets
 

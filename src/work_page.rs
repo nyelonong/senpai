@@ -23,7 +23,7 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, inbox_path: &str) {
     let nonce = os::token_urlsafe(24);
-    let body = PAGE.replace("__SENPAI_BASE__", base_path).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_NONCE__", &nonce).into_bytes();
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_NONCE__", &nonce).into_bytes();
     let policy = format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'");
     html::respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
 }

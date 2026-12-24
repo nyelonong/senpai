@@ -94,7 +94,7 @@ fn open_prints_the_address_of_the_page() {
     let sandbox = frame.header("Content-Security-Policy").expect("a policy");
     assert!(sandbox.contains("sandbox allow-scripts;") && !sandbox.contains("connect-src") && !sandbox.contains("script-src 'unsafe"), "{sandbox}");
     assert!(!text.contains("__SENPAI_"), "every placeholder is filled");
-    for name in ["vendor/markdown-it.min.js", "font/nunito-latin-var.woff2"] {
+    for name in ["vendor/markdown-it.min.js", "font/allo-latin-var.woff2"] {
         assert!(text.contains(name), "the page loads {name}");
         assert_eq!(page.get(name).status, 200, "{name}");
     }

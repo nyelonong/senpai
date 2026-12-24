@@ -41,6 +41,7 @@ const MAX_RENDERED_LINES_PER_FILE: usize = 1500;
 const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 
 const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
+const LOOK: &str = include_str!("../assets/look.css");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
 pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
@@ -53,8 +54,18 @@ const FONTS: [(&str, &[u8]); 5] = [
     ("jetbrains-mono-700.woff2", include_bytes!("../assets/fonts/jetbrains-mono-700.woff2")),
     ("inter-latin-var.woff2", include_bytes!("../assets/fonts/inter-latin-var.woff2")),
     ("source-serif-4-latin-var.woff2", include_bytes!("../assets/fonts/source-serif-4-latin-var.woff2")),
-    ("nunito-latin-var.woff2", include_bytes!("../assets/fonts/nunito-latin-var.woff2")),
+    ("allo-latin-var.woff2", include_bytes!("../assets/fonts/allo-latin-var.woff2")),
 ];
+pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
+    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_BASE__", asset_base)
+}
+
+pub(crate) fn menu(work: &str, inbox: &str) -> String {
+    format!(
+        "<nav class=\"top\" aria-label=\"Pages\"><b>senpai</b><a href=\"{work}\">Work</a><a href=\"{work}#/running\">Running</a><a href=\"{inbox}\">Inbox</a></nav>"
+    )
+}
+
 /// A bundled font by file name, for other pages served by senpai.
 pub(crate) fn font(name: &str) -> Option<&'static [u8]> {
     FONTS.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
@@ -724,7 +735,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-pub fn render_page(token: &str, mode: &str, page: u64, nonce: &str) -> Vec<u8> {
+pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu: Option<&str>) -> Vec<u8> {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -733,7 +744,8 @@ pub fn render_page(token: &str, mode: &str, page: u64, nonce: &str) -> Vec<u8> {
         .with("mode", mode)
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
         .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
-    PAGE_TEMPLATE
+    with_look(PAGE_TEMPLATE, "")
+        .replace("__SENPAI_MENU__", menu.unwrap_or_default())
         .replace("__SENPAI_NONCE__", nonce)
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
@@ -1019,7 +1031,7 @@ fn route(session: &Session, path: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request) {
+pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: Option<&str>) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
     let route = route(session, &path);
@@ -1029,7 +1041,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request) {
             Some("page") => {
                 let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = render_page(&session.token, session.mode, page, &nonce);
+                let body = render_page(&session.token, session.mode, page, &nonce, menu);
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let policy = format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'");
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
@@ -1195,7 +1207,7 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
                 match server.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(request)) => {
                         let session = Arc::clone(&session);
-                        thread::spawn(move || handle(&session, request));
+                        thread::spawn(move || handle(&session, request, None));
                     }
                     Ok(None) => {}
                     Err(_) => break,
@@ -1400,7 +1412,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = String::from_utf8(render_page("tok", "document", 3, "once")).unwrap();
+        let page = String::from_utf8(render_page("tok", "document", 3, "once", None)).unwrap();
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__SENPAI_NONCE__"));
     }

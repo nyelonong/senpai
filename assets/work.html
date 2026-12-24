@@ -5,22 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>senpai</title>
 <style>
-:root{
-  color-scheme:light dark;
-  --font:"Nunito","Segoe UI",system-ui,-apple-system,sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
-  --bg:#f6f8fc; --surface:#ffffff; --fg:#16233b; --muted:#5b6b85; --line:#c9d3e3;
-  --accent:#1352bf; --soft:#e4edfc; --ok:#1c7447; --red:#b3382f; --red-bg:#fdecec;
-}
-@media (prefers-color-scheme: dark){
-  :root{
-    --bg:#0e1626; --surface:#162136; --fg:#e6ecf7; --muted:#9aa9c2; --line:#33425e;
-    --accent:#7fa8f5; --soft:#1b2c4d; --ok:#7fd0a3; --red:#f2a19a; --red-bg:#3a1a1c;
-  }
-}
-@font-face{font-family:"Nunito";src:url("__SENPAI_BASE__font/nunito-latin-var.woff2") format("woff2");font-weight:200 1000;font-style:normal;font-display:swap}
-@font-face{font-family:"JetBrains Mono";src:url("__SENPAI_BASE__font/jetbrains-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
-*{box-sizing:border-box}
+__SENPAI_LOOK__
+:root{--soft:var(--raised);--red:var(--hot);--red-bg:var(--hot-bg)}
 [hidden]{display:none !important}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--font)}
 main{max-width:860px;margin:0 auto;padding:26px 18px 60px;overflow-wrap:anywhere}
