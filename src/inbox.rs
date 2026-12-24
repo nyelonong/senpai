@@ -39,6 +39,8 @@ const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 const IDLE_SECONDS: f64 = 600.0;
 const START_WAIT: Duration = Duration::from_secs(10);
 const TAB_ALIVE: Duration = Duration::from_secs(8);
+/// Chrome runs the timers of a background tab only once a minute.
+const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// `sockaddr_un.sun_path` holds 104 bytes on macOS, including the final NUL.
@@ -783,6 +785,7 @@ struct Inbox {
     connections: usize,
     last_activity: Instant,
     last_poll: Option<Instant>,
+    work_tab_held_since: Option<Instant>,
     next_id: u64,
 }
 
@@ -827,6 +830,21 @@ impl Service {
 
     fn keep_running(&self) {
         self.lock().last_activity = Instant::now();
+    }
+
+    fn work_page_seen(&self) {
+        let mut inbox = self.lock();
+        inbox.last_activity = Instant::now();
+        inbox.work_tab_held_since = Some(Instant::now());
+    }
+
+    fn claim_work_tab(&self) -> bool {
+        let mut inbox = self.lock();
+        let open = inbox.work_tab_held_since.is_some_and(|t| t.elapsed() < WORK_TAB_ALIVE);
+        if !open {
+            inbox.work_tab_held_since = Some(Instant::now());
+        }
+        !open
     }
 
     fn add(&self, title: PyStr, places: Vec<PyStr>, kind: Kind, limits: Limits) -> u64 {
@@ -1026,6 +1044,9 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             if browser {
                 html::open_browser(&service.url);
             }
+        }
+        "claim-work-tab" => {
+            let _ = reply(&mut writer, Object::new().with("claimed", service.claim_work_tab()));
         }
         "submit" => {
             let mode = match text_field(&message, "mode") {
@@ -1237,6 +1258,14 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
             service.keep_running();
             work_page::serve_task(request, work, task, &service.file_token);
         }
+        (tiny_http::Method::Get, ["api", "open"]) => {
+            service.work_page_seen();
+            html::respond(request, 204, Vec::new(), "text/plain");
+        }
+        (tiny_http::Method::Get, ["api", "closed"]) => {
+            service.lock().work_tab_held_since = None;
+            html::respond(request, 204, Vec::new(), "text/plain");
+        }
         (tiny_http::Method::Get, ["vendor", name]) => match html::vendor(name) {
             Some(data) => html::respond(request, 200, data.to_vec(), "text/javascript; charset=utf-8"),
             None => html::fail(request, 404, "not found"),
@@ -1312,6 +1341,7 @@ fn run_service() -> Result<()> {
             connections: 0,
             last_activity: Instant::now(),
             last_poll: None,
+            work_tab_held_since: None,
             next_id: 0,
         }),
     });
@@ -1512,7 +1542,12 @@ pub fn open_main(argv: &[PyStr]) -> i32 {
         Ok(url) => {
             print_json(Object::new().with("url", url.as_str()));
             if browser_allowed() {
-                html::open_browser(&url);
+                let claim = request(Object::new().with("op", "claim-work-tab"));
+                if claim.is_ok_and(|reply| matches!(reply.get("claimed"), Some(Value::Bool(false)))) {
+                    diag::write("senpai open: the page is already open in your browser and updates itself\n");
+                } else {
+                    html::open_browser(&url);
+                }
             }
             crate::EXIT_OK
         }

@@ -8,6 +8,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("open_prints_the_address_of_the_page", open_prints_the_address_of_the_page),
     ("open_without_any_work_creates_no_work", open_without_any_work_creates_no_work),
     ("open_refuses_arguments", open_refuses_arguments),
+    ("open_adds_no_second_tab_while_the_page_is_open", open_adds_no_second_tab_while_the_page_is_open),
     ("each_task_is_in_the_group_that_says_who_acts", each_task_is_in_the_group_that_says_who_acts),
     ("a_damaged_file_does_not_hide_the_other_tasks", a_damaged_file_does_not_hide_the_other_tasks),
     ("a_task_shows_its_sketch_and_files", a_task_shows_its_sketch_and_files),
@@ -112,6 +113,36 @@ fn open_without_any_work_creates_no_work() {
     let page = Page::open(desk, &[]);
     assert_eq!(page.works(), json!({"works": [], "waiting": 0}));
     assert!(!page.desk.root().exists());
+}
+
+fn open_adds_no_second_tab_while_the_page_is_open() {
+    let page = Page::new();
+    let bin = page.desk.tmp.path().join("bin");
+    let tabs = page.desk.tmp.path().join("tabs");
+    std::fs::create_dir(&bin).unwrap();
+    for opener in ["open", "xdg-open"] {
+        script(&bin.join(opener), &format!("#!/bin/sh\necho \"$1\" >> {}\n", shell_quote(&tabs.to_string_lossy())));
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let open = || {
+        let done = run(page.desk.command(&["open"]).env(NO_BROWSER_ENV, "0").env("PATH", &path));
+        assert_eq!((done.code, &done.json()["url"]), (EXIT_OK, &json!(page.url)), "{done:?}");
+        done.stderr
+    };
+    let count = |expected: usize| {
+        wait_for(5.0, "the tabs", || (tabs.exists() && read(&tabs).lines().count() == expected).then_some(()));
+    };
+    assert_eq!(open(), "");
+    count(1);
+    assert!(open().contains("already open"), "a tab that still loads counts");
+    assert_eq!(page.get("api/closed").status, 204);
+    assert_eq!(open(), "");
+    count(2);
+    assert_eq!(page.get("api/closed").status, 204);
+    assert_eq!(page.get("api/open").status, 204);
+    assert!(open().contains("already open"), "a tab in the background counts");
+    std::thread::sleep(Duration::from_millis(300));
+    count(2);
 }
 
 fn open_refuses_arguments() {

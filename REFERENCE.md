@@ -350,7 +350,8 @@ senpai task list
 - An attachment can be up to 20 MiB, and its content stays in the history.
 
 `senpai open` opens the page with your work and its tasks and prints
-`{"url": URL}`. `HTML_REVIEW_NO_BROWSER=1` only prints it. The page is part of the
+`{"url": URL}`. While that page is still open in a browser tab, it opens no second one
+and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address. The page is part of the
 inbox service and also fits a phone screen.
 
 - The page only reads. It shows how many tasks are done, what waits for whom, and

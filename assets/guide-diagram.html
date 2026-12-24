@@ -12,8 +12,8 @@ body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,sans-
 #canvas{overflow:auto;padding:12px;background-image:radial-gradient(var(--grid) 1px,transparent 1px);background-size:15px 15px;text-align:center}
 body.sketch{background:var(--surface)}
 body.sketch #canvas{background:none;padding:0 0 4px}
-body.sketch #canvas>svg{min-width:calc(var(--diagram-width,480px)*.6)}
 #canvas>svg{display:block;min-width:min(480px,var(--diagram-width,480px));width:auto;height:auto;margin:0 auto}
+body.sketch #canvas>svg{min-width:calc(var(--diagram-width,480px)*.6);width:min(100%,calc(var(--diagram-width,480px)*1.15));max-width:none!important}
 #trace{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:7px 10px;border-top:1px solid var(--line);background:var(--surface)}
 #trace[hidden]{display:none}
 #trace label,#status{color:var(--muted);font-size:12px}

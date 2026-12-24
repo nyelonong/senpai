@@ -262,6 +262,8 @@ The client is the installed `senpai` binary, never a script in the repository un
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
 - `verify --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.
+- `open` shows the page with the work, tasks and sketches. Run it once: an open page updates itself.
+  For the address alone, run `HTML_REVIEW_NO_BROWSER=1 senpai open`.
 - `consume --repo ROOT [--base REF [--head REF] | --pr N]` retires the approval after the commit.
 
 By default a review covers uncommitted changes against `HEAD`. `--base REF`

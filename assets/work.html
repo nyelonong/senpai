@@ -56,8 +56,14 @@ a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-of
 .head p{margin:4px 0 0;color:var(--muted)}
 .card{background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
 .card h2{margin:0;font-size:16px}
-.meta{font-size:13px;font-weight:700;color:var(--muted);margin:2px 0 12px}
-.meta .ok{color:var(--ok)}
+main.sketch{max-width:1720px;padding:20px 28px 40px}
+.sketch .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:4px 0 14px}
+.sketch .head p{margin:0}
+.sketch .head b{color:var(--accent)}
+.sketch .head .ok{color:var(--ok)}
+.parts{display:grid;gap:14px;margin-bottom:14px}
+.parts .card{margin:0;min-width:0}
+.pick{border-color:var(--accent)}
 .none{border:1.5px dashed var(--line);border-radius:10px;padding:34px 18px;text-align:center;color:var(--muted);margin:18px 0}
 .diagram{overflow-x:auto;margin:0 0 12px}
 .diagram iframe{display:block;width:100%;height:120px;border:0}
@@ -65,6 +71,7 @@ a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-of
 .text>:last-child{margin-bottom:0}
 .text ul,.text ol{padding-left:22px}
 .text h1,.text h2,.text h3{font-size:15px;margin:16px 0 6px}
+.text>:first-child{margin-top:0}
 .text table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:13.5px}
 .text td,.text th{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;overflow-wrap:normal}
 .text code{font:.86em var(--mono);background:var(--soft);padding:1px 4px;border-radius:4px}
@@ -75,8 +82,15 @@ a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-of
 .shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:8px;margin-top:4px}
 .files{list-style:none;padding:0;margin:8px 0 0}
 .files a{display:block;padding:9px 0;font-weight:700}
+@media (min-width:1000px){
+  .parts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .full{grid-column:1/-1}
+  .full .text>p{max-width:100ch}
+  .full .text>ul{columns:2;column-gap:44px}
+  .full .text>ul>li{break-inside:avoid}
+}
 @media (max-width:480px){
-  main{padding:18px 12px 48px}
+  main,main.sketch{padding:18px 12px 48px}
   .row{padding:10px 12px;gap:8px;grid-template-columns:26px minmax(0,1fr) auto}
   .card{padding:14px 12px}
 }
@@ -270,22 +284,36 @@ function markdown(tokens, env) {
   return node;
 }
 
-function sketchCard(sketch) {
-  if (!sketch) return el("p", "none", "This task has no sketch yet.");
-  const state = sketch.approved ? el("span", "ok", "Approved " + date(sketch.approved)) : "Not approved";
-  const card = el("article", "card", el("h2", "", "Sketch"),
-    el("p", "meta", state, sketch.saved ? " · saved " + date(sketch.saved * 1000) : ""));
+function sketchPart(tokens, env, title) {
+  const full = tokens.some(isDiagram);
+  const pick = /\((saran|rekomendasi|recommended|recommendation)\)/i.test(title);
+  return el("section", "card" + (full ? " full" : "") + (pick ? " pick" : ""), markdown(tokens, env));
+}
+
+function sketchParts(sketch) {
   const env = {};
-  const tokens = md.parse(sketch.text, env);
+  let tokens = md.parse(sketch.text, env);
+  if (tokens[0]?.type === "heading_open" && tokens[0].tag === "h1") tokens = tokens.slice(3);
   const drawings = tokens.filter(isDiagram);
-  if (!sketch.long || !drawings.length) {
-    card.append(markdown(tokens, env));
-    return card;
+  if (sketch.long && drawings.length) {
+    const text = el("details", "", el("summary", "", "Full text"), markdown(tokens.filter(token => !isDiagram(token)), env));
+    text.dataset.key = "full";
+    return el("div", "parts", el("section", "card full", markdown(drawings, env), text));
   }
-  const full = el("details", "", el("summary", "", "Full text"), markdown(tokens.filter(token => !isDiagram(token)), env));
-  full.dataset.key = "full";
-  card.append(markdown(drawings, env), full);
-  return card;
+  const starts = tokens.flatMap((token, i) => token.type === "heading_open" && token.tag === "h2" && token.level === 0 ? [i] : []);
+  const cuts = [...new Set([0, ...starts, tokens.length])];
+  const parts = cuts.slice(1).map((end, i) => sketchPart(tokens.slice(cuts[i], end), env, tokens[cuts[i] + 1]?.content || ""));
+  let left = null;
+  for (const part of [...parts, null]) {
+    if (part && !part.classList.contains("full")) left = left ? null : part;
+    else if (left) { left.classList.add("full"); left = null; }
+  }
+  return el("div", "parts", ...parts);
+}
+
+function sketchState(sketch) {
+  const saved = sketch.saved ? ", saved " + date(sketch.saved * 1000) : "";
+  return sketch.approved ? el("span", "ok", "Sketch approved " + date(sketch.approved) + saved) : "Sketch not approved" + saved;
 }
 
 function filesCard(files) {
@@ -304,11 +332,13 @@ function filesCard(files) {
 
 function taskView(task) {
   const reason = why(task);
+  const facts = el("p", "", el("b", "", LABELS[task.group]), " · Task " + task.id + (reason ? " · " + reason : ""));
+  if (task.sketch) facts.append(" · ", sketchState(task.sketch));
   return [
     link("back", "#" + task.work.id, "‹ " + task.work.title),
-    el("div", "head", heading(task.name), el("p", "", "Task " + task.id + " · " + LABELS[task.group] + (reason ? " · " + reason : "")),
-      task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
-    sketchCard(task.sketch),
+    el("div", "head", heading(task.name), facts,
+      task.next && !task.sketch ? el("p", "", el("b", "", "Next: "), task.next) : null),
+    task.sketch ? sketchParts(task.sketch) : el("p", "none", "This task has no sketch yet."),
     filesCard(task.files),
   ];
 }
@@ -354,6 +384,7 @@ async function refresh() {
   const first = shown.key === null;
   const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
   shown = {key, body};
+  app.parentElement.classList.toggle("sketch", Boolean(data.sketch));
   app.replaceChildren(...parts.filter(Boolean));
   app.querySelectorAll(".diagram").forEach(drawDiagram);
   for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
@@ -369,6 +400,10 @@ addEventListener("scroll", () => { if (shown.key === route().key) scrolls.set(sh
 addEventListener("hashchange", refresh);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+const tell = event => fetch(BASE + "api/" + event, {cache: "no-store", keepalive: true}).catch(() => {});
+setInterval(() => tell("open"), 3000);
+addEventListener("pageshow", () => tell("open"));
+addEventListener("pagehide", () => tell("closed"));
 refresh();
 </script>
 </body>
