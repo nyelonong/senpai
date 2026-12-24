@@ -1107,3 +1107,38 @@ test('a phone says that Face ID is maybe on when no answer comes back', async ()
   assert.match(nodes['face-problem'].textContent, /maybe on/);
   assert.equal(nodes['only-look'].textContent, 'Open senpai');
 });
+
+const palettes = name => {
+  const css = pageOf(name).match(/:root\s*\{[^}]*\}/g).slice(0, 2);
+  assert.equal(css.length, 2, name + ' has a light and a dark palette');
+  return css.map(block => Object.fromEntries([...block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{3,6})\b/g)]
+    .map(([, token, colour]) => [token, colour.length === 4 ? colour.replace(/[0-9a-f]/g, '$&$&') : colour])));
+};
+const GREYS = ['bg', 'surface', 'raised', 'sunken', 'code-bg', 'fg', 'muted', 'faint', 'line', 'line-soft', 'grid', 'tok-com'];
+
+test('every page draws its greys without a warm tint', () => {
+  for (const name of ['look.css', 'review-page.html', 'notice.html', 'phone.html', 'guide-diagram.html']) {
+    for (const palette of palettes(name)) {
+      for (const token of GREYS.filter(token => palette[token])) {
+        const [red, , blue] = palette[token].match(/[0-9a-f]{2}/g).map(part => parseInt(part, 16));
+        assert.ok(blue >= red, `${name} --${token} ${palette[token]}`);
+      }
+    }
+  }
+  for (const name of ['look.css', 'review-page.html', 'work.html', 'inbox.html']) {
+    for (const [shade, red, blue] of pageOf(name).matchAll(/rgba?\((\d+)[ ,]+\d+[ ,]+(\d+)/g)) {
+      assert.ok(Number(blue) >= Number(red), `${name} ${shade}`);
+    }
+  }
+});
+
+test('a page with its own palette uses the shared colours', () => {
+  const shared = palettes('look.css');
+  for (const name of ['notice.html', 'phone.html', 'guide-diagram.html']) {
+    palettes(name).forEach((palette, dark) => {
+      for (const [token, colour] of Object.entries(palette)) {
+        if (shared[dark][token]) assert.equal(colour, shared[dark][token], `${name} --${token}`);
+      }
+    });
+  }
+});
