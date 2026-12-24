@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::json::{self, Object, Value};
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
+use crate::running::Stopped;
 use crate::{agents, html, inbox, ledger, os, request, running};
 
 const PAGE: &str = include_str!("../assets/work.html");
@@ -61,17 +62,35 @@ pub(crate) fn serve_running(request: tiny_http::Request) {
 }
 
 pub(crate) fn serve_keep(request: tiny_http::Request, body: &[u8]) {
-    let value = std::str::from_utf8(body).ok().and_then(|text| json::loads_str(text).ok());
-    let asked = value.as_ref().and_then(Value::as_object);
-    let id = asked.and_then(|asked| asked.get("id")).and_then(Value::as_pystr);
-    let (Some(id), Some(Value::Bool(keep))) = (id, asked.and_then(|asked| asked.get("keep"))) else {
+    let Some((id, keep)) = id_and_choice(body, "keep") else {
         return html::fail(request, 400, "give the id of a program, and keep as true or false");
     };
-    match running::keep(&id.display(), *keep) {
+    match running::keep(&id, keep) {
         Ok(true) => html::respond(request, 204, Vec::new(), ""),
         Ok(false) => html::fail(request, 404, "that program does not run any more"),
         Err(error) => html::fail(request, 500, &error),
     }
+}
+
+pub(crate) fn serve_stop(request: tiny_http::Request, body: &[u8]) {
+    let Some((id, force)) = id_and_choice(body, "force") else {
+        return html::fail(request, 400, "give the id of a program, and force as true or false");
+    };
+    let ended = match running::stop(&id, force) {
+        Ok(Stopped::Ended) => Ok(true),
+        Ok(Stopped::StillRuns) => Ok(false),
+        Ok(Stopped::NotFound) => return html::fail(request, 404, "that program is not in the list any more, so nothing was stopped"),
+        Ok(Stopped::Refused(why)) => return html::fail(request, 403, &format!("nothing was stopped: {why}")),
+        Err(error) => Err(error),
+    };
+    reply(request, ended.map(|ended| Object::new().with("ended", ended)), 500);
+}
+
+fn id_and_choice(body: &[u8], choice: &str) -> Option<(String, bool)> {
+    let value = json::loads_str(std::str::from_utf8(body).ok()?).ok()?;
+    let asked = value.as_object()?;
+    let Value::Bool(choice) = asked.get(choice)? else { return None };
+    Some((asked.get("id")?.as_pystr()?.display(), *choice))
 }
 
 fn reply(request: tiny_http::Request, answer: Outcome<Object>, failure: u16) {

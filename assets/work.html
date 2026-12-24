@@ -55,9 +55,20 @@ a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid var
 div.row:hover{background:none}
 button{font:700 13px var(--font);min-height:34px;padding:0 12px;border:1.5px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);cursor:pointer}
 button:hover{background:var(--soft)}
+button:disabled{color:var(--muted);cursor:default}
+.danger{color:var(--red);border-color:var(--red)}
+.choices{display:flex;gap:8px;justify-content:flex-end}
+dialog{width:min(420px,calc(100vw - 24px));padding:18px;border:1.5px solid var(--line);border-radius:10px;background:var(--surface);color:var(--fg);overflow-wrap:anywhere}
+dialog::backdrop{background:rgb(0 0 0 / .45)}
+dialog h2{margin:0 0 6px;font-size:16px}
+dialog p{margin:0 0 16px}
 .project{margin:0 0 8px}
 .project summary{margin:0;padding:10px 14px;font-size:15px;font-weight:400;list-style:none}
 .project summary::-webkit-details-marker{display:none}
+.project details{border-top:1px solid var(--line)}
+.project details summary{color:var(--muted);font-size:13.5px}
+.project details summary::before{content:"▸ "}
+.project details[open] summary::before{content:"▾ "}
 .project .bar i{background:var(--accent)}
 .idle{margin:18px 0 0;font-weight:700;color:var(--ok)}
 .you .list{border-color:var(--accent)}
@@ -65,6 +76,8 @@ button:hover{background:var(--soft)}
 .blocked h2,.damaged h2,.red{color:var(--red)}
 .notice{display:block;background:var(--soft);border-radius:8px;padding:9px 12px;margin:0 0 16px;font-weight:700}
 .offline{color:var(--red);background:var(--red-bg)}
+.stay{position:sticky;top:8px;z-index:1}
+#offline:not([hidden])~#app .stay{position:static}
 .back{display:inline-block;padding:4px 0;font-weight:800;text-decoration:none}
 .head{margin:8px 0 18px}
 .head p{margin:4px 0 0;color:var(--muted)}
@@ -107,12 +120,14 @@ main.sketch{max-width:1720px;padding:20px 28px 40px}
   main,main.sketch{padding:18px 12px 48px}
   .row{padding:10px 12px;gap:8px;grid-template-columns:26px minmax(0,1fr) auto}
   .card{padding:14px 12px}
+  .blocked .row.act{grid-template-columns:minmax(0,1fr) auto}
+  .blocked .row.act .choices{grid-column:1/-1}
 }
 </style>
 </head>
 <body>
 <main>
-  <p class="notice offline" id="offline" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
+  <p class="notice offline stay" id="offline" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
   <div id="app"></div>
 </main>
 <script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it.min.js"></script>
@@ -344,27 +359,131 @@ function programName(program) {
 
 let runningProblem = "";
 
-async function change(action, body) {
-  runningProblem = "";
+async function send(action, body) {
   try {
     const answer = await fetch(BASE + "api/running/" + action, {method: "POST", body: JSON.stringify(body), cache: "no-store", headers: keyHeader()});
-    if (!answer.ok) runningProblem = (await answer.json()).error;
+    const said = answer.status === 204 ? {} : await answer.json();
+    return answer.ok ? said : {problem: said.error, status: answer.status};
   } catch {
-    runningProblem = "Nothing changed: the senpai service did not answer. Run senpai open and try again.";
+    return {problem: "The senpai service did not answer, so this is maybe not done. Run senpai open and look again."};
   }
-  refresh();
+}
+
+function button(text, press) {
+  const node = el("button", "", text);
+  node.type = "button";
+  node.addEventListener("click", press);
+  return node;
+}
+
+function programButton(program, action, text, press) {
+  const node = button(text, press);
+  node.dataset.key = action + " " + program.id;
+  node.setAttribute("aria-label", text + " " + programName(program));
+  return node;
 }
 
 function keepButton(program, keep) {
-  const node = el("button", "", keep ? "Keep" : "Stop keeping");
-  node.type = "button";
-  node.dataset.key = "keep " + program.id;
-  node.setAttribute("aria-label", node.textContent + " " + programName(program));
-  node.addEventListener("click", () => {
-    node.disabled = true;
-    change("keep", {id: program.id, keep});
+  return programButton(program, "keep", keep ? "Keep" : "Stop keeping", async event => {
+    event.currentTarget.disabled = true;
+    runningProblem = (await send("keep", {id: program.id, keep})).problem || "";
+    refresh();
   });
-  return node;
+}
+
+function stopButton(project, program) {
+  return program.kind === "agent" ? null : programButton(program, "stop", "Stop", () => askToStop(project, program));
+}
+
+const STOP_SECONDS = 5;
+
+function askToStop(project, program) {
+  const name = programName(program);
+  const title = el("h2", "", "Stop " + name + "?");
+  title.id = "stop-title";
+  const text = el("p", "", "Project " + project.name + ", " + owner(program) + ". It is asked to end and gets " + STOP_SECONDS + " seconds.");
+  text.setAttribute("role", "status");
+  let force = false;
+  const close = button("Cancel", () => box.close());
+  const stop = button("Stop", async () => {
+    stop.disabled = true;
+    stop.textContent = "Stopping…";
+    close.textContent = "Close";
+    runningProblem = "";
+    const wasAsked = stoppedPrograms.some(before => before.id === program.id);
+    const asked = Date.now();
+    const answer = await send("stop", {id: program.id, force});
+    const ended = answer.ended || (wasAsked && answer.status === 404);
+    if (!answer.problem) watchForRestart(project, program, asked);
+    if (ended || !box.open) {
+      if (!ended) runningProblem = answer.problem || name + " still runs: it did not end within " + STOP_SECONDS + " seconds.";
+      await refresh();
+      box.close();
+      return;
+    }
+    title.textContent = answer.problem ? name : name + " still runs";
+    if (answer.problem || force) {
+      text.textContent = answer.problem || "The forced stop did not end it within " + STOP_SECONDS + " seconds. Look again later.";
+      stop.hidden = true;
+    } else {
+      force = true;
+      text.textContent = "It did not end within " + STOP_SECONDS + " seconds. Force stop ends it at once, and it loses what it did not save.";
+      stop.textContent = "Force stop";
+      stop.className = "danger";
+      stop.disabled = false;
+    }
+    close.focus();
+    refresh();
+  });
+  const box = el("dialog", "", title, text, el("div", "choices", close, stop));
+  box.setAttribute("aria-labelledby", title.id);
+  box.addEventListener("close", () => {
+    box.remove();
+    const again = [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === "stop " + program.id);
+    (again || app.querySelector("h1"))?.focus({preventScroll: true});
+  });
+  document.body.append(box);
+  box.showModal();
+}
+
+// By default, launchd starts a program at most once every 10 seconds.
+const WATCH_SECONDS = 15;
+const WATCH_SCAN_SECONDS = 3;
+const RESTART_NOTICE_SECONDS = 300;
+let stoppedPrograms = [];
+let restarts = [];
+
+function watchForRestart(project, program, asked) {
+  const known = stoppedPrograms.find(before => before.id === program.id);
+  const before = known || {id: program.id, name: programName(program), hasPort: program.kind === "service", project: project.name, asked};
+  before.until = Date.now() + WATCH_SECONDS * 1000;
+  if (!known) stoppedPrograms.push(before);
+}
+
+function findRestarts(data) {
+  const now = Date.now();
+  const running = new Set(data.projects.flatMap(project => project.programs.map(program => program.id)));
+  restarts = restarts.filter(restart => running.has(restart.id) && now - restart.at < RESTART_NOTICE_SECONDS * 1000);
+  stoppedPrograms = stoppedPrograms.filter(before => {
+    const programs = data.projects.find(project => project.name === before.project)?.programs || [];
+    const again = programs.find(program =>
+      programName(program) === before.name && program.id !== before.id && program.started >= Math.floor(before.asked / 1000));
+    if (running.has(before.id)) return true;
+    if (again) restarts.push({...before, id: again.id, at: now});
+    if (!before.ended) before.until = now + WATCH_SECONDS * 1000;
+    before.ended = true;
+    return !again && now < before.until;
+  });
+}
+
+function restartText(restart) {
+  return restart.hasPort
+    ? restart.name + " runs again: something started it after the stop. If it was not you, find what starts it, such as launchd, and stop that."
+    : "A new " + restart.name + " started in " + restart.project + " after the stop. If it is the same program, find what starts it, such as launchd, and stop that.";
+}
+
+function owner(program) {
+  return {terminal: "from a terminal", app: "from an app"}[program.owner] || (program.owner ? "started by " + program.owner : "no owner");
 }
 
 function checkRow(project, program) {
@@ -372,14 +491,21 @@ function checkRow(project, program) {
     (program.quiet === null ? "no report since its start " + age(program.minutes) + " ago" : "no report for " + age(program.quiet)) : age(program.minutes);
   return el("div", "row act", el("span", "", el("span", "name", programName(program)),
     el("span", "why", [project.name, quiet, size(program.memory)].join(" · "))),
-    el("span", "tag red", "▲ " + CHECKS[program.check]), keepButton(program, true));
+    el("span", "tag red", "▲ " + CHECKS[program.check]), el("span", "choices", keepButton(program, true), stopButton(project, program)));
 }
 
-function programRow(program) {
-  const owner = {terminal: "from a terminal", app: "from an app"}[program.owner] || (program.owner ? "started by " + program.owner : "no owner");
-  const why = [owner, age(program.minutes), program.kept ? "kept" : ""].filter(Boolean).join(" · ");
-  return el("div", program.kept ? "row act" : "row wide", el("span", "", el("span", "name", programName(program)), el("span", "why", why)),
-    el("span", "tag quiet", size(program.memory)), program.kept ? keepButton(program, false) : null);
+function programRow(project, program) {
+  const why = [owner(program), age(program.minutes), program.kept ? "kept" : ""].filter(Boolean).join(" · ");
+  const buttons = program.check ? [] : [program.kept ? keepButton(program, false) : null, stopButton(project, program)].filter(Boolean);
+  return el("div", buttons.length ? "row act" : "row wide", el("span", "", el("span", "name", programName(program)), el("span", "why", why)),
+    el("span", "tag quiet", size(program.memory)), buttons.length ? el("span", "choices", ...buttons) : null);
+}
+
+function smallPrograms(project, programs) {
+  const node = el("details", "", el("summary", "", count(programs.length, "program") + " without a port"),
+    ...programs.map(program => programRow(project, program)));
+  node.dataset.key = "small " + project.name;
+  return node;
 }
 
 function projectPart(project, most) {
@@ -391,13 +517,14 @@ function projectPart(project, most) {
   const node = el("details", "list project",
     el("summary", "row wide", el("span", "", el("span", "name", project.name), el("span", "why", counts.filter(Boolean).join(" · "))),
       el("span", "tag quiet", size(project.memory)), el("span", "bar", memory)),
-    ...project.programs.filter(program => !small.includes(program)).map(programRow),
-    small.length ? el("div", "row wide", el("span", "why", count(small.length, "program") + " without a port")) : null);
+    ...project.programs.filter(program => !small.includes(program)).map(program => programRow(project, program)),
+    small.length ? smallPrograms(project, small) : null);
   node.dataset.key = "project " + project.name;
   return node;
 }
 
 function runningView(data) {
+  findRestarts(data);
   const checks = data.projects.flatMap(project => project.programs.filter(program => program.check).map(program => [project, program]));
   checks.sort(([, a], [, b]) => b.minutes - a.minutes);
   const memory = data.projects.reduce((sum, project) => sum + project.memory, 0);
@@ -405,10 +532,11 @@ function runningView(data) {
   title.classList.add("total");
   const time = new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
   const most = Math.max(1, ...data.projects.map(project => project.memory));
-  const problemText = runningProblem ? el("p", "notice offline", runningProblem) : null;
-  if (problemText) problemText.setAttribute("role", "alert");
+  const notices = [runningProblem, ...restarts.map(restartText)].filter(Boolean).map(text => el("p", "notice offline", text));
+  const alerts = notices.length ? el("div", "stay", ...notices) : null;
+  if (alerts) alerts.setAttribute("role", "alert");
   return [
-    places(), problemText, title,
+    places(), alerts, title,
     el("p", "count", "in " + (count(data.projects.length, "project") || "0 projects") + " on this computer · checked at " + time),
     checks.length ? el("section", "blocked", el("h2", "", "Look at these", el("span", "", String(checks.length))),
       el("div", "list", ...checks.map(([project, program]) => checkRow(project, program)))) : el("p", "idle", "Nothing here needs a check."),
@@ -552,7 +680,7 @@ function pause() {
 }
 const scrolls = new Map();
 let scanned = 0;
-const isScanFresh = () => route().isRunning && Date.now() - scanned < SCAN_SECONDS * 1000;
+const isScanFresh = () => route().isRunning && Date.now() - scanned < (stoppedPrograms.some(before => Date.now() < before.until) ? WATCH_SCAN_SECONDS : SCAN_SECONDS) * 1000;
 
 async function refresh() {
   const mine = ++turn;

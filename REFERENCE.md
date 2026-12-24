@@ -459,7 +459,15 @@ the services with their ports, their age and the memory they use. It needs macOS
 - **Keep** takes the mark away, and **Stop keeping** in the list of the project brings it back. A
   service is kept by its name, ports and project, so also after a restart. An agent or a program
   without a port is kept until it ends. The list is `kept.json` in the senpai folder.
-- senpai stops no program. Programs in containers are not in the list.
+- **Stop** asks a program to end (`SIGTERM`), after you confirm its name, ports and project. If it
+  still runs after 5 seconds, **Force stop** ends it at once (`SIGKILL`); that is always a second click.
+- senpai stops exactly the process that you saw: when its number belongs to another program by now,
+  nothing is stopped. It stops no agent session, no program with an agent session inside, and not its
+  own service. An agent that [the hooks above](#the-agents-that-run-now) do not know is a program like others.
+- For 15 seconds after a stop the page looks every 3 seconds, and it tells you when something, such
+  as `launchd`, started the program again. A program without a port is known only by its name, so
+  that message can be about another one.
+- Programs in containers are not in the list.
 
 ### An address that stays the same
 

@@ -117,7 +117,8 @@ work:
 
 **Running** on the page of `senpai open` shows the agents and services that run in your projects,
 with their memory, on macOS. It marks a service whose terminal is closed and an agent session that
-is quiet for 3 days. senpai looks only while you have it open, and stops nothing.
+is quiet for 3 days. **Stop** asks a program to end, after you confirm it. senpai looks only while
+you have the page open, and never stops an agent session.
 See [REFERENCE.md](REFERENCE.md#the-programs-that-run-now).
 
 ## An address to bookmark

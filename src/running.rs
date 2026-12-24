@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::agents::{self, Reports, SHELLS};
 use crate::config::Config;
@@ -15,6 +15,7 @@ const KEPT: &str = "kept.json";
 const DAY_SECONDS: u64 = 24 * 60 * 60;
 const HELPER_SECONDS: u64 = 60 * 60;
 const FIRST_PROCESS: u32 = 1;
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default)]
 struct Program {
@@ -95,6 +96,7 @@ impl Programs {
             Some((pid, program))
         };
         let mut programs = Self(process::ids_of_this_user()?.into_iter().filter_map(read).collect());
+        programs.skip_other_users(process::parent);
         programs.share_projects();
         for (pid, program) in programs.0.iter_mut().filter(|(_, program)| program.project.is_some()) {
             program.ports = process::listening_ports(*pid);
@@ -102,6 +104,17 @@ impl Programs {
         }
         programs.drop_inherited_ports();
         Some(programs)
+    }
+
+    /// Some terminals start each shell through `login`, which belongs to root and
+    /// so is not in the list. Without this step an agent in that shell seems to
+    /// run outside its terminal.
+    fn skip_other_users(&mut self, parent_of: impl Fn(u32) -> Option<u32>) {
+        let listed = self.0.keys().copied().collect::<HashSet<_>>();
+        for program in self.0.values_mut() {
+            let mut line = std::iter::successors(Some(program.parent), |pid| parent_of(*pid)).take(listed.len());
+            program.parent = line.find(|pid| listed.contains(pid)).unwrap_or(program.parent);
+        }
     }
 
     fn ancestors(&self, pid: u32) -> impl Iterator<Item = (u32, &Program)> {
@@ -153,6 +166,19 @@ impl Programs {
         let (top, program) = line().last()?;
         let is_app = top != pid && !program.is_shell() && program.project.is_none();
         (program.parent != FIRST_PROCESS || is_app).then_some(Owner::App)
+    }
+
+    fn why_not_stop(&self, pid: u32) -> Option<&'static str> {
+        let is_below = |other: u32| self.ancestors(other).any(|(above, _)| above == pid);
+        if pid == std::process::id() {
+            Some("this program is the senpai service that shows the page; senpai serve --stop ends it")
+        } else if self.0.get(&pid)?.agent.is_some() {
+            Some("this is an agent session, and its work can be lost; end it in its own terminal")
+        } else if self.0.iter().any(|(other, program)| program.agent.is_some() && is_below(*other)) {
+            Some("an agent session runs inside this program, and its work can be lost; end that session first")
+        } else {
+            None
+        }
     }
 
     fn memory_by_program(&self) -> BTreeMap<u32, u64> {
@@ -213,6 +239,7 @@ fn projects(programs: &Programs, rules: &Rules) -> Vec<Value> {
             .with("kind", program.kind())
             .with("ports", program.ports.iter().map(|port| Value::Int((*port).into())).collect::<Vec<_>>())
             .with("minutes", Value::Int((rules.now.saturating_sub(program.started) / 60).into()))
+            .with("started", Value::Int(program.started.into()))
             .with("quiet", quiet.unwrap_or(Value::Null))
             .with("memory", Value::Int(memory.into()))
             .with("owner", owner.map(|owner| owner.name().to_string()))
@@ -294,6 +321,39 @@ pub(crate) fn keep(id: &str, keep: bool) -> Outcome<bool> {
     Ok(true)
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Stopped {
+    Ended,
+    StillRuns,
+    NotFound,
+    Refused(&'static str),
+}
+
+pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
+    let programs = read_programs(&agents::reports()?)?;
+    let shown = programs.memory_by_program();
+    let Some(pid) = shown.into_keys().find(|pid| programs.0[pid].id == id) else { return Ok(Stopped::NotFound) };
+    if let Some(why) = programs.why_not_stop(pid) {
+        return Ok(Stopped::Refused(why));
+    }
+    // The system can give the number to another program while the list is read.
+    if agents::is_running(id) != Some(true) {
+        return Ok(Stopped::NotFound);
+    }
+    let sent = if force { process::kill(pid) } else { process::ask_to_end(pid) };
+    let deadline = Instant::now() + STOP_WAIT;
+    while agents::is_running(id) == Some(true) {
+        if let Err(error) = &sent {
+            return Err(format!("unable to stop the program: {error}"));
+        }
+        if Instant::now() >= deadline {
+            return Ok(Stopped::StillRuns);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(Stopped::Ended)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +432,29 @@ mod tests {
     fn projects_with_the_same_folder_name_show_the_folder_above() {
         let all = ["/a/shop", "/b/shop", "/b/books"].map(Path::new);
         assert_eq!(all.map(|project| shortest_name(project, &all)), ["a/shop", "b/shop", "books"]);
+    }
+
+    #[test]
+    fn a_program_with_an_agent_inside_and_senpai_itself_are_not_stopped() {
+        let own = std::process::id();
+        let mut found = programs(&[(2, 1, "script", None, SHOP, &[]), (3, 2, "sh", None, SHOP, &[]), (4, 3, "claude", None, SHOP, &[]), (5, 4, "node", None, SHOP, &[80])]);
+        found.0.insert(own, Program { parent: 1, ..Program::default() });
+        let refused = [2, 4, 5, own].map(|pid| found.why_not_stop(pid).is_some());
+        assert_eq!(refused, [true, true, false, true], "an agent can start a service, and the service can end");
+    }
+
+    #[test]
+    fn a_terminal_is_found_behind_a_login_of_root() {
+        let mut found = programs(&[
+            (2, 1, "terminal", None, SHOP, &[]),
+            (4, 3, "zsh", Some(7), None, &[]),
+            (5, 4, "claude", Some(7), SHOP, &[]),
+            (7, 6, "node", None, SHOP, &[80]),
+        ]);
+        assert_eq!(found.why_not_stop(2), None);
+        found.skip_other_users(|pid| HashMap::from([(3, 2), (6, 1), (1, 0)]).get(&pid).copied());
+        assert!(found.why_not_stop(2).is_some());
+        assert_eq!(found.0[&7].parent, 6, "a program that root started still has an owner");
     }
 
     #[test]

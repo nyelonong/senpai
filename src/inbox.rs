@@ -1370,6 +1370,10 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             Ok(body) => work_page::serve_keep(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
+        (tiny_http::Method::Post, ["api", "running", "stop"]) => match read_answer(&mut request) {
+            Ok(body) => work_page::serve_stop(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
         (tiny_http::Method::Post, ["api", "answer"]) => {
             let body = match read_answer(&mut request) {
                 Ok(body) => body,

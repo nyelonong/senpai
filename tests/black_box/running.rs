@@ -13,6 +13,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_wrong_keep_request_changes_nothing", macos::a_wrong_keep_request_changes_nothing),
     ("a_damaged_list_of_kept_programs_is_not_replaced", macos::a_damaged_list_of_kept_programs_is_not_replaced),
     ("an_agent_without_a_report_for_days_is_marked", macos::an_agent_without_a_report_for_days_is_marked),
+    ("a_program_with_an_owner_ends_when_asked", macos::a_program_with_an_owner_ends_when_asked),
+    ("a_program_that_ignores_the_question_ends_only_by_force", macos::a_program_that_ignores_the_question_ends_only_by_force),
+    ("an_agent_is_never_stopped", macos::an_agent_is_never_stopped),
+    ("a_wrong_stop_request_stops_nothing", macos::a_wrong_stop_request_stops_nothing),
     ("the_list_shows_no_command_line", macos::the_list_shows_no_command_line),
 ];
 
@@ -54,7 +58,7 @@ mod macos {
 
     use super::*;
 
-    const LISTEN: &str = r#"use IO::Socket::INET; use POSIX; $SIG{HUP} = "IGNORE"; POSIX::setsid() if $ENV{ALONE};
+    const LISTEN: &str = r#"use IO::Socket::INET; use POSIX; $SIG{HUP} = "IGNORE"; $SIG{TERM} = "IGNORE" if $ENV{DEAF}; POSIX::setsid() if $ENV{ALONE};
         my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => $ENV{PORT} || 0, ReuseAddr => 1) or die $! unless $ENV{NO_PORT};
         open(my $f, ">", "$ENV{SAID}.part"); print $f "$$ ", ($s ? $s->sockport : 0), "\n"; close $f; rename "$ENV{SAID}.part", $ENV{SAID}; sleep 120"#;
 
@@ -114,6 +118,10 @@ mod macos {
         fn keep(&self, program: &Value, keep: bool) {
             let answer = post(&format!("{}api/running/keep", self.base), &json!({"id": program["id"], "keep": keep}));
             assert_eq!(answer.status, 204, "{}", answer.text());
+        }
+
+        fn stop(&self, program: &Value, force: bool) -> Response {
+            post(&format!("{}api/running/stop", self.base), &json!({"id": program["id"], "force": force}))
         }
 
         fn said(&self) -> PathBuf {
@@ -249,6 +257,67 @@ mod macos {
             write(&running.desk.home().join("agents").join(shown["id"].as_str().unwrap()), &report.to_string());
             assert_eq!(running.only(&shop)["check"], expected, "{config:?} {days}");
         }
+    }
+
+    pub fn a_program_with_an_owner_ends_when_asked() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let _agent = running.start_agent(&shop, r#"/usr/bin/perl -e "$0" & wait; sleep 60; :"#);
+        let _service = Program::from(&running.desk.tmp.path().join("said"));
+        let shown = running.programs(&shop);
+        let service = shown.iter().find(|program| program["kind"] == json!("service")).unwrap();
+        assert_eq!(service["owner"], json!("Claude Code"));
+        let answer = running.stop(service, false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        let left = running.programs(&shop);
+        assert!(left.iter().all(|program| program["id"] != service["id"]), "{left:?}");
+        assert!(left.iter().any(|program| program["kind"] == json!("agent")), "the agent still runs: {left:?}");
+        assert_eq!(running.stop(service, false).status, 404, "it ended before");
+    }
+
+    pub fn a_program_that_ignores_the_question_ends_only_by_force() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let _service = running.start_alone(&shop, &[("DEAF", "1")]);
+        let shown = running.only(&shop);
+        let answer = running.stop(&shown, false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": false})));
+        assert_eq!(running.only(&shop)["id"], shown["id"]);
+        let answer = running.stop(&shown, true);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        assert!(running.programs(&shop).is_empty());
+    }
+
+    pub fn an_agent_is_never_stopped() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let _agent = running.start_agent(&shop, "sleep 60; :");
+        let find = || running.programs(&shop).into_iter().find(|program| program["kind"] == json!("agent"));
+        let agent = wait_for(5.0, "the agent", find);
+        for force in [false, true] {
+            let refused = running.stop(&agent, force);
+            assert_eq!(refused.status, 403, "{}", refused.text());
+            assert!(refused.text().contains("agent"), "{}", refused.text());
+        }
+        assert_eq!(find().map(|program| program["id"].clone()), Some(agent["id"].clone()));
+    }
+
+    pub fn a_wrong_stop_request_stops_nothing() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let _service = running.start_alone(&shop, &[]);
+        let id = running.only(&shop)["id"].as_str().unwrap().to_string();
+        let (pid, started) = id.split_once('-').unwrap();
+        let earlier = format!("{pid}-{}", started.parse::<u64>().unwrap() - 1);
+        for force in [false, true] {
+            assert_eq!(running.stop(&json!({"id": earlier}), force).status, 404, "another program had this number before");
+        }
+        let url = format!("{}api/running/stop", running.base);
+        for wrong in [json!({}), json!([]), json!({"id": id}), json!({"id": id, "force": "yes"}), json!({"id": pid, "force": 1})] {
+            assert_eq!(post(&url, &wrong).status, 400, "{wrong}");
+        }
+        assert_eq!(get(&url).status, 404);
+        assert_eq!(running.only(&shop)["id"], json!(id));
     }
 
     pub fn the_list_shows_no_command_line() {

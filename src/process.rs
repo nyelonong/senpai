@@ -42,6 +42,21 @@ fn parse_stat(text: &str) -> Option<Process> {
     Some(Process { parent: fields.get(1)?.parse().ok()?, terminal, started: fields.get(19)?.parse().ok()?, name })
 }
 
+pub(crate) fn ask_to_end(pid: u32) -> std::io::Result<()> {
+    signal(pid, libc::SIGTERM)
+}
+
+pub(crate) fn kill(pid: u32) -> std::io::Result<()> {
+    signal(pid, libc::SIGKILL)
+}
+
+fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    // Zero and negative numbers name whole groups of processes.
+    let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0).ok_or(std::io::ErrorKind::InvalidInput)?;
+    // SAFETY: the call takes no pointer.
+    if unsafe { libc::kill(pid, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 pub(crate) use details::*;
 
 #[cfg(target_os = "macos")]
@@ -105,6 +120,18 @@ mod details {
         };
         let path = info.pvi_cdir.vip_path.as_flattened().iter().map(|c| *c as u8).take_while(|c| *c != 0).collect::<Vec<_>>();
         (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(&path)))
+    }
+
+    /// Works for the processes of every user, unlike `find`.
+    pub(crate) fn parent(pid: u32) -> Option<u32> {
+        const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+        // `struct proc_bsdshortinfo` of <sys/proc_info.h>: 16 numbers of 4
+        // bytes, of which the second is the parent.
+        let mut info = [0u32; 16];
+        let size = size_of_val(&info) as libc::c_int;
+        // SAFETY: the system writes at most `size` bytes to `info`.
+        let written = unsafe { libc::proc_pidinfo(pid as libc::c_int, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+        (written == size).then_some(info[1])
     }
 
     /// The memory that Activity Monitor shows, in bytes.
@@ -177,6 +204,12 @@ mod details {
         }
 
         #[test]
+        fn the_parent_is_found_for_a_process_of_root_too() {
+            assert_eq!(parent(std::process::id()), Some(std::os::unix::process::parent_id()));
+            assert_eq!(parent(1), Some(0));
+        }
+
+        #[test]
         fn only_listening_ports_are_found() {
             let four = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let six = std::net::TcpListener::bind("[::1]:0").unwrap();
@@ -199,6 +232,10 @@ mod details {
     }
 
     pub(crate) fn folder(_: u32) -> Option<PathBuf> {
+        None
+    }
+
+    pub(crate) fn parent(_: u32) -> Option<u32> {
         None
     }
 

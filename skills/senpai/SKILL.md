@@ -93,7 +93,8 @@ its task and whether it needs the user; the task is the one that `senpai session
 REFERENCE.md of senpai has the settings. They change how the user's agents run, so ask first.
 
 **Running** on the same page shows the user which programs run in each project and which have no
-owner any more. A mark there is no permission to stop a program: ask the user first.
+owner any more. The user can stop a program there. A mark is no permission for you to stop it: ask
+the user first.
 
 # Review
 
