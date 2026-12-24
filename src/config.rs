@@ -39,7 +39,17 @@ pub struct WorkRules {
     pub close_questions: Vec<String>,
 }
 
-const OLD_SESSION_DAYS: u64 = 3;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunningRules {
+    pub old_session_days: u64,
+    pub left_on_days: u64,
+}
+
+impl Default for RunningRules {
+    fn default() -> Self {
+        Self { old_session_days: 3, left_on_days: 1 }
+    }
+}
 
 #[derive(Debug, Default)]
 struct Settings {
@@ -47,7 +57,7 @@ struct Settings {
     checks: Vec<Check>,
     require_review: Option<bool>,
     work: WorkRules,
-    old_session_days: Option<u64>,
+    running: RunningRules,
     has_senpai: bool,
 }
 
@@ -95,8 +105,8 @@ impl Config {
         Ok(Self::global_settings()?.work)
     }
 
-    pub fn old_session_days() -> Result<u64> {
-        Ok(Self::global_settings()?.old_session_days.unwrap_or(OLD_SESSION_DAYS))
+    pub fn running_rules() -> Result<RunningRules> {
+        Ok(Self::global_settings()?.running)
     }
 
     fn global_settings() -> Result<Settings> {
@@ -345,9 +355,15 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         if kind != ConfigKind::Global {
             return Err("running is allowed only in the global config".into());
         }
-        let days = section(running, "running", &["old_session_days"])?.get("old_session_days");
-        let number = |value: &Value| value.as_int().and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0);
-        settings.old_session_days = days.map(|value| number(value).ok_or("running.old_session_days must be a number from 1")).transpose()?;
+        let running = section(running, "running", &["old_session_days", "left_on_days"])?;
+        let days = |name: &str, standard| match running.get(name) {
+            None => Ok(standard),
+            Some(value) => value.as_int().and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0).ok_or(format!("running.{name} must be a number from 1")),
+        };
+        settings.running = RunningRules {
+            old_session_days: days("old_session_days", settings.running.old_session_days)?,
+            left_on_days: days("left_on_days", settings.running.left_on_days)?,
+        };
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -421,11 +437,12 @@ mod tests {
     }
 
     #[test]
-    fn the_days_of_an_old_session_belong_to_the_global_config() {
+    fn the_days_of_the_running_programs_belong_to_the_global_config() {
         let text = "running:\n  old_session_days: 5\n";
-        assert_eq!(parsed(text, ConfigKind::Global).unwrap().old_session_days, Some(5));
+        assert_eq!(parsed(text, ConfigKind::Global).unwrap().running, RunningRules { old_session_days: 5, left_on_days: 1 });
+        assert_eq!(parsed("running:\n  left_on_days: 2\n", ConfigKind::Global).unwrap().running, RunningRules { old_session_days: 3, left_on_days: 2 });
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
-        for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  days: 5\n"] {
+        for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  left_on_days: soon\n", "running:\n  days: 5\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("running"), "{bad}");
         }
     }
@@ -547,7 +564,7 @@ empty_tool:
                 checks: Vec::new(),
                 require_review: None,
                 work: WorkRules::default(),
-                old_session_days: None,
+                running: RunningRules::default(),
                 has_senpai: true,
             },
             home: Some(real(&base)),

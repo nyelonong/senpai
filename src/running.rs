@@ -7,14 +7,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::agents::{self, Reports, SHELLS};
 use crate::config::Config;
+use crate::containers::{self, Container};
+use crate::simulators::Shutdown;
 use crate::json::{self, Object, Value};
 use crate::work::{failed, main_checkout, Outcome};
-use crate::{inbox, os, process};
+use crate::{inbox, os, process, simulators};
 
 const KEPT: &str = "kept.json";
 const DAY_SECONDS: u64 = 24 * 60 * 60;
 const HELPER_SECONDS: u64 = 60 * 60;
 const FIRST_PROCESS: u32 = 1;
+const NO_PROJECT: &str = "Not in a project";
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default)]
@@ -29,6 +32,7 @@ struct Program {
     project: Option<PathBuf>,
     ports: Vec<u16>,
     memory: u64,
+    simulator: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +59,7 @@ impl Program {
 
     fn kind(&self) -> &'static str {
         match self.agent {
+            _ if self.simulator.is_some() => "simulator",
             Some(_) => "agent",
             None if self.ports.is_empty() => "other",
             None => "service",
@@ -62,6 +67,9 @@ impl Program {
     }
 
     fn kept_as(&self) -> String {
+        if let Some(device) = &self.simulator {
+            return format!("simulator {device}");
+        }
         match (&self.project, self.kind()) {
             (Some(project), "service") => format!("{} {:?} {}", self.name, self.ports, project.display()),
             _ => self.id.clone(),
@@ -73,9 +81,8 @@ struct Programs(BTreeMap<u32, Program>);
 
 impl Programs {
     fn read(reports: &Reports) -> Option<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut projects = HashMap::new();
-        let mut project_of = |folder: PathBuf| projects.entry(folder).or_insert_with_key(|folder| project(folder, home.as_deref())).clone();
+        let mut project_of = |folder: PathBuf| projects.entry(folder).or_insert_with_key(|folder| project(folder)).clone();
         let read = |pid| {
             let found = process::find(pid)?;
             let [file, title] = process::names(pid).unwrap_or_else(|| [found.name.clone(), String::new()]);
@@ -83,6 +90,7 @@ impl Programs {
             let report = reports.get(&id);
             let agent = report.map(|report| report.agent).or_else(|| agents::name_of(&file)).or_else(|| agents::name_of(&title));
             let program = Program {
+                simulator: (file == simulators::PROGRAM).then(|| process::simulated_device(pid)).flatten(),
                 id,
                 parent: found.parent,
                 name: file,
@@ -103,7 +111,17 @@ impl Programs {
             program.memory = process::memory(*pid);
         }
         programs.drop_inherited_ports();
+        programs.measure_simulators();
         Some(programs)
+    }
+
+    fn measure_simulators(&mut self) {
+        let simulators = self.0.iter().filter(|(_, program)| program.simulator.is_some()).map(|(pid, _)| *pid).collect::<Vec<_>>();
+        for simulator in simulators {
+            let is_inside = |pid: u32| pid == simulator || self.ancestors(pid).any(|(above, _)| above == simulator);
+            let memory = self.0.keys().filter(|pid| is_inside(**pid)).map(|pid| process::memory(*pid)).sum();
+            self.0.entry(simulator).and_modify(|program| program.memory = memory);
+        }
     }
 
     /// Some terminals start each shell through `login`, which belongs to root and
@@ -135,7 +153,7 @@ impl Programs {
         let hosts = self.terminal_hosts();
         let project = |pid: u32| {
             let own = self.0.get(&pid).map(|program| (pid, program));
-            let mut line = own.into_iter().chain(self.ancestors(pid)).take_while(|(pid, _)| !hosts.contains(pid));
+            let mut line = own.into_iter().chain(self.ancestors(pid)).take_while(|(pid, program)| !hosts.contains(pid) && program.simulator.is_none());
             line.find_map(|(_, program)| program.project.clone())
         };
         let projects = self.0.keys().map(|pid| project(*pid)).collect::<Vec<_>>();
@@ -198,14 +216,16 @@ impl Programs {
     }
 }
 
-fn project(folder: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    folder.ancestors().find(|dir| dir.join(".git").exists()).filter(|root| Some(*root) != home)?;
+fn project(folder: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    folder.ancestors().find(|dir| dir.join(".git").exists()).filter(|root| Some(*root) != home.as_deref())?;
     Some(main_checkout(folder))
 }
 
 struct Rules {
     kept: Vec<String>,
     old_session_seconds: u64,
+    left_on_seconds: u64,
     has_reports: bool,
     now: u64,
 }
@@ -223,42 +243,154 @@ impl Rules {
             _ => None,
         }
     }
+
+    /// Docker and Xcode do not say who started a container or a simulator, so
+    /// its age is the only sign.
+    fn check_left_on(&self, kept_as: &String, started: u64) -> Option<&'static str> {
+        (!self.kept.contains(kept_as) && self.now.saturating_sub(started) >= self.left_on_seconds).then_some("left-on")
+    }
 }
 
-fn projects(programs: &Programs, rules: &Rules) -> Vec<Value> {
+struct Row {
+    project: Option<PathBuf>,
+    id: String,
+    name: String,
+    container: Option<String>,
+    kind: &'static str,
+    image: Option<String>,
+    ports: Vec<u16>,
+    started: u64,
+    last_report: Option<u64>,
+    memory: u64,
+    owner: Option<Owner>,
+    check: Option<&'static str>,
+    is_kept: bool,
+    is_deleted_on_stop: bool,
+}
+
+impl Row {
+    fn into_value(self, now: u64) -> Value {
+        let minutes = |since: u64| Value::Int((now.saturating_sub(since) / 60).into());
+        Value::Object(
+            Object::new()
+                .with("id", self.id)
+                .with("name", self.name)
+                .with("container", self.container)
+                .with("kind", self.kind)
+                .with("image", self.image)
+                .with("ports", self.ports.into_iter().map(|port| Value::Int(port.into())).collect::<Vec<_>>())
+                .with("minutes", minutes(self.started))
+                .with("started", Value::Int(self.started.into()))
+                .with("quiet", self.last_report.map(minutes))
+                .with("memory", Value::Int(self.memory.into()))
+                .with("owner", self.owner.map(|owner| owner.name().to_string()))
+                .with("check", self.check.map(str::to_string))
+                .with("kept", self.is_kept)
+                .with("deleted", self.is_deleted_on_stop),
+        )
+    }
+}
+
+fn program_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
     let hosts = programs.terminal_hosts();
-    let mut projects: BTreeMap<&Path, Vec<(u64, Object)>> = BTreeMap::new();
-    for (pid, memory) in programs.memory_by_program() {
+    let row = |(pid, memory): (u32, u64)| {
         let program = &programs.0[&pid];
-        let Some(project) = program.project.as_deref() else { continue };
         let owner = programs.owner(pid, &hosts);
-        let quiet = program.last_report.map(|at| Value::Int((rules.now.saturating_sub(at) / 60).into()));
-        let value = Object::new()
-            .with("id", program.id.as_str())
-            .with("name", program.agent.unwrap_or(&program.name))
-            .with("kind", program.kind())
-            .with("ports", program.ports.iter().map(|port| Value::Int((*port).into())).collect::<Vec<_>>())
-            .with("minutes", Value::Int((rules.now.saturating_sub(program.started) / 60).into()))
-            .with("started", Value::Int(program.started.into()))
-            .with("quiet", quiet.unwrap_or(Value::Null))
-            .with("memory", Value::Int(memory.into()))
-            .with("owner", owner.map(|owner| owner.name().to_string()))
-            .with("check", rules.check(program, owner).map(str::to_string))
-            .with("kept", rules.kept.contains(&program.kept_as()));
-        projects.entry(project).or_default().push((memory, value));
+        Row {
+            project: program.project.clone(),
+            id: program.id.clone(),
+            name: program.agent.unwrap_or(&program.name).to_string(),
+            container: None,
+            kind: program.kind(),
+            image: None,
+            ports: program.ports.clone(),
+            started: program.started,
+            last_report: program.last_report,
+            memory,
+            owner,
+            check: rules.check(program, owner),
+            is_kept: rules.kept.contains(&program.kept_as()),
+            is_deleted_on_stop: false,
+        }
+    };
+    programs.memory_by_program().into_iter().map(row).collect()
+}
+
+fn simulator_rows(programs: &Programs, rules: &Rules) -> Vec<Row> {
+    let simulators = programs.0.values().filter_map(|program| Some((program, program.simulator.as_ref()?))).collect::<Vec<_>>();
+    if simulators.is_empty() {
+        return Vec::new();
+    }
+    let names = simulators::names_by_device();
+    let row = |(program, device): (&Program, &String)| Row {
+        project: None,
+        id: program.id.clone(),
+        name: names.get(device).map_or("Simulator", String::as_str).to_string(),
+        container: None,
+        kind: "simulator",
+        image: None,
+        ports: Vec::new(),
+        started: program.started,
+        last_report: None,
+        memory: program.memory,
+        owner: None,
+        check: rules.check_left_on(&program.kept_as(), program.started),
+        is_kept: rules.kept.contains(&program.kept_as()),
+        is_deleted_on_stop: false,
+    };
+    simulators.into_iter().map(row).collect()
+}
+
+fn container_project(container: &Container) -> Option<PathBuf> {
+    let folder = container.folder.as_ref()?;
+    project(&folder.canonicalize().unwrap_or_else(|_| folder.clone()))
+}
+
+/// Compose gives a container a new id each time it creates it, but the same name.
+fn container_kept_as(container: &Container) -> String {
+    let project = container_project(container).unwrap_or_default();
+    format!("container {} {}", container.name, project.display())
+}
+
+fn container_row(container: Container, rules: &Rules) -> Row {
+    let kept_as = container_kept_as(&container);
+    let project = container_project(&container);
+    Row {
+        id: container.id(),
+        check: rules.check_left_on(&kept_as, container.started),
+        is_kept: rules.kept.contains(&kept_as),
+        name: container.service.filter(|_| project.is_some()).unwrap_or_else(|| container.name.clone()),
+        project,
+        container: Some(container.name),
+        kind: "container",
+        image: Some(container.image),
+        ports: container.ports,
+        started: container.started,
+        last_report: None,
+        memory: container.memory,
+        owner: None,
+        is_deleted_on_stop: container.is_deleted_on_stop,
+    }
+}
+
+fn projects(rows: Vec<Row>, now: u64) -> Vec<Value> {
+    let mut projects: BTreeMap<Option<PathBuf>, Vec<Row>> = BTreeMap::new();
+    for row in rows {
+        projects.entry(row.project.clone()).or_default().push(row);
     }
     let mut projects = projects
         .into_iter()
-        .map(|(project, mut programs)| {
-            programs.sort_by_key(|(memory, _)| std::cmp::Reverse(*memory));
-            (programs.iter().map(|(memory, _)| memory).sum::<u64>(), project, programs)
+        .map(|(project, mut rows)| {
+            rows.sort_by_key(|row| std::cmp::Reverse(row.memory));
+            (rows.iter().map(|row| row.memory).sum::<u64>(), project, rows)
         })
         .collect::<Vec<_>>();
-    projects.sort_by_key(|(memory, ..)| std::cmp::Reverse(*memory));
-    let paths = projects.iter().map(|(_, project, _)| *project).collect::<Vec<_>>();
-    let value = |(memory, project, programs): (u64, &Path, Vec<(u64, Object)>)| {
-        let name = shortest_name(project, &paths);
-        let programs = programs.into_iter().map(|(_, program)| Value::Object(program)).collect::<Vec<_>>();
+    projects.sort_by_key(|(memory, project, _)| (project.is_none(), std::cmp::Reverse(*memory)));
+    let paths = projects.iter().filter_map(|(_, project, _)| project.clone()).collect::<Vec<_>>();
+    let paths = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let value = |(memory, project, rows): (u64, Option<PathBuf>, Vec<Row>)| {
+        let name = project.map_or(NO_PROJECT.to_string(), |project| shortest_name(&project, &paths));
+        let programs = rows.into_iter().map(|row| row.into_value(now)).collect::<Vec<_>>();
         Value::Object(Object::new().with("name", name).with("memory", Value::Int(memory.into())).with("programs", programs))
     };
     projects.into_iter().map(value).collect()
@@ -278,14 +410,20 @@ fn read_programs(reports: &Reports) -> Outcome<Programs> {
 pub(crate) fn list() -> Outcome<Object> {
     let reports = agents::reports()?;
     let programs = read_programs(&reports)?;
-    let days = Config::old_session_days().map_err(|e| e.message())?;
+    let config = Config::running_rules().map_err(|e| e.message())?;
     let rules = Rules {
         kept: read_kept(&kept_path()?).unwrap_or_default(),
-        old_session_seconds: days.saturating_mul(DAY_SECONDS),
+        old_session_seconds: config.old_session_days.saturating_mul(DAY_SECONDS),
+        left_on_seconds: config.left_on_days.saturating_mul(DAY_SECONDS),
         has_reports: !reports.is_empty(),
         now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs()),
     };
-    Ok(Object::new().with("projects", projects(&programs, &rules)))
+    let mut rows = program_rows(&programs, &rules);
+    rows.extend(simulator_rows(&programs, &rules));
+    let listing = containers::list();
+    rows.extend(listing.containers.into_iter().map(|container| container_row(container, &rules)));
+    let problems = listing.problems.iter().map(|problem| Value::str(problem)).collect::<Vec<_>>();
+    Ok(Object::new().with("projects", projects(rows, rules.now)).with("problems", problems))
 }
 
 fn kept_path() -> Outcome<PathBuf> {
@@ -303,11 +441,20 @@ fn read_kept(path: &Path) -> Outcome<Vec<String>> {
     names.ok_or_else(|| format!("{} is damaged; repair it, or delete it to keep nothing", path.display()))
 }
 
+fn name_to_keep(id: &str) -> Outcome<Option<String>> {
+    if containers::is_id(id) {
+        let listing = containers::list();
+        let name = listing.containers.iter().find(|container| container.id() == id).map(container_kept_as);
+        return if name.is_none() && !listing.problems.is_empty() { Err(listing.problems.join(" ")) } else { Ok(name) };
+    }
+    let programs = read_programs(&agents::reports()?)?;
+    let is_shown = |program: &&Program| program.id == id && (program.project.is_some() || program.simulator.is_some());
+    Ok(programs.0.values().find(is_shown).map(Program::kept_as))
+}
+
 pub(crate) fn keep(id: &str, keep: bool) -> Outcome<bool> {
     static WRITER: Mutex<()> = Mutex::new(());
-    let programs = read_programs(&agents::reports()?)?;
-    let Some(program) = programs.0.values().find(|program| program.id == id && program.project.is_some()) else { return Ok(false) };
-    let name = program.kept_as();
+    let Some(name) = name_to_keep(id)? else { return Ok(false) };
     let _writer = WRITER.lock().map_err(|e| e.to_string())?;
     let path = kept_path()?;
     let mut kept = read_kept(&path)?;
@@ -330,7 +477,20 @@ pub(crate) enum Stopped {
 }
 
 pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
+    if containers::is_id(id) {
+        return Ok(match containers::stop(id, force, STOP_WAIT)? {
+            None => Stopped::NotFound,
+            Some(true) => Stopped::Ended,
+            Some(false) => Stopped::StillRuns,
+        });
+    }
     let programs = read_programs(&agents::reports()?)?;
+    if let Some(device) = programs.0.values().find(|program| program.id == id).and_then(|program| program.simulator.as_ref()) {
+        let mut shutdown = Shutdown::start(device)?;
+        let stopped = wait_for_end(id, || shutdown.failure());
+        shutdown.finish_alone();
+        return stopped;
+    }
     let shown = programs.memory_by_program();
     let Some(pid) = shown.into_keys().find(|pid| programs.0[pid].id == id) else { return Ok(Stopped::NotFound) };
     if let Some(why) = programs.why_not_stop(pid) {
@@ -341,10 +501,15 @@ pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
         return Ok(Stopped::NotFound);
     }
     let sent = if force { process::kill(pid) } else { process::ask_to_end(pid) };
+    wait_for_end(id, || sent.as_ref().err().map(|error| format!("unable to stop the program: {error}")))
+}
+
+fn wait_for_end(id: &str, mut failure: impl FnMut() -> Option<String>) -> Outcome<Stopped> {
     let deadline = Instant::now() + STOP_WAIT;
     while agents::is_running(id) == Some(true) {
-        if let Err(error) = &sent {
-            return Err(format!("unable to stop the program: {error}"));
+        if let Some(error) = failure() {
+            // It can end between the two questions, and `simctl` fails for a simulator that is off.
+            return if agents::is_running(id) == Some(true) { Err(error) } else { Ok(Stopped::Ended) };
         }
         if Instant::now() >= deadline {
             return Ok(Stopped::StillRuns);
@@ -358,9 +523,9 @@ pub(crate) fn stop(id: &str, force: bool) -> Outcome<Stopped> {
 mod tests {
     use super::*;
 
-    type Row<'a> = (u32, u32, &'a str, Option<u32>, Option<&'a str>, &'a [u16]);
+    type Listed<'a> = (u32, u32, &'a str, Option<u32>, Option<&'a str>, &'a [u16]);
 
-    fn programs(rows: &[Row]) -> Programs {
+    fn programs(rows: &[Listed]) -> Programs {
         let mut programs = Programs(
             rows.iter()
                 .map(|(pid, parent, name, terminal, project, ports)| {
@@ -371,6 +536,7 @@ mod tests {
                         agent: agents::name_of(name),
                         terminal: *terminal,
                         project: project.map(PathBuf::from),
+                        simulator: (*name == simulators::PROGRAM).then(|| "A".to_string()),
                         ports: ports.to_vec(),
                         memory: 1 << pid,
                         ..Program::default()
@@ -390,6 +556,7 @@ mod tests {
     }
 
     const SHOP: Option<&str> = Some("/shop");
+    const RULES: Rules = Rules { kept: Vec::new(), old_session_seconds: 1, left_on_seconds: 1, has_reports: true, now: 0 };
 
     #[test]
     fn a_service_below_a_program_without_owner_has_none_too() {
@@ -465,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_silent_session_is_marked_only_when_agents_report() {
-        let rules = |has_reports| Rules { kept: Vec::new(), old_session_seconds: 100, has_reports, now: 1000 };
+        let rules = |has_reports| Rules { old_session_seconds: 100, has_reports, now: 1000, ..RULES };
         let session = |started, last_report| Program { agent: Some("Pi"), started, last_report, ..Program::default() };
         let check = |has_reports, program| rules(has_reports).check(&program, Some(Owner::Terminal));
         assert_eq!(check(true, session(900, None)), Some("old-session"));
@@ -477,8 +644,44 @@ mod tests {
 
     #[test]
     fn a_helper_without_a_port_gets_an_hour() {
-        let rules = Rules { kept: Vec::new(), old_session_seconds: 1, has_reports: true, now: HELPER_SECONDS + 1 };
+        let rules = Rules { now: HELPER_SECONDS + 1, ..RULES };
         let check = |started, ports: &[u16]| rules.check(&Program { started, ports: ports.to_vec(), ..Program::default() }, None);
         assert_eq!((check(1, &[]), check(2, &[]), check(2, &[80])), (Some("no-owner"), None, Some("no-owner")));
+    }
+
+    #[test]
+    fn a_simulator_is_not_in_the_project_of_what_started_it() {
+        let found = programs(&[(2, 1, "claude", Some(1), SHOP, &[]), (3, 2, "launchd_sim", None, None, &[]), (4, 3, "app", None, None, &[])]);
+        assert_eq!(found.memory_by_program(), BTreeMap::from([(2, 1 << 2)]));
+    }
+
+    #[test]
+    fn what_is_left_on_is_marked_from_the_limit_on() {
+        let rules = Rules { kept: vec!["container db /shop".to_string()], left_on_seconds: 100, now: 1000, ..RULES };
+        let check = |kept_as: &str, started| rules.check_left_on(&kept_as.to_string(), started);
+        assert_eq!((check("simulator A", 900), check("simulator A", 901), check("container db /shop", 1)), (Some("left-on"), None, None));
+    }
+
+    #[test]
+    fn what_has_no_project_comes_last() {
+        let row = |project: Option<&str>, memory| Row {
+            project: project.map(PathBuf::from),
+            id: String::new(),
+            name: String::new(),
+            container: None,
+            kind: "container",
+            image: None,
+            ports: Vec::new(),
+            started: 0,
+            last_report: None,
+            memory,
+            owner: None,
+            check: None,
+            is_kept: false,
+            is_deleted_on_stop: false,
+        };
+        let projects = projects(vec![row(None, 9), row(SHOP, 1), row(Some("/books"), 2)], 0);
+        let names = projects.iter().map(|project| project.get("name").and_then(Value::as_pystr).unwrap().display()).collect::<Vec<_>>();
+        assert_eq!(names, ["books", "shop", NO_PROJECT]);
     }
 }

@@ -92,8 +92,8 @@ them yourself. The page lists each running agent whose settings call `report`, w
 its task and whether it needs the user; the task is the one that `senpai session set` recorded.
 REFERENCE.md of senpai has the settings. They change how the user's agents run, so ask first.
 
-**Running** on the same page shows the user which programs run in each project and which have no
-owner any more. The user can stop a program there. A mark is no permission for you to stop it: ask
+**Running** on the same page shows the user which programs, containers and simulators run, and which
+look forgotten. The user can stop one there. A mark is no permission for you to stop it: ask
 the user first.
 
 # Review

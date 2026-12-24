@@ -5,8 +5,8 @@
 //! Every test gets its own directory and passes environment variables to the
 //! processes it starts; no test changes its own process environment, so tests
 //! can run in parallel. Each command starts from this process's environment
-//! with the inbox, Rex, Tern, terminal-browser and the browser switched off, so no
-//! test touches the person's real inbox or panes, or opens a tab.
+//! with the inbox, Rex, Tern, terminal-browser, Docker and the browser switched off,
+//! so no test touches the person's real inbox, panes or containers, or opens a tab.
 
 #![allow(dead_code)]
 
@@ -48,6 +48,7 @@ pub const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 pub const REX_ENV: [&str; 2] = ["REX_SESSION", "REX_BLOCK"];
 pub const TERN_ENV: &str = "TERN_PANE";
+pub const DOCKER_ENV: &str = "DOCKER_HOST";
 
 /// Git settings that keep the person's configuration out of every test.
 pub const GIT_ENV: [(&str, &str); 7] = [
@@ -74,6 +75,7 @@ pub fn isolate(command: &mut Command) -> &mut Command {
         command.env_remove(name);
     }
     command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(NO_BROWSER_ENV, "1").env(CONFIG_ENV, "/dev/null");
+    command.env(DOCKER_ENV, "unix:///nonexistent/docker.sock");
     for (name, value) in GIT_ENV {
         command.env(name, value);
     }

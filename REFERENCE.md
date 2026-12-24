@@ -446,18 +446,21 @@ project, and click the name of a column to sort by it. It needs macOS for now.
 - The page gets the name of a program and its ports, never its arguments, because they can hold a
   password.
 
-**Look forgotten** lists two kinds of program, and **Why** gives the reason:
+**Look forgotten** lists what you may have forgotten, and **Why** gives the reason:
 
 - **No owner**: a program whose terminal, app or agent has ended. One without a port gets an
   hour first, because browsers and tests leave small helpers that end by themselves. A service that `launchd` runs in such a folder looks
   the same to senpai, so use **Keep** for it.
+- **Left on**: a container or a simulator that is on for 1 day or more. Nothing records who started
+  it, so its age is the only sign.
 - **No report**: an agent that sent no report for 3 days; without any report its start counts.
   It needs [the hooks above](#the-agents-that-run-now); give them to each kind of agent that you use,
-  or one without them is marked 3 days after its start. Another number goes into the global config:
+  or one without them is marked 3 days after its start. Other limits go into the global config:
 
   ```yaml
   running:
     old_session_days: 7
+    left_on_days: 2
   ```
 
 - **Keep** moves a program to **In use**, and **Stop keeping** there brings it back. A
@@ -471,7 +474,21 @@ project, and click the name of a column to sort by it. It needs macOS for now.
 - For 15 seconds after a stop the page looks every 3 seconds, and it tells you when something, such
   as `launchd`, started the program again. A program without a port is known only by its name, so
   that message can be about another one.
-- Programs in containers are not in the list.
+
+**Containers** come from the Docker that the `docker` command uses, through its socket on this
+computer (`DOCKER_HOST`, else the current context). A Docker on another computer is not asked.
+
+- A container belongs to the repository of its Compose file, and shows the name of its service.
+  Others are **Not in a project**. The memory is the number that `docker stats` shows.
+- **Keep** knows a container by its project and its name, so also after Compose creates it again.
+- **Stop** uses the stop signal of the container. Docker keeps the container and its data, except
+  for one that was started with `--rm`; the question before the stop says so.
+- senpai does not look inside a container, so an agent session in one is not known and not protected.
+- Without Docker, or when it is off, the list has no containers. When Docker gives an error, the
+  page shows it, and names a container that it could not read.
+
+**Simulators** are those of Xcode. senpai calls `xcrun simctl` only while one is on. **Stop** shuts
+the simulator down and has no **Force stop**; **Keep** knows it by its device.
 
 ### An address that stays the same
 

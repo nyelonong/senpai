@@ -231,6 +231,26 @@ pub fn utc_timestamp() -> String {
     )
 }
 
+pub fn parse_utc(text: &str) -> Option<u64> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |text: &str, mark| text.split(mark).map(|part| part.parse::<i64>().ok()).collect::<Option<Vec<_>>>();
+    let ([year, month, day], [hour, minute, second]) = (numbers(date, '-')?.try_into().ok()?, numbers(time.split('.').next()?, ':')?.try_into().ok()?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -302,6 +322,17 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_is_read_back_from_its_text() {
+        for (text, seconds) in [("1970-01-01T00:00:00Z", 0), ("2024-02-29T23:59:59.844721503Z", 1_709_251_199), ("2026-12-22T07:58:03Z", 1_797_926_283)] {
+            assert_eq!(parse_utc(text), Some(seconds), "{text}");
+        }
+        assert!(parse_utc(&utc_timestamp()).is_some());
+        for wrong in ["", "2026-12-22", "2026-12-22T07:58:03", "2026-13-22T07:58:03Z", "0001-01-01T00:00:00Z"] {
+            assert_eq!(parse_utc(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn normpath_matches_python() {

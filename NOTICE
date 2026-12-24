@@ -22,6 +22,12 @@ the font design version. Allo is a modified copy of its version 1.2.5: it holds
 only Latin characters, weights 400 to 800 and one optical size.
 See assets/PROVENANCE.md for actual files, source links and SHA-256 hashes.
 
+LOGOS
+
+assets/logos.json holds shapes from Simple Icons 16.41.0 (CC0 1.0 Universal).
+CC0 covers the drawings, not the trademarks: each logo belongs to its owner and
+is used only to name that product.
+
 BUNDLED CODE AND NOTICE SCOPE
 
 Mermaid's matching published source map identifies 70 package/version pairs.

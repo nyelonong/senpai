@@ -18,6 +18,15 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_agent_is_never_stopped", macos::an_agent_is_never_stopped),
     ("a_wrong_stop_request_stops_nothing", macos::a_wrong_stop_request_stops_nothing),
     ("the_list_shows_no_command_line", macos::the_list_shows_no_command_line),
+    ("a_container_is_in_the_project_of_its_compose_file", macos::a_container_is_in_the_project_of_its_compose_file),
+    ("a_container_left_on_is_marked_until_it_is_kept", macos::a_container_left_on_is_marked_until_it_is_kept),
+    ("a_container_ends_when_docker_is_asked", macos::a_container_ends_when_docker_is_asked),
+    ("a_container_that_ignores_the_question_ends_only_by_force", macos::a_container_that_ignores_the_question_ends_only_by_force),
+    ("the_list_works_when_docker_does_not", macos::the_list_works_when_docker_does_not),
+    ("a_container_that_docker_cannot_describe_is_not_reported_as_ended", macos::a_container_that_docker_cannot_describe_is_not_reported_as_ended),
+    ("containers_of_one_service_are_told_apart", macos::containers_of_one_service_are_told_apart),
+    ("a_simulator_shuts_down_through_simctl", macos::a_simulator_shuts_down_through_simctl),
+    ("a_simulator_that_simctl_cannot_shut_down_is_an_error", macos::a_simulator_that_simctl_cannot_shut_down_is_an_error),
 ];
 
 struct Running {
@@ -27,9 +36,15 @@ struct Running {
 
 impl Running {
     fn new(config: &str) -> Self {
+        Self::with(config, |_, _| ())
+    }
+
+    fn with(config: &str, prepare: impl FnOnce(&Desk, &mut std::process::Command)) -> Self {
         let desk = Desk::new();
         desk.configure(config);
-        let page = desk.ok(&["open"])["url"].as_str().unwrap().to_string();
+        let mut open = desk.command(&["open"]);
+        prepare(&desk, &mut open);
+        let page = run(&mut open).json()["url"].as_str().unwrap().to_string();
         Self { desk, base: page.strip_suffix("work/").unwrap().to_string() }
     }
 
@@ -53,8 +68,11 @@ fn the_list_says_that_it_needs_macos() {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -326,5 +344,287 @@ mod macos {
         let _service = running.start_alone(&shop, &[]);
         assert_eq!(running.programs(&shop).len(), 1);
         assert!(!running.answer().text().contains("secret-password"));
+    }
+
+    const DAY: u64 = 86400;
+
+    fn days_ago(days: u64) -> String {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - days * DAY;
+        let done = run(Command::new("/bin/date").args(["-u", "-r", &at.to_string(), "+%Y-%m-%dT%H:%M:%S.844721503Z"]));
+        done.stdout.trim().to_string()
+    }
+
+    #[derive(Clone)]
+    struct Container {
+        id: &'static str,
+        name: &'static str,
+        compose: Option<(&'static str, PathBuf)>,
+        started: String,
+        is_deaf: bool,
+        is_broken: bool,
+    }
+
+    impl Container {
+        fn new(id: &'static str, name: &'static str, compose: Option<(&'static str, &Path)>, days: u64) -> Self {
+            Self { id, name, compose: compose.map(|(service, folder)| (service, folder.to_path_buf())), started: days_ago(days), is_deaf: false, is_broken: false }
+        }
+
+        fn listed(&self) -> Value {
+            let labels = self.compose.as_ref().map_or(json!({}), |(service, folder)| {
+                json!({"com.docker.compose.service": service, "com.docker.compose.project.working_dir": folder})
+            });
+            let port = |ip: &str| json!({"IP": ip, "PrivatePort": 5432, "PublicPort": 15432, "Type": "tcp"});
+            json!({"Id": self.id, "Names": [format!("/{}", self.name)], "Image": "registry.example/shop/postgres:15-alpine", "Labels": labels,
+                "Ports": [port("0.0.0.0"), {"PrivatePort": 9009, "Type": "tcp"}, port("::")], "State": "running"})
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Docker {
+        containers: Arc<Mutex<Vec<Container>>>,
+        orders: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Docker {
+        fn start(&self, folder: &Path) -> String {
+            let socket = folder.join("docker.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let docker = self.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let docker = docker.clone();
+                    std::thread::spawn(move || docker.serve(stream.unwrap()));
+                }
+            });
+            format!("unix://{}", socket.display())
+        }
+
+        fn set(&self, containers: &[Container]) {
+            *self.containers.lock().unwrap() = containers.to_vec();
+        }
+
+        fn orders(&self) -> Vec<String> {
+            self.orders.lock().unwrap().clone()
+        }
+
+        fn serve(&self, mut stream: UnixStream) {
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            let first = lines.next().unwrap_or_default();
+            let target = first.rsplit_once(' ').map_or("", |(target, _)| target).to_string();
+            lines.take_while(|line| !line.is_empty()).for_each(drop);
+            let (status, body) = self.answer(&target);
+            let _ = write!(stream, "HTTP/1.1 {status} Answer\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
+        }
+
+        fn answer(&self, target: &str) -> (u16, String) {
+            if target == "GET /containers/json" {
+                let listed = self.containers.lock().unwrap().iter().map(Container::listed).collect::<Vec<_>>();
+                return (200, json!(listed).to_string());
+            }
+            let known = self.containers.lock().unwrap().iter().find(|container| target.contains(&format!("/containers/{}/", container.id))).cloned();
+            let Some(container) = known else { return (404, json!({"message": "No such container"}).to_string()) };
+            if container.is_broken {
+                return (500, json!({"message": "driver failed"}).to_string());
+            }
+            if target.starts_with("POST ") {
+                self.orders.lock().unwrap().push(target.to_string());
+                while container.is_deaf && target.contains("/stop") {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                self.containers.lock().unwrap().retain(|other| other.id != container.id);
+                return (204, String::new());
+            }
+            let stats = json!({"memory_stats": {"usage": 5000, "stats": {"inactive_file": 1000}}});
+            let details = json!({"State": {"StartedAt": container.started, "Running": true}, "HostConfig": {"AutoRemove": container.compose.is_none()},
+                "Config": {"Env": ["PASSWORD=secret-password"]}});
+            (200, if target.contains("/stats") { stats } else { details }.to_string())
+        }
+    }
+
+    impl Running {
+        fn with_docker(config: &str, docker: &Docker) -> Self {
+            Self::with(config, |desk, open| {
+                open.env(DOCKER_ENV, docker.start(desk.tmp.path()));
+            })
+        }
+
+        fn named(&self, name: &str) -> Option<Value> {
+            let answer = self.answer().json();
+            let outside = answer["projects"].as_array().unwrap().iter().find(|project| project["name"] == json!("Not in a project"))?.clone();
+            outside["programs"].as_array().unwrap().iter().find(|program| program["name"] == json!(name)).cloned()
+        }
+    }
+
+    pub fn a_container_is_in_the_project_of_its_compose_file() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        docker.set(&[Container::new("a1", "shop-db-1", Some(("db", &shop)), 0), Container::new("b2", "quiet_fox", None, 0)]);
+        let shown = running.only(&shop);
+        for (key, expected) in [
+            ("name", json!("db")), ("container", json!("shop-db-1")), ("kind", json!("container")), ("image", json!("postgres")), ("ports", json!([15432])),
+            ("memory", json!(4000)), ("owner", Value::Null), ("check", Value::Null), ("kept", json!(false)), ("deleted", json!(false)),
+        ] {
+            assert_eq!(shown[key], expected, "{key}: {shown}");
+        }
+        assert_eq!(running.named("quiet_fox").unwrap()["deleted"], json!(true));
+        let answer = running.answer();
+        assert_eq!(answer.json()["problems"], json!([]));
+        assert!(!answer.text().contains("secret-password"));
+    }
+
+    pub fn a_container_left_on_is_marked_until_it_is_kept() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        let db = |id| Container::new(id, "shop-db-1", Some(("db", &shop)), 2);
+        docker.set(&[db("a1"), Container::new("b2", "shop-web-1", Some(("web", &shop)), 2)]);
+        let find = |name: &str| running.programs(&shop).into_iter().find(|program| program["name"] == json!(name)).unwrap();
+        assert_eq!(find("db")["check"], json!("left-on"));
+        running.keep(&find("db"), true);
+        docker.set(&[db("c3"), Container::new("b2", "shop-web-1", Some(("web", &shop)), 2)]);
+        assert_eq!((&find("db")["check"], &find("db")["kept"]), (&Value::Null, &json!(true)), "it was created again");
+        assert_eq!(find("web")["check"], json!("left-on"));
+        running.keep(&find("db"), false);
+        assert_eq!(find("db")["check"], json!("left-on"));
+
+        let patient = Running::with_docker("running:\n  left_on_days: 3\n", &docker);
+        let shown = patient.programs(&shop);
+        assert!(shown.len() == 2 && shown.iter().all(|program| program["check"].is_null()), "{shown:?}");
+    }
+
+    pub fn a_container_ends_when_docker_is_asked() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        docker.set(&[Container::new("a1", "shop-db-1", Some(("db", &shop)), 1)]);
+        let before = running.only(&shop);
+        docker.set(&[Container::new("a1", "shop-db-1", Some(("db", &shop)), 0)]);
+        assert_eq!(running.stop(&before, false).status, 404, "it started again after the page showed it");
+        assert_eq!(docker.orders(), [""; 0]);
+        let answer = running.stop(&running.only(&shop), false);
+        assert_eq!((answer.status, answer.json()), (200, json!({"ended": true})));
+        assert_eq!(docker.orders(), ["POST /containers/a1/stop?t=-1"]);
+        assert!(running.programs(&shop).is_empty());
+    }
+
+    pub fn a_container_that_ignores_the_question_ends_only_by_force() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        docker.set(&[Container { is_deaf: true, ..Container::new("a1", "shop-db-1", Some(("db", &shop)), 0) }]);
+        let shown = running.only(&shop);
+        assert_eq!(running.stop(&shown, false).json(), json!({"ended": false}));
+        assert_eq!(running.stop(&shown, true).json(), json!({"ended": true}));
+        assert_eq!(docker.orders(), ["POST /containers/a1/stop?t=-1", "POST /containers/a1/kill"]);
+    }
+
+    pub fn the_list_works_when_docker_does_not() {
+        let running = Running::new("");
+        let shop = running.project("shop");
+        let _service = running.start_alone(&shop, &[]);
+        assert_eq!(running.only(&shop)["kind"], json!("service"));
+        assert_eq!(running.answer().json()["problems"], json!([]), "a computer without Docker has no problem");
+
+        let confused = Running::with("", |desk, open| {
+            let socket = desk.tmp.path().join("docker.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            std::thread::spawn(move || listener.incoming().for_each(|stream| drop(stream.unwrap().write_all(b"HTTP/1.0 500 Error\r\n\r\n{\"message\": \"no space\"}"))));
+            open.env(DOCKER_ENV, format!("unix://{}", socket.display()));
+        });
+        assert_eq!(confused.programs(&shop).len(), 1);
+        let problems = confused.answer().json()["problems"].to_string();
+        assert!(problems.contains("Docker") && problems.contains("no space"), "{problems}");
+    }
+
+    pub fn a_container_that_docker_cannot_describe_is_not_reported_as_ended() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        let db = Container::new("a1", "shop-db-1", Some(("db", &shop)), 0);
+        docker.set(std::slice::from_ref(&db));
+        let shown = running.only(&shop);
+        docker.set(&[Container { is_broken: true, ..db }]);
+        let problems = running.answer().json()["problems"].to_string();
+        assert!(problems.contains("shop-db-1") && problems.contains("driver failed"), "{problems}");
+        for force in [false, true] {
+            let answer = running.stop(&shown, force);
+            assert_eq!(answer.status, 500, "{}", answer.text());
+        }
+        docker.set(&[]);
+        assert_eq!(running.stop(&shown, false).status, 404);
+        assert_eq!(running.stop(&json!({"id": "container-a1/../b2-1"}), false).status, 404);
+        std::fs::remove_file(running.desk.tmp.path().join("docker.sock")).unwrap();
+        assert_eq!(running.stop(&shown, true).status, 500, "without Docker the end is not known");
+    }
+
+    pub fn containers_of_one_service_are_told_apart() {
+        let docker = Docker::default();
+        let running = Running::with_docker("", &docker);
+        let shop = running.project("shop");
+        let link = running.desk.tmp.path().join("link");
+        std::os::unix::fs::symlink(&shop, &link).unwrap();
+        docker.set(&[Container::new("a1", "one-db-1", Some(("db", &shop)), 2), Container::new("b2", "two-db-1", Some(("db", &link)), 2),
+            Container::new("c3", "three-db-1", Some(("db", running.desk.tmp.path())), 2)]);
+        let find = |name: &str| running.programs(&shop).into_iter().find(|program| program["container"] == json!(name)).unwrap();
+        running.keep(&find("one-db-1"), true);
+        assert_eq!((&find("one-db-1")["kept"], &find("two-db-1")["kept"]), (&json!(true), &json!(false)));
+        assert_eq!(find("two-db-1")["check"], json!("left-on"));
+        assert!(running.named("three-db-1").is_some(), "no project says which db it is");
+    }
+
+    struct Simulator {
+        running: Running,
+        process: Ended,
+        name: String,
+    }
+
+    impl Simulator {
+        fn boot(device: &str, shutdown: &str) -> Self {
+            let device = format!("{device}-{}", std::process::id());
+            let name = format!("Phone {device}");
+            let running = Running::with("", |desk, open| {
+                let bin = desk.tmp.path().join("bin");
+                let list = json!({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-3": [{"udid": device, "name": name, "state": "Booted"}]}});
+                let body = format!("#!/bin/sh\nPID=$(/bin/cat {})\ncase \"$*\" in\n  'simctl list devices booted -j') echo {} ;;\n  'simctl shutdown {device}') {shutdown} ;;\n  *) exit 9 ;;\nesac\n",
+                    shell_quote(&desk.tmp.path().join("pid").to_string_lossy()), shell_quote(&list.to_string()));
+                script(&bin.join("xcrun"), &body);
+                open.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+            });
+            let folder = running.desk.tmp.path();
+            let program = folder.join("launchd_sim");
+            std::os::unix::fs::symlink("/bin/bash", &program).unwrap();
+            let boot = folder.join(format!("Devices/{device}/data/boot.sh"));
+            write(&boot, "sleep 60; :");
+            let process = Ended(spawn(isolate(Command::new(program).arg(&boot).current_dir("/"))));
+            write(&folder.join("pid"), &process.0.id().to_string());
+            Self { running, process, name: format!("{name}, iOS 27.3") }
+        }
+
+        fn shown(&self) -> Value {
+            wait_for(5.0, "the simulator", || self.running.named(&self.name))
+        }
+    }
+
+    pub fn a_simulator_shuts_down_through_simctl() {
+        let simulator = Simulator::boot("DEVICE", "/bin/kill -9 $PID");
+        let shown = simulator.shown();
+        assert_eq!((&shown["kind"], &shown["owner"], &shown["check"]), (&json!("simulator"), &Value::Null, &Value::Null));
+        assert!(shown["memory"].as_u64().unwrap() > 0);
+        simulator.running.keep(&shown, true);
+        assert_eq!(simulator.shown()["kept"], json!(true));
+        let Simulator { running, mut process, name } = simulator;
+        let reaper = std::thread::spawn(move || process.0.wait());
+        assert_eq!(running.stop(&shown, false).json(), json!({"ended": true}));
+        reaper.join().unwrap().unwrap();
+        assert!(running.named(&name).is_none());
+    }
+
+    pub fn a_simulator_that_simctl_cannot_shut_down_is_an_error() {
+        let simulator = Simulator::boot("STUCK", "exit 72");
+        let answer = simulator.running.stop(&simulator.shown(), false);
+        assert_eq!(answer.status, 500, "{}", answer.text());
+        assert!(answer.text().contains("simctl"), "{}", answer.text());
+        simulator.shown();
     }
 }

@@ -64,8 +64,6 @@ mod details {
     use std::ffi::OsStr;
     use std::mem::{size_of, zeroed};
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
-
     use super::PathBuf;
 
     const ARG_MAX: usize = 1024 * 1024;
@@ -175,18 +173,36 @@ mod details {
     /// The names of the program file and of the title that the process gave
     /// itself. The arguments can hold a password, so they are not returned.
     pub(crate) fn names(pid: u32) -> Option<[String; 2]> {
-        let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
-        // A smaller buffer gets the end of the text, without the names.
-        let mut text = vec![0u8; ARG_MAX];
-        let mut size = text.len();
-        // SAFETY: the system writes at most `size` bytes to `text`.
-        let done = unsafe { libc::sysctl(query.as_mut_ptr(), 3, text.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0) };
-        let text = text.get(size_of::<libc::c_int>()..size).filter(|_| done == 0)?;
-        let mut parts = text.split(|byte| *byte == 0).filter(|part| !part.is_empty());
-        let mut name = || Some(Path::new(OsStr::from_bytes(parts.next()?)).file_name()?.to_string_lossy().into_owned());
-        let file = name()?;
-        let title = name().unwrap_or_default();
-        Some([file, title])
+        let line = CommandLine::read(pid)?;
+        let name = |path: &PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
+        Some([name(&line.program)?, line.title.as_ref().and_then(name).unwrap_or_default()])
+    }
+
+    /// The device of a `launchd_sim`, whose first argument is a file in the folder of the device.
+    pub(crate) fn simulated_device(pid: u32) -> Option<String> {
+        let file = CommandLine::read(pid)?.first_argument?;
+        let mut parts = file.iter().skip_while(|part| *part != "Devices");
+        Some(parts.nth(1)?.to_string_lossy().into_owned())
+    }
+
+    struct CommandLine {
+        program: PathBuf,
+        title: Option<PathBuf>,
+        first_argument: Option<PathBuf>,
+    }
+
+    impl CommandLine {
+        fn read(pid: u32) -> Option<Self> {
+            let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+            // A smaller buffer gets the end of the text, without the names.
+            let mut text = vec![0u8; ARG_MAX];
+            let mut size = text.len();
+            // SAFETY: the system writes at most `size` bytes to `text`.
+            let done = unsafe { libc::sysctl(query.as_mut_ptr(), 3, text.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0) };
+            let text = text.get(size_of::<libc::c_int>()..size).filter(|_| done == 0)?;
+            let mut parts = text.split(|byte| *byte == 0).filter(|part| !part.is_empty()).map(|part| PathBuf::from(OsStr::from_bytes(part)));
+            Some(Self { program: parts.next()?, title: parts.next(), first_argument: parts.next() })
+        }
     }
 
     #[cfg(test)]
@@ -248,6 +264,10 @@ mod details {
     }
 
     pub(crate) fn names(_: u32) -> Option<[String; 2]> {
+        None
+    }
+
+    pub(crate) fn simulated_device(_: u32) -> Option<String> {
         None
     }
 }

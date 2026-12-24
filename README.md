@@ -116,9 +116,10 @@ work:
 ## What still runs
 
 **Running** on the page of `senpai open` shows the agents and services that run in your projects,
-with their memory, on macOS. It marks a service whose terminal is closed and an agent session that
-is quiet for 3 days. **Stop** asks a program to end, after you confirm it. senpai looks only while
-you have the page open, and never stops an agent session.
+with their memory, on macOS. Docker containers and iOS simulators are in the same table. It marks a
+service whose terminal is closed, an agent session that is quiet for 3 days, and a container or
+simulator that is on for a day. **Stop** asks a program to end, after you confirm it. senpai looks
+only while you have the page open, and never stops an agent session that runs on your Mac.
 See [REFERENCE.md](REFERENCE.md#the-programs-that-run-now).
 
 ## An address to bookmark

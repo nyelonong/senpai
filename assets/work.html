@@ -26,6 +26,9 @@ a.row:hover{background:var(--raised)}
 .row.task{grid-template-columns:26px minmax(0,5fr) minmax(0,8fr) 56px 76px}
 .row.agent{grid-template-columns:minmax(0,5fr) minmax(0,4fr) 92px 82px}
 .row.work{grid-template-columns:minmax(0,5fr) minmax(0,5fr) minmax(0,4fr)}
+.marked{display:flex;align-items:center;gap:10px}
+.marked>:last-child{min-width:0}
+.logo{flex:none;width:17px;height:17px;fill:currentColor;color:var(--muted);font:650 13px/17px var(--font);text-align:center}
 .row>*{min-width:0}
 .name{font-weight:600}
 .id{color:var(--faint);font-variant-numeric:tabular-nums}
@@ -142,6 +145,7 @@ __SENPAI_MENU__
 "use strict";
 const BASE = "__SENPAI_BASE__";
 const INBOX = "__SENPAI_INBOX__";
+const LOGOS = __SENPAI_LOGOS__;
 // Storage belongs to one address with its port; a cookie goes to every port.
 function keyHeader() {
   try {
@@ -174,6 +178,27 @@ function outside(node) {
   node.target = "_blank";
   node.rel = "noopener noreferrer";
   return node;
+}
+
+const LOGO_OF = {adb: "android", cargo: "rust", chrome: "googlechrome", google: "googlechrome", java: "openjdk", mongo: "mongodb", mongod: "mongodb",
+  mysqld: "mysql", node: "nodedotjs", pgvector: "postgresql", postgis: "postgresql", postgres: "postgresql"};
+
+function logo(name) {
+  const word = name.toLowerCase().match(/^[a-z]+/)?.[0] || "";
+  const shape = LOGOS[Object.hasOwn(LOGO_OF, word) ? LOGO_OF[word] : word];
+  if (typeof shape !== "string") {
+    const letter = el("span", "logo", name.slice(0, 1).toUpperCase());
+    letter.setAttribute("aria-hidden", "true");
+    return letter;
+  }
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", shape);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "logo");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(path);
+  return svg;
 }
 
 function date(value) {
@@ -290,7 +315,7 @@ const QUIET_MINUTES = 24 * 60;
 function agentRow(agent) {
   const name = agent.task ? agent.task.name : agent.work ? agent.work.title : "No task yet";
   const tone = {asking: "tag red", done: "tag green"}[agent.state] || "tag";
-  const row = [el("span", "name", name), el("span", "why", agent.project + " · " + agent.agent),
+  const row = [el("span", "name", name), el("span", "marked", logo(agent.agent), el("span", "why", agent.project + " · " + agent.agent)),
     el("span", tone, AGENT_STATES[agent.state]), el("span", "end", age(agent.minutes))];
   if (!agent.work) return el("div", "row agent", ...row);
   return link("row agent", "#" + agent.work.id + (agent.task ? "/" + agent.task.id : ""), ...row);
@@ -385,7 +410,7 @@ function count(number, name) {
 }
 
 function programName(program) {
-  return program.name + (program.kind === "service" ? program.ports.map(port => " :" + port).join("") : "");
+  return program.name + (program.kind === "agent" ? "" : program.ports.map(port => " :" + port).join(""));
 }
 
 let runningProblem = "";
@@ -428,11 +453,18 @@ function stopButton(project, program) {
 
 const STOP_SECONDS = 5;
 
+function stopText(project, program) {
+  if (program.kind === "simulator") return "It shuts down. Its apps and their data stay.";
+  if (program.kind !== "container") return "Project " + project.name + ", " + owner(program) + ". It is asked to end and gets " + STOP_SECONDS + " seconds.";
+  return project.name + ". " + (program.deleted ? "Docker deletes the container " + program.container + " when it stops, with all data that is not in a named volume."
+    : "Docker stops the container " + program.container + " but keeps it, with its data.");
+}
+
 function askToStop(project, program) {
   const name = programName(program);
   const title = el("h2", "", "Stop " + name + "?");
   title.id = "stop-title";
-  const text = el("p", "", "Project " + project.name + ", " + owner(program) + ". It is asked to end and gets " + STOP_SECONDS + " seconds.");
+  const text = el("p", "", stopText(project, program));
   text.setAttribute("role", "status");
   let force = false;
   const close = button("Cancel", () => box.close());
@@ -453,8 +485,8 @@ function askToStop(project, program) {
       return;
     }
     title.textContent = answer.problem ? name : name + " still runs";
-    if (answer.problem || force) {
-      text.textContent = answer.problem || "The forced stop did not end it within " + STOP_SECONDS + " seconds. Look again later.";
+    if (answer.problem || force || program.kind === "simulator") {
+      text.textContent = answer.problem || !force && "It is still shutting down. Look again later." || "The forced stop did not end it within " + STOP_SECONDS + " seconds. Look again later.";
       stop.hidden = true;
     } else {
       force = true;
@@ -486,7 +518,7 @@ let restarts = [];
 
 function watchForRestart(project, program, asked) {
   const known = stoppedPrograms.find(before => before.id === program.id);
-  const before = known || {id: program.id, name: programName(program), hasPort: program.kind === "service", project: project.name, asked};
+  const before = known || {id: program.id, name: programName(program), isKnown: program.kind !== "other", project: project.name, asked};
   before.until = Date.now() + WATCH_SECONDS * 1000;
   if (!known) stoppedPrograms.push(before);
 }
@@ -508,9 +540,9 @@ function findRestarts(data) {
 }
 
 function restartText(restart) {
-  return restart.hasPort
-    ? restart.name + " runs again: something started it after the stop. If it was not you, find what starts it, such as launchd, and stop that."
-    : "A new " + restart.name + " started in " + restart.project + " after the stop. If it is the same program, find what starts it, such as launchd, and stop that.";
+  return restart.isKnown
+    ? restart.name + " runs again: something started it after the stop. If it was not you, find what starts it, such as launchd or a script, and stop that."
+    : "A new " + restart.name + " started in " + restart.project + " after the stop. If it is the same program, find what starts it, such as launchd or a script, and stop that.";
 }
 
 function owner(program) {
@@ -522,12 +554,15 @@ const capital = text => text[0].toUpperCase() + text.slice(1);
 
 function reason(program) {
   if (program.check === "old-session") return program.quiet === null ? "No report since its start" : "No report for " + age(program.quiet);
+  if (program.check === "left-on") return "Left on";
+  if (program.kind === "container" || program.kind === "simulator") return program.kept ? "Kept" : "";
   return capital(owner(program)) + (program.kept ? ", kept" : "");
 }
 
-const KINDS = {agent: "Agent", service: "Service", other: "Other"};
+const KINDS = {agent: "Agent", service: "Service", container: "Container", simulator: "Simulator", other: "Other"};
 const FILTERS = [["all", "Everything", () => true], ["check", "Forgotten", row => row.program.check], ["agent", "Agents", row => row.program.kind === "agent"],
-  ["service", "Services", row => row.program.kind === "service"], ["other", "Other", row => row.program.kind === "other"]];
+  ["service", "Services", row => row.program.kind === "service"], ["container", "Containers", row => row.program.kind === "container"],
+  ["simulator", "Simulators", row => row.program.kind === "simulator"], ["other", "Other", row => row.program.kind === "other"]];
 const COLUMNS = [
   ["Name", row => row.program.name.toLowerCase()], ["Project", row => row.project.name.toLowerCase(), "wide"], ["Type", row => row.program.kind, "wide"],
   ["Port", row => row.program.ports[0] || 0, "wide number"], ["Why", null], ["On for", row => row.program.minutes, "wide number"],
@@ -557,11 +592,12 @@ function headCell([name, value, className = ""]) {
 
 function programRow({project, program}) {
   const why = reason(program);
-  const isService = program.kind === "service";
-  const details = [project.name, isService ? program.ports.join(", ") : "", program.check ? why : KINDS[program.kind], age(program.minutes)];
-  return el("tr", "", el("td", "", program.name, el("small", "", details.filter(Boolean).join(" · "))),
+  const ports = program.kind === "agent" ? "" : program.ports.join(", ");
+  const details = [project.name, ports, program.check ? why : KINDS[program.kind], age(program.minutes)];
+  const mark = logo(program.kind === "simulator" ? "apple" : program.image || program.name);
+  return el("tr", "", el("td", "", el("div", "marked", mark, el("div", "", program.name, el("small", "", details.filter(Boolean).join(" · "))))),
     el("td", "wide soft", project.name), el("td", "wide soft", KINDS[program.kind]),
-    el("td", "wide number soft", isService ? program.ports.join(", ") : ""), el("td", "wide " + (program.check ? "red" : "soft"), why),
+    el("td", "wide number soft", ports), el("td", "wide " + (program.check ? "red" : "soft"), why),
     el("td", "wide number soft", age(program.minutes)), el("td", "number", size(program.memory)),
     el("td", "", el("div", "choices", program.check || program.kept ? keepButton(program, !program.kept) : null, stopButton(project, program))));
 }
@@ -600,12 +636,12 @@ function runningView(data) {
   const forgotten = all.filter(row => row.program.check).length;
   const of = kind => all.filter(row => row.program.kind === kind).length;
   const memory = data.projects.reduce((sum, project) => sum + project.memory, 0);
-  const counts = [count(of("agent"), "agent"), count(of("service"), "service"), count(of("other"), "other program")].filter(Boolean);
+  const counts = [count(of("agent"), "agent"), count(of("service"), "service"), count(of("container"), "container"), count(of("simulator"), "simulator"), count(of("other"), "other program")].filter(Boolean);
   const matches = FILTERS.find(([key]) => key === table.filter)[2];
   const rows = all.filter(row => matches(row) && (!table.project || row.project.name === table.project));
   const small = row => row.program.kind === "other" && !row.program.check && !row.program.kept && table.filter !== "other";
   const hidden = rows.filter(small).length;
-  const notices = [runningProblem, ...restarts.map(restartText)].filter(Boolean).map(text => el("p", "notice offline", text));
+  const notices = [runningProblem, ...data.problems, ...restarts.map(restartText)].filter(Boolean).map(text => el("p", "notice offline", text));
   const alerts = notices.length ? el("div", "stay", ...notices) : null;
   if (alerts) alerts.setAttribute("role", "alert");
   const more = button("Show " + count(hidden, "program") + " without a port", () => showTable({filter: "other"}));
@@ -757,13 +793,17 @@ function pause() {
 }
 const scrolls = new Map();
 let scanned = 0;
-const isScanFresh = () => route().isRunning && Date.now() - scanned < (stoppedPrograms.some(before => Date.now() < before.until) ? WATCH_SCAN_SECONDS : SCAN_SECONDS) * 1000;
+let scans = 0;
+const isScanFresh = () => route().isRunning && (scans > 0 || Date.now() - scanned < (stoppedPrograms.some(before => Date.now() < before.until) ? WATCH_SCAN_SECONDS : SCAN_SECONDS) * 1000);
 
 async function refresh() {
   const mine = ++turn;
   const {work, task, key, isRunning} = route();
   if (isRunning && document.hidden) return;
-  if (isRunning) scanned = Date.now();
+  if (isRunning) {
+    scanned = Date.now();
+    scans++;
+  }
   let status, body;
   try {
     const response = await fetch(BASE + (isRunning ? "api/running" : "api/works") + (!isRunning && task ? "/" + work + "/" + task : ""), {cache: "no-store", headers: keyHeader()});
@@ -772,6 +812,8 @@ async function refresh() {
   } catch (failure) {
     if (mine === turn) offline.hidden = false;
     return;
+  } finally {
+    if (isRunning) scans--;
   }
   if (mine !== turn) return;
   if (status === 503) {
