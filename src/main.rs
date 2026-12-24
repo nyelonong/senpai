@@ -17,6 +17,7 @@ mod error;
 mod family;
 mod git;
 mod github;
+mod guide;
 mod html;
 mod inbox;
 mod install;

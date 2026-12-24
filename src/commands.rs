@@ -65,6 +65,9 @@ pub fn review_snapshot(git: &dyn Git, request: &ReviewRequest, launcher: &str) -
             return Err(Error::Usage("guided reviews require TASK_REVIEW_REVIEWER=html".into()));
         }
         validate_guide_snapshot(guide, &snapshot)?;
+        if crate::guide::is_linked(guide) {
+            crate::html::check_linked_guide(git, request)?;
+        }
     }
     check_before_review(git, &request.repositories, &snapshot)?;
     Ok(snapshot)

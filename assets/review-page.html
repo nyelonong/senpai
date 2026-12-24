@@ -1809,7 +1809,7 @@ function renderGuideOverview(host) {
   const summary = document.createElement("p");
   summary.textContent = guide.summary;
   overview.append(title, note, summary);
-  if (guide.authored) {
+  if (guide.authored && guide.before) {
     const comparison = document.createElement("div");
     comparison.className = "guide-comparison";
     for (const side of ["before", "after"]) {
@@ -1834,6 +1834,8 @@ function renderGuideOverview(host) {
       comparison.appendChild(card);
     }
     overview.appendChild(comparison);
+  }
+  if (guide.authored) {
     if (guide.ui) overview.appendChild(renderGuideScreenshots(guide.ui));
     if (guide.diagram) overview.appendChild(renderGuideDiagram(guide.diagram));
   }

@@ -304,6 +304,8 @@ pub const TESTS: &[(&str, fn())] = &[
         "duplicate_stale_and_out_of_scope_guides_fail_without_ledger_mutation",
         duplicate_stale_and_out_of_scope_guides_fail_without_ledger_mutation,
     ),
+    ("a_linked_guide_is_served_with_the_lines_that_it_names", a_linked_guide_is_served_with_the_lines_that_it_names),
+    ("a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer", a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer),
     // RangeTests
     ("base_review_includes_committed_and_uncommitted_changes", base_review_includes_committed_and_uncommitted_changes),
     ("base_approval_verifies_only_with_the_same_base", base_approval_verifies_only_with_the_same_base),
@@ -2524,6 +2526,106 @@ fn valid_guide_preflight_does_not_change_existing_approval() {
     assert_eq!(payload["fingerprint"], case.guide()["fingerprint"]);
     assert!(payload.get("decision").is_none(), "{payload}");
     assert_eq!(ledger, std::fs::read(case.ledger_path()).expect("ledger"));
+}
+
+fn linked_guide(case: &Case) -> Value {
+    case.write("a.py", "PRICE = 14\n\ndef total(cups):\n    if cups < 0:\n        raise ValueError\n    return cups * PRICE\n");
+    let root = s(&case.root);
+    json!({
+        "version": 2, "fingerprint": case.fingerprint(None, Some(&["a.py"])),
+        "title": "A cup costs 14", "summary": "The price is new, and a negative order fails.",
+        "parts": [
+            {"id": "order", "name": "Order", "kind": "same", "note": "The number of cups."},
+            {"id": "total", "name": "Total", "kind": "changed", "note": "Works out the price.",
+             "code": [{"repository": root, "path": "a.py", "lines": [3, 6], "starts": "def total("}],
+             "says": [{"text": "A negative order fails.", "lines": [4, 5], "starts": "if cups < 0"},
+                      {"text": "The rest is the price.", "code": 0, "lines": [6, 6], "starts": "return cups"}]},
+            {"id": "old", "name": "Old price", "kind": "removed", "note": "It printed one.",
+             "code": [{"repository": root, "path": "a.py", "side": "before", "lines": [1, 1], "starts": "print("}]},
+        ],
+        "sections": [
+            {"kind": "map", "name": "Overview", "title": "What changed", "summary": "One function.",
+             "boxes": ["order", "total", "old"], "arrows": [{"from": "order", "to": "total"}]},
+            {"kind": "sequence", "name": "Order", "title": "An order", "summary": "One step.",
+             "actors": ["Shop", "Till"], "steps": [{"from": "Shop", "to": "Till", "text": "14 per cup", "part": "total"}]},
+            {"kind": "cases", "name": "Try it", "title": "Which orders pass?", "summary": "One question.",
+             "gates": ["total"], "cases": [{"name": "2 cups", "shows": "28"},
+                                           {"name": "-1 cups", "stops_at": "total", "shows": "ValueError", "note": "No price."}]},
+            {"kind": "reasons", "name": "Why", "title": "Why so", "summary": "One reason.",
+             "reasons": [{"part": "total", "instead": "A price of 0", "source": "guess"}],
+             "knobs": [{"part": "total", "name": "Price", "value": "14"}]},
+        ],
+    })
+}
+
+fn preflight_with(case: &Case, guide: &Value) -> Run {
+    let path = case.base.join("guide.json");
+    write(&path, &guide.to_string());
+    case.run_client(
+        &["preflight", "--criterion", "ship it", "--repo", &s(&case.root), "--paths", "a.py", "--guide", &s(&path)],
+        &[(REVIEWER_ENV, Some("html"))],
+    )
+}
+
+fn a_linked_guide_is_served_with_the_lines_that_it_names() {
+    let case = Case::new();
+    case.write("a.py", "print('one')\n");
+    case.commit("the old price");
+    let guide = linked_guide(&case);
+    let checked = preflight_with(&case, &guide);
+    assert_eq!(checked.code, EXIT_OK, "{}", checked.stderr);
+    let request = case.guided_request(Some(guide.clone()));
+    let (process, url) = case.start_html(senpai(["review", "--json", &request.to_string()]), &[]);
+    let payload = served(&url)["guide"].clone();
+    decide(&url, "approve");
+    let run = process.communicate(30);
+    assert_eq!(run.code, EXIT_OK, "{}", run.stderr);
+    assert_eq!(payload["version"], json!(2));
+    assert_eq!(payload["authored"], json!(true));
+    assert_eq!(payload["title"], guide["title"]);
+    assert_eq!(payload["sections"], guide["sections"]);
+    assert_eq!(
+        payload["parts"][1]["code"],
+        json!([{"file_index": 0, "side": "after", "lines": [3, 6],
+                "rows": ["def total(cups):", "    if cups < 0:", "        raise ValueError", "    return cups * PRICE"]}])
+    );
+    assert_eq!(
+        payload["parts"][1]["says"],
+        json!([{"text": "A negative order fails.", "code": 0, "lines": [4, 5]},
+               {"text": "The rest is the price.", "code": 0, "lines": [6, 6]}])
+    );
+    assert_eq!(payload["parts"][2]["code"][0]["rows"], json!(["print('one')"]));
+    assert_eq!(payload["chapters"][0]["file_indices"], json!([0]), "every file is still listed");
+}
+
+fn a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer() {
+    let case = Case::new();
+    case.write("a.py", "print('one')\n");
+    case.commit("the old price");
+    let guide = linked_guide(&case);
+    let wrong: [(&str, Value, &str); 5] = [
+        ("/parts/1/code/0/lines", json!([4, 6]), "line 4 of a.py is \"if cups < 0:\", not \"def total(\"; that text is on line 3"),
+        ("/parts/1/code/0/lines", json!([3, 7]), "a.py has no line 7"),
+        ("/parts/1/says/0/starts", json!("if cups > 0"), "line 4 of a.py is \"if cups < 0:\", not \"if cups > 0\""),
+        ("/parts/1/code/0/path", json!("other/b.txt"), "outside the captured diff"),
+        ("/parts/2/code/0/lines", json!([2, 2]), "does not show line 2 from before the change"),
+    ];
+    for (place, value, expected) in wrong {
+        let mut guide = guide.clone();
+        *guide.pointer_mut(place).expect(place) = value;
+        let result = preflight_with(&case, &guide);
+        assert_eq!(result.code, EXIT_ERROR, "{place}: {}", result.stderr);
+        assert!(result.stderr.contains(expected), "{place}: {}", result.stderr);
+        assert_eq!(result.stdout, "", "{place}");
+        let url_file = case.base.join("url-linked");
+        let review = case.run_client(
+            &["review", "--json", &case.guided_request(Some(guide)).to_string()],
+            &[(REVIEWER_ENV, Some("html")), (NO_BROWSER_ENV, Some("1")), (URL_FILE_ENV, Some(&s(&url_file)))],
+        );
+        assert_eq!(review.code, EXIT_ERROR, "{place}: {}", review.stderr);
+        assert!(!url_file.exists(), "{place}: the guide reached the reviewer");
+        assert_eq!(case.verify(&["--paths", "a.py"]).code, EXIT_NOT_APPROVED, "{place}");
+    }
 }
 
 fn duplicate_stale_and_out_of_scope_guides_fail_without_ledger_mutation() {

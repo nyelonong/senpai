@@ -376,6 +376,16 @@ fn int_field(object: &Object, key: &str) -> i128 {
     object.get(key).and_then(Value::as_int).unwrap_or(0)
 }
 
+pub fn check_linked_guide(git: &dyn Git, request: &ReviewRequest) -> Result<()> {
+    let mut repositories = Vec::new();
+    for repository in &request.repositories {
+        let range = snapshot::resolve_range(git, &repository.root_bytes()?, repository)?;
+        let files = collect_file_diffs(git, repository, &range)?;
+        repositories.push(Object::new().with("files", Value::Array(files.into_iter().map(Value::Object).collect())));
+    }
+    build_guide(request.guide.as_ref(), &repositories).map(|_| ())
+}
+
 /// The review document the page renders: criterion, repositories, diff.
 pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
     if let Some(guide) = &request.guide {
@@ -447,7 +457,7 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
     let identity = |file: &Object| (pystr_field(file, "repository"), pystr_field(file, "path"));
     let mut chapters = Vec::new();
     let mut result = Object::new().with("authored", guide.is_some());
-    match guide {
+    match guide.filter(|guide| guide.get("chapters").is_some()) {
         Some(guide) => {
             let mut covered = vec![false; files.len()];
             for chapter in guide.get("chapters").and_then(Value::as_array).into_iter().flatten() {
@@ -542,6 +552,14 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
     }
     result.insert("chapters", Value::Array(chapters));
     match guide {
+        Some(guide) if crate::guide::is_linked(guide) => {
+            for key in ["version", "title", "summary", "sections", "ui"] {
+                if let Some(value) = guide.get(key) {
+                    result.insert(key, value.clone());
+                }
+            }
+            result.insert("parts", crate::guide::resolve_parts(guide, &files)?);
+        }
         Some(guide) => {
             for key in ["summary", "before", "after", "flow", "diagram", "ui"] {
                 if let Some(value) = guide.get(key) {

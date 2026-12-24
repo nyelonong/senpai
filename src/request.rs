@@ -276,14 +276,14 @@ pub fn normalize_repository(value: &Value) -> Result<Repository> {
     .check_staged_scope()
 }
 
-fn guide_text(item: &Value, name: &str, limit: usize) -> Result<Value> {
+pub(crate) fn guide_text(item: &Value, name: &str, limit: usize) -> Result<Value> {
     match item {
         Value::Str(s) if !s.is_blank() && s.char_len() <= limit => Ok(item.clone()),
         _ => Err(result_error(format!("guide {name} must be non-empty text of at most {limit} characters"))),
     }
 }
 
-fn is_fingerprint(value: &Value) -> bool {
+pub(crate) fn is_fingerprint(value: &Value) -> bool {
     matches!(value, Value::Str(s) if s.as_wtf8().len() == 64 && s.as_wtf8().iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
@@ -412,6 +412,9 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
     if json::dumps(value, json::DEFAULT).len() > MAX_GUIDE_BYTES {
         return Err(result_error("guide exceeds the 48 KiB limit"));
     }
+    if crate::guide::is_linked(value) {
+        return within_limit(crate::guide::normalize(value)?);
+    }
     const REQUIRED: [&str; 6] = ["version", "fingerprint", "summary", "before", "after", "chapters"];
     let has_required = REQUIRED.iter().all(|k| object.contains_key(k));
     let has_extra = object.keys().any(|k| !REQUIRED.iter().any(|r| k == r) && !matches!(k.as_str(), Some("flow" | "diagram" | "ui")));
@@ -451,16 +454,24 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
         normalized.insert("diagram", normalize_diagram(diagram)?);
     }
     if let Some(ui) = object.get("ui") {
-        let ui = match ui.as_array() {
-            Some(list) if (1..=crate::screenshots::MAX_SCENARIOS).contains(&list.len()) => {
-                Value::Array(list.iter().map(normalize_ui_scenario).collect::<Result<_>>()?)
-            }
-            Some(_) => return Err(result_error("guide ui list needs 1–8 scenarios")),
-            None => normalize_ui_scenario(ui)?,
-        };
-        normalized.insert("ui", ui);
+        normalized.insert("ui", normalize_ui(ui)?);
     }
-    let chapters = match object.get("chapters").and_then(Value::as_array) {
+    normalized.insert("chapters", normalize_chapters(object.get("chapters"))?);
+    within_limit(normalized)
+}
+
+pub(crate) fn normalize_ui(ui: &Value) -> Result<Value> {
+    match ui.as_array() {
+        Some(list) if (1..=crate::screenshots::MAX_SCENARIOS).contains(&list.len()) => {
+            Ok(Value::Array(list.iter().map(normalize_ui_scenario).collect::<Result<_>>()?))
+        }
+        Some(_) => Err(result_error("guide ui list needs 1–8 scenarios")),
+        None => normalize_ui_scenario(ui),
+    }
+}
+
+pub(crate) fn normalize_chapters(value: Option<&Value>) -> Result<Value> {
+    let chapters = match value.and_then(Value::as_array) {
         Some(c) if c.len() <= 128 => c,
         _ => return Err(result_error("guide chapters must be a list of at most 128 chapters")),
     };
@@ -507,12 +518,15 @@ pub fn normalize_guide(value: &Value) -> Result<Value> {
         out_chapter.insert("files", Value::Array(references));
         out_chapters.push(Value::Object(out_chapter));
     }
-    normalized.insert("chapters", Value::Array(out_chapters));
-    let normalized = Value::Object(normalized);
-    if json::dumps(&normalized, json::DEFAULT).len() > MAX_GUIDE_BYTES {
+    Ok(Value::Array(out_chapters))
+}
+
+fn within_limit(guide: Object) -> Result<Value> {
+    let guide = Value::Object(guide);
+    if json::dumps(&guide, json::DEFAULT).len() > MAX_GUIDE_BYTES {
         return Err(result_error("guide exceeds the 48 KiB limit"));
     }
-    Ok(normalized)
+    Ok(guide)
 }
 
 pub fn read_guide(path: &[u8]) -> Result<Value> {
