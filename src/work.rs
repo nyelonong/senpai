@@ -10,7 +10,7 @@ use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::{diag, inbox, os, yaml};
 
-const WORK_ENV: &str = "SENPAI_WORK";
+pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
 const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "done"];
 const MAX_TEXT_CHARS: usize = 200;
 const MAX_NEXT_CHARS: usize = 1000;
@@ -51,13 +51,13 @@ statuses: todo, doing, waiting, blocked, later, done
 
 pub(crate) type Outcome<T> = Result<T, String>;
 
-struct Arguments {
+pub(crate) struct Arguments {
     positional: Vec<String>,
     options: BTreeMap<String, Vec<String>>,
 }
 
 impl Arguments {
-    fn parse(argv: &[String], valued: &[&str], switches: &[&str]) -> Outcome<Self> {
+    pub(crate) fn parse(argv: &[String], valued: &[&str], switches: &[&str]) -> Outcome<Self> {
         let mut parsed = Self { positional: Vec::new(), options: BTreeMap::new() };
         let mut rest = argv.iter();
         while let Some(argument) = rest.next() {
@@ -89,11 +89,11 @@ impl Arguments {
         Ok(parsed)
     }
 
-    fn option(&self, name: &str) -> Option<&str> {
+    pub(crate) fn option(&self, name: &str) -> Option<&str> {
         self.options.get(name).and_then(|values| values.first()).map(String::as_str)
     }
 
-    fn exactly<const N: usize>(&self, names: [&str; N]) -> Outcome<[&str; N]> {
+    pub(crate) fn exactly<const N: usize>(&self, names: [&str; N]) -> Outcome<[&str; N]> {
         let given: Vec<&str> = self.positional.iter().map(String::as_str).collect();
         given.try_into().map_err(|_| match N {
             0 => "this command takes no positional argument".to_string(),
@@ -161,8 +161,8 @@ pub(crate) struct Task {
     pub(crate) status: String,
     pub(crate) waits: Option<String>,
     note: Option<String>,
-    next: Option<String>,
-    updated: Option<String>,
+    pub(crate) next: Option<String>,
+    pub(crate) updated: Option<String>,
 }
 
 impl Task {
@@ -370,7 +370,7 @@ impl Work {
         }
     }
 
-    fn tasks(&self) -> Outcome<Vec<(u32, Task)>> {
+    pub(crate) fn tasks(&self) -> Outcome<Vec<(u32, Task)>> {
         self.ids()?.into_iter().map(|id| Ok((id, self.task(id)?))).collect()
     }
 
@@ -528,12 +528,12 @@ fn read_file(name: &str, limit: u64) -> Outcome<Vec<u8>> {
     read_limited(File::open(path).map_err(|e| failed("read", path, &e))?, name, limit)
 }
 
-enum Reply {
+pub(crate) enum Reply {
     Json(Value),
     Text(String),
 }
 
-fn main_checkout(folder: &Path) -> PathBuf {
+pub(crate) fn main_checkout(folder: &Path) -> PathBuf {
     let Some(root) = folder.ancestors().find(|dir| dir.join(".git").exists()) else {
         return folder.to_path_buf();
     };
@@ -756,13 +756,13 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Text(text))
 }
 
-fn usage(usage: &'static str) -> impl Fn(String) -> String {
+pub(crate) fn usage(usage: &'static str) -> impl Fn(String) -> String {
     move |message| format!("{message}\n{usage}")
 }
 
-type Action = fn(&[String]) -> Outcome<Reply>;
+pub(crate) type Action = fn(&[String]) -> Outcome<Reply>;
 
-fn run(command: &str, help: &str, usage_text: &'static str, actions: &[(&str, Action)], argv: &[PyStr]) -> i32 {
+pub(crate) fn run(command: &str, help: &str, usage_text: &'static str, actions: &[(&str, Action)], argv: &[PyStr]) -> i32 {
     let outcome = || {
         let argv: Vec<String> = argv
             .iter()

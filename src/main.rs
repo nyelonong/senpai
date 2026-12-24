@@ -26,6 +26,7 @@ mod skill;
 mod result;
 mod reviewer;
 mod screenshots;
+mod session;
 mod snapshot;
 mod tui;
 mod work;
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
         Some("install") => Some(install::main),
         Some("work") => Some(work::work_main),
         Some("task") => Some(work::task_main),
+        Some("session") => Some(session::main),
         _ => None,
     };
     if let Some(command) = service_command {
