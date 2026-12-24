@@ -85,6 +85,34 @@ senpai:
 - For a `--staged` file, the working tree can hold more than the commit. A check that
   needs the exact text reads it with `git show :FILE`.
 
+## Work that ends
+
+`senpai work` and `senpai task` keep the tasks of your agents, and `senpai open` shows them.
+A work has a goal, and it ends as `done` or as `dropped`:
+
+```sh
+senpai work new "Shop checkout" --goal "A buyer can pay by card"
+senpai work park shop-checkout --note "Waits for the bank"
+senpai work resume shop-checkout
+senpai work close shop-checkout --outcome done
+```
+
+Without a config nothing is limited. To keep fewer things open, add rules to the global config:
+
+```yaml
+# ~/.config/senpai/config.yaml
+work:
+  max_active: 3
+  close_questions:
+    - What still runs, and who owns it?
+```
+
+- `max_active`: once this many works are active, `work new` and `work resume` are refused with a list of them.
+  A work without a goal stops counting when all its tasks are done. An open task makes it count again,
+  so that is refused too when there is no room.
+- `close_questions`: `work close` needs one `--answer` for each, and the log of the work keeps them.
+- The rules, tasks and logs stay on your computer, outside your repositories.
+
 ## Guided Diff
 
 When the agent supplies a guide, open **Guided** to explore the same diff with

@@ -71,12 +71,15 @@ fn root() -> Outcome<PathBuf> {
 }
 
 fn work_value(work: &Work) -> Outcome<Object> {
-    let tasks = work.ids()?.into_iter().map(|id| Value::Object(list_value(work, id))).collect::<Vec<_>>();
-    Ok(Object::new()
+    let tasks = work.ids()?.into_iter().map(|id| list_value(work, id)).collect::<Vec<_>>();
+    let left = tasks.iter().filter(|task| !task.get("status").is_some_and(|status| status.is_str("done"))).count();
+    let over = work.is_over((!tasks.is_empty()).then_some(left));
+    let tasks = tasks.into_iter().map(Value::Object).collect::<Vec<_>>();
+    let value = Object::new()
         .with("id", work.id.as_str())
         .with("title", work.title.as_str())
-        .with("label", work.details.get("label").cloned().unwrap_or(Value::Null))
-        .with("tasks", tasks))
+        .with("label", work.details.get("label").cloned().unwrap_or(Value::Null));
+    Ok(work.with_state(value).with("over", over).with("tasks", tasks))
 }
 
 fn list_value(work: &Work, id: u32) -> Object {

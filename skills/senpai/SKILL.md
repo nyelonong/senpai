@@ -262,6 +262,12 @@ The client is the installed `senpai` binary, never a script in the repository un
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
 - `verify --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N]` checks the recorded
   approval against the current tree.
+- `work new TITLE [--goal TEXT]` creates a piece of work; `--goal` says when it is finished. When it is
+  refused because too many works are active, show the person the list and ask which one to close or park.
+- `work set ID [--title TEXT] [--goal TEXT]` gives an existing work its goal.
+- `work park ID --note TEXT`, `work resume ID` and `work close ID --outcome done|dropped` change its state.
+  Close, park or resume only when the person decided it. When `close` asks questions, get each answer from the
+  person or from a check that you ran, and never guess one.
 - `open` shows the page with the work, tasks and sketches. Run it once: an open page updates itself.
   For the address alone, run `HTML_REVIEW_NO_BROWSER=1 senpai open`.
 - `consume --repo ROOT [--base REF [--head REF] | --pr N]` retires the approval after the commit.

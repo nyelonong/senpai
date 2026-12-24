@@ -9,7 +9,6 @@ use crate::{inbox, os};
 
 const TASK_ENV: &str = "SENPAI_TASK";
 const SESSION_ENV: [&str; 3] = ["PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID"];
-const OPEN_STATUSES: [&str; 4] = ["doing", "todo", "waiting", "blocked"];
 const NOTICE_PERCENT: f64 = 60.0;
 const MAX_SHORT_CHARS: usize = 40;
 const MAX_TITLE_CHARS: usize = 30;
@@ -126,6 +125,11 @@ impl Session {
         }
     }
 
+    fn is_parked(&self) -> bool {
+        let Ok(Some(target)) = self.target() else { return false };
+        unlocked_works_folder().and_then(|root| Work::read(&root, &target.work)).is_ok_and(|work| work.state() == "parked")
+    }
+
     fn set_context(&self, percent: f64) -> Outcome<()> {
         self.write("context", &percent.to_string())
     }
@@ -148,7 +152,7 @@ impl Progress {
     }
 
     fn open(&self) -> Vec<&(u32, Task)> {
-        OPEN_STATUSES.iter().flat_map(|status| self.tasks.iter().filter(move |(_, task)| task.status == *status)).collect()
+        work::OPEN_STATUSES.iter().flat_map(|status| self.tasks.iter().filter(move |(_, task)| task.status == *status)).collect()
     }
 
     fn current(&self, id: Option<u32>) -> Outcome<Option<&(u32, Task)>> {
@@ -166,8 +170,8 @@ impl Progress {
         self.count(|task| task.status == "done")
     }
 
-    fn is_done(&self) -> bool {
-        !self.tasks.is_empty() && self.done() == self.tasks.len()
+    fn is_over(&self) -> bool {
+        self.work.is_over(work::tasks_left(&self.tasks))
     }
 
     fn last_change(&self) -> &str {
@@ -192,7 +196,14 @@ impl Progress {
         Ok(Value::Object(
             Object::new()
                 .with("title", self.work.title.as_str())
-                .with("status", if self.is_done() { "done" } else { "in-progress" })
+                .with(
+                    "status",
+                    match self.work.state().as_str() {
+                        "parked" => "parked",
+                        _ if self.is_over() => "done",
+                        _ => "in-progress",
+                    },
+                )
                 .with("done", self.done())
                 .with("total", self.tasks.len())
                 .with("current", current.map_or(Value::Null, |task| Value::Object(brief(task).with("name", task.1.name.as_str()))))
@@ -206,12 +217,19 @@ impl Progress {
 
     fn line(&self, task: Option<u32>, others: usize) -> Outcome<String> {
         let mut parts = vec![cut(&self.work.title, MAX_TITLE_CHARS), format!("{}/{} done", self.done(), self.tasks.len())];
+        let state = self.work.state();
+        if state != "active" {
+            let detail = self.work.text(if state == "closed" { "outcome" } else { "note" });
+            parts.push(format!("{state}: {}", detail.unwrap_or_default()));
+            return Ok(parts.join(" · "));
+        }
         parts.push(match self.current(task)? {
             Some((id, task)) => {
                 let state = if ["todo", "doing"].contains(&task.status.as_str()) { "now" } else { &task.status };
                 format!("{state}: task {id} {}", short_name(&task.name))
             }
-            None if self.is_done() => "all done".to_string(),
+            None if self.is_over() => "all done".to_string(),
+            None if work::tasks_left(&self.tasks) == Some(0) => "ready to close".to_string(),
             None => "no open task".to_string(),
         });
         parts.push(format!("open: {}", self.waits_for_me()));
@@ -251,12 +269,14 @@ fn works_where(wanted: impl Fn(&Work) -> bool) -> Outcome<Works> {
         }
     }
     found.sort_by(|a, b| b.last_change().cmp(a.last_change()));
-    let (open, without_open_task) = found.into_iter().partition(|progress| !progress.open().is_empty());
+    found.sort_by_key(|progress| progress.work.state() != "active");
+    let (open, without_open_task) = found.into_iter().partition(|progress| progress.work.state() == "active" && !progress.open().is_empty());
     Ok(Works { open, without_open_task })
 }
 
 fn label_works(label: &str) -> Outcome<Vec<Progress>> {
-    let works = works_where(|work| work.details.get("label").is_some_and(|value| value.is_str(label)))?;
+    let mut works = works_where(|work| work.details.get("label").is_some_and(|value| value.is_str(label)))?;
+    works.without_open_task.truncate(1);
     Ok(if works.open.is_empty() { works.without_open_task } else { works.open })
 }
 
@@ -343,12 +363,19 @@ fn set(argv: &[String]) -> Outcome<Reply> {
 fn task_text(target: &Target) -> Outcome<String> {
     let progress = Progress::read(&target.work)?;
     let current = progress.current(target.task)?;
-    if progress.is_done() || current.is_some_and(|(_, task)| task.status == "done") {
+    if progress.is_over() || current.is_some_and(|(_, task)| task.status == "done") {
         return Ok(String::new());
     }
     let work = &target.work;
+    if progress.work.state() == "parked" {
+        let note = progress.work.text("note").unwrap_or_default();
+        return Ok(format!("This session worked on {}, and that work is parked: {note}. Do not continue it. When the person wants it back, run `senpai work resume {work}`.", target.describe()));
+    }
     let list = format!("`senpai task list --json --work {work}` prints every task.");
     let mut lines = vec![format!("This session continues {} in senpai.", target.describe()), progress.line(target.task, 0)?];
+    if let Some(goal) = progress.work.text("goal") {
+        lines.push(format!("Goal of this work: {goal}. Propose a new work for what is outside it."));
+    }
     let Some((id, task)) = current else {
         lines.push(list);
         return Ok(lines.join("\n"));
@@ -399,6 +426,10 @@ fn notice_text(session: &Session, harness: &Harness) -> Outcome<String> {
         return Ok(String::new());
     };
     if !session.claim_once("asked")? {
+        return Ok(String::new());
+    }
+    if session.is_parked() {
+        session.remove("asked")?;
         return Ok(String::new());
     }
     let Harness { card, command, copied_env } = harness;

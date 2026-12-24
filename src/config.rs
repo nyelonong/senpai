@@ -33,11 +33,18 @@ pub struct Check {
     directory: PathBuf,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct WorkRules {
+    pub max_active: Option<usize>,
+    pub close_questions: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
     checks: Vec<Check>,
     require_review: Option<bool>,
+    work: WorkRules,
     has_senpai: bool,
 }
 
@@ -57,6 +64,11 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+fn default_path() -> Option<PathBuf> {
+    let base = env_path("XDG_CONFIG_HOME").filter(|p| p.is_absolute());
+    base.or_else(|| env_path("HOME").map(|h| h.join(".config"))).map(|base| base.join("senpai/config.yaml"))
+}
+
 fn real(path: &Path) -> PathBuf {
     os::os_path(&os::realpath(&os::path_bytes(path))).to_path_buf()
 }
@@ -67,15 +79,20 @@ impl Config {
         let global = match env_path(CONFIG_ENV) {
             Some(path) => read(&path, ConfigKind::Global)?,
             None => {
-                let base = env_path("XDG_CONFIG_HOME").filter(|p| p.is_absolute());
-                let Some(base) = base.or_else(|| home.as_ref().map(|h| h.join(".config"))) else {
+                let Some(path) = default_path() else {
                     return Err(Error::Usage(format!("unable to find the global config: set HOME or {CONFIG_ENV}")));
                 };
-                let path = base.join("senpai/config.yaml");
                 if exists(&path)? { read(&path, ConfigKind::Global)? } else { Settings::default() }
             }
         };
         Ok(Config { global, home: home.map(|h| real(&h)) })
+    }
+
+    pub fn work_rules() -> Result<WorkRules> {
+        if env_path(CONFIG_ENV).or_else(default_path).is_none() {
+            return Ok(WorkRules::default());
+        }
+        Ok(Self::load()?.global.work)
     }
 
     fn is_trusted(&self, directory: &Path) -> bool {
@@ -251,6 +268,14 @@ fn parse_checks(checks: &Value, directory: &Path, label: &str) -> std::result::R
     Ok(out)
 }
 
+fn parse_work(work: &Object) -> std::result::Result<WorkRules, String> {
+    let limit = |value: &Value| value.as_int().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
+    Ok(WorkRules {
+        max_active: work.get("max_active").map(|value| limit(value).ok_or("work.max_active must be a number from 1")).transpose()?,
+        close_questions: work.get("close_questions").map_or(Ok(Vec::new()), |value| texts(value, "work.close_questions"))?,
+    })
+}
+
 fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
     let mut settings = Settings::default();
     let value = yaml::parse(text)?;
@@ -286,7 +311,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         return Ok(settings);
     }
     settings.has_senpai = true;
-    let config = section(&value, "the config", &["trusted_roots", "guard", "commit"])?;
+    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work"])?;
     if let Some(roots) = config.get("trusted_roots") {
         if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
@@ -298,6 +323,12 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             }
             settings.trusted_roots.push(real(os::os_path(&root)));
         }
+    }
+    if let Some(work) = config.get("work") {
+        if kind != ConfigKind::Global {
+            return Err("work is allowed only in the global config".into());
+        }
+        settings.work = parse_work(section(work, "work", &["max_active", "close_questions"])?)?;
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -356,6 +387,18 @@ mod tests {
 
     fn parsed(text: &str, kind: ConfigKind) -> std::result::Result<Settings, String> {
         parse(text, Path::new("/ws"), kind)
+    }
+
+    #[test]
+    fn work_rules_belong_to_the_global_config() {
+        let text = "work:\n  max_active: 3\n  close_questions:\n    - What still runs?\n";
+        let rules = parsed(text, ConfigKind::Global).unwrap().work;
+        assert_eq!((rules.max_active, rules.close_questions), (Some(3), vec!["What still runs?".to_string()]));
+        assert_eq!(parsed("trusted_roots: []\n", ConfigKind::Global).unwrap().work.max_active, None);
+        assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        for bad in ["work: 3\n", "work:\n  max_active: 0\n", "work:\n  max_active: three\n", "work:\n  close_questions: Why?\n", "work:\n  limit: 3\n"] {
+            assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("work"), "{bad}");
+        }
     }
 
     #[test]
@@ -474,6 +517,7 @@ empty_tool:
                 trusted_roots: vec![sub_real.clone(), ws_real.clone(), other_real.clone(), missing_real.clone()],
                 checks: Vec::new(),
                 require_review: None,
+                work: WorkRules::default(),
                 has_senpai: true,
             },
             home: Some(real(&base)),

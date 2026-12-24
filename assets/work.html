@@ -29,6 +29,7 @@ h1{font-size:22px;line-height:1.3;font-weight:800;margin:0;text-wrap:balance}
 h1:focus{outline:none}
 .count{color:var(--muted);margin:2px 0 12px}
 .count b{color:var(--fg);font-variant-numeric:tabular-nums}
+.goal{margin:6px 0 2px;max-width:70ch}
 .bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--ok)}
 h2,summary{font-size:14px;font-weight:800;margin:24px 0 6px}
@@ -184,6 +185,14 @@ function broken(work) {
   return el("div", "row wide", el("span", "", el("span", "name", work.id), el("span", "why red", work.error)));
 }
 
+const isReached = work => work.state === "active" && !work.over && work.tasks.length > 0 && work.tasks.every(isDone);
+
+function stateText(work) {
+  if (work.state === "active") return "";
+  const name = work.state === "parked" ? "Parked" : work.outcome === "dropped" ? "Dropped" : "Closed";
+  return name + (work.note ? ": " + work.note : "");
+}
+
 function workView(work, data) {
   if (work.error) return [el("div", "list", broken(work))];
   const done = work.tasks.filter(isDone);
@@ -191,14 +200,21 @@ function workView(work, data) {
     data.works.length > 1 ? link("back", "#", "‹ All work") : null,
     inboxNotice(data.waiting),
     heading(work.title),
-    el("p", "count", el("b", "", done.length + " of " + work.tasks.length), " tasks done, ",
-      el("b", "", String(work.tasks.length - done.length)), " left"),
+    work.goal ? el("p", "goal", el("b", "", "Goal: "), work.goal) : null,
+    stateText(work) ? el("p", "goal", el("b", "", stateText(work))) : null,
+    el("p", "count", el("b", "", done.length + " of " + work.tasks.length), " tasks done",
+      ...(work.state === "closed" ? [] : [", ", el("b", "", String(work.tasks.length - done.length)), " left"])),
     bar(work.tasks),
   ];
+  if (work.state === "closed") {
+    const left = work.tasks.filter(task => !isDone(task));
+    return [...parts, doneList("left", "Not done", left.map(task => taskRow(work, task))),
+      doneList("done", "Done", done.map(task => taskRow(work, task)))];
+  }
   for (const [group] of GROUPS) {
     const tasks = work.tasks.filter(task => task.group === group);
     if (tasks.length) parts.push(section(group, tasks.length, tasks.map(task => taskRow(work, task))));
-    else if (group === "you") parts.push(el("p", "idle", "Nothing is waiting for you."));
+    else if (group === "you" && work.state === "active") parts.push(el("p", "idle", "Nothing is waiting for you."));
   }
   parts.push(doneList("done", "Done", done.map(task => taskRow(work, task))));
   return parts;
@@ -207,27 +223,31 @@ function workView(work, data) {
 function workRow(work) {
   if (work.error) return broken(work);
   const count = group => work.tasks.filter(task => task.group === group).length;
-  const state = [work.label, work.tasks.filter(isDone).length + " of " + work.tasks.length + " done",
+  const state = [stateText(work), work.label, work.tasks.filter(isDone).length + " of " + work.tasks.length + " done",
     count("doing") ? count("doing") + " in progress" : ""].filter(Boolean).join(" · ");
   const blocked = count("blocked") + count("damaged");
+  const tag = work.state !== "active" ? el("span") : blocked ? el("span", "tag red", blocked + " blocked")
+    : el("span", "tag", isReached(work) ? "Ready to close" : "");
   return link("row wide", "#" + work.id,
-    el("span", "", el("span", "name", work.title), el("span", "why", state)),
-    el("span", "tag red", blocked ? blocked + " blocked" : ""), bar(work.tasks));
+    el("span", "", el("span", "name", work.title), work.goal ? el("span", "why", "Goal: " + work.goal) : null, el("span", "why", state)),
+    tag, bar(work.tasks));
 }
 
 function homeView(data) {
   if (!data.works.length) return [inboxNotice(data.waiting), heading("Work"),
     el("p", "none", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), ".")];
   if (data.works.length === 1) return workView(data.works[0], data);
-  const finished = work => !work.error && work.tasks.length > 0 && work.tasks.every(isDone);
-  const mine = data.works.flatMap(work => (work.tasks || []).filter(task => task.group === "you").map(task => taskRow(work, task, work.title)));
-  const open = data.works.filter(work => !finished(work));
+  const inState = state => data.works.filter(work => !work.error && !work.over && work.state === state);
+  const parked = inState("parked");
+  const mine = inState("active").flatMap(work => work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, work.title)));
+  const open = [...data.works.filter(work => work.error), ...inState("active")];
   return [
     inboxNotice(data.waiting),
     heading("Work"),
     mine.length ? section("you", mine.length, mine) : el("p", "idle", "Nothing is waiting for you."),
     open.length ? el("section", "", el("h2", "", "Open", el("span", "", String(open.length))), el("div", "list", ...open.map(workRow))) : null,
-    doneList("finished", "Finished", data.works.filter(finished).map(workRow)),
+    doneList("parked", "Parked", parked.map(workRow)),
+    doneList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
   ];
 }
 

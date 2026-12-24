@@ -10,6 +10,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("open_refuses_arguments", open_refuses_arguments),
     ("open_adds_no_second_tab_while_the_page_is_open", open_adds_no_second_tab_while_the_page_is_open),
     ("each_task_is_in_the_group_that_says_who_acts", each_task_is_in_the_group_that_says_who_acts),
+    ("the_page_gets_the_goal_and_the_state_of_each_work", the_page_gets_the_goal_and_the_state_of_each_work),
     ("a_damaged_file_does_not_hide_the_other_tasks", a_damaged_file_does_not_hide_the_other_tasks),
     ("a_task_shows_its_sketch_and_files", a_task_shows_its_sketch_and_files),
     ("an_unknown_task_is_not_found", an_unknown_task_is_not_found),
@@ -179,6 +180,28 @@ fn each_task_is_in_the_group_that_says_who_acts() {
     assert_eq!(tasks[2]["after"], json!({"id": 2, "name": "Review", "done": false}));
     page.desk.ok(&["task", "set", "2", "--status", "done"]);
     assert_eq!(page.task(3)["after"]["done"], json!(true));
+}
+
+fn the_page_gets_the_goal_and_the_state_of_each_work() {
+    let page = Page::new();
+    page.desk.ok(&["work", "new", "Shop", "--goal", "A buyer can pay"]);
+    page.desk.ok(&["work", "park", "shop", "--note", "Waits for a budget"]);
+    page.desk.ok(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Too large"]);
+    let works = page.works();
+    let facts = |id: &str| {
+        let work = works["works"].as_array().unwrap().iter().find(|w| w["id"] == json!(id)).unwrap();
+        ["goal", "state", "outcome", "note"].map(|key| work[key].clone())
+    };
+    assert_eq!(facts("shop"), [json!("A buyer can pay"), json!("parked"), Value::Null, json!("Waits for a budget")]);
+    assert_eq!(facts("build-with-ai"), [Value::Null, json!("closed"), json!("dropped"), json!("Too large")]);
+
+    page.desk.ok(&["work", "new", "Old"]);
+    page.desk.ok(&["task", "add", "One", "--status", "done", "--work", "old"]);
+    page.desk.ok(&["work", "new", "Reached", "--goal", "It is live"]);
+    page.desk.ok(&["task", "add", "One", "--status", "done", "--work", "reached"]);
+    let works = page.works();
+    let over: Vec<_> = works["works"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap(), w["over"].as_bool().unwrap())).collect();
+    assert_eq!(over, [("build-with-ai", true), ("old", true), ("reached", false), ("shop", false)]);
 }
 
 fn a_damaged_file_does_not_hide_the_other_tasks() {

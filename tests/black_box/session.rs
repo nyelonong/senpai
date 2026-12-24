@@ -11,6 +11,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_new_session_gets_the_task_of_its_environment", a_new_session_gets_the_task_of_its_environment),
     ("a_repository_shows_its_open_work_also_from_a_worktree", a_repository_shows_its_open_work_also_from_a_worktree),
     ("a_label_shows_only_its_own_work", a_label_shows_only_its_own_work),
+    ("only_active_work_is_found_and_a_closed_one_does_not_come_back", only_active_work_is_found_and_a_closed_one_does_not_come_back),
+    ("a_parked_work_tells_its_session_to_wait", a_parked_work_tells_its_session_to_wait),
+    ("a_reached_goal_is_ready_to_close", a_reached_goal_is_ready_to_close),
+    ("the_goal_comes_back_with_the_task", the_goal_comes_back_with_the_task),
     ("nothing_to_show_is_no_error_and_creates_nothing", nothing_to_show_is_no_error_and_creates_nothing),
     ("a_removed_folder_has_nothing_to_show", a_removed_folder_has_nothing_to_show),
     ("a_status_line_can_pass_values_it_does_not_have_yet", a_status_line_can_pass_values_it_does_not_have_yet),
@@ -222,6 +226,74 @@ fn a_label_shows_only_its_own_work() {
     assert_eq!(sessions.show(&["--label", "demo"])["title"], json!("First"));
     sessions.desk.ok(&["task", "set", "1", "--status", "done", "--work", &first]);
     assert_eq!(sessions.show(&["--label", "demo"])["status"], json!("done"), "a finished project still shows its work");
+}
+
+fn only_active_work_is_found_and_a_closed_one_does_not_come_back() {
+    let sessions = Sessions::new();
+    let repo = make_repo(sessions.desk.tmp.path(), "repo");
+    let at = repo.to_str().unwrap();
+    let parked = sessions.work("Parked", &["--repo", at]);
+    let first = sessions.work("First", &["--label", "demo"]);
+    let second = sessions.work("Second", &["--label", "demo"]);
+    sessions.set_updated(&first, 1, "2026-01-01T00:00:00Z");
+    sessions.set_updated(&second, 1, "2026-01-02T00:00:00Z");
+    assert_eq!(sessions.show(&["--root", at])["title"], json!("Parked"));
+    sessions.desk.ok(&["work", "park", &parked, "--note", "Later"]);
+    assert_eq!(sessions.show(&["--root", at]), Value::Null);
+    sessions.desk.ok(&["work", "park", &second, "--note", "Later"]);
+    let shown = sessions.show(&["--label", "demo"]);
+    assert_eq!((&shown["title"], &shown["others"]), (&json!("First"), &json!(0)));
+
+    sessions.record("one", "2");
+    sessions.desk.ok(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Too large"]);
+    assert_eq!(sessions.start("one", "clear"), "");
+    assert_eq!(sessions.show(&["--session", "one"])["status"], json!("done"));
+    let line = sessions.run(&["show", "--session", "one"]).stdout;
+    assert_eq!(line, "Build with AI · 0/3 done · closed: dropped\n");
+}
+
+fn a_parked_work_tells_its_session_to_wait() {
+    let sessions = Sessions::new();
+    sessions.record("one", "2");
+    sessions.desk.ok(&["task", "set", "2", "--next", "Write the code"]);
+    sessions.desk.ok(&["work", "park", "build-with-ai", "--note", "Waits for a budget"]);
+    for text in [sessions.start("one", "clear"), sessions.start("one", "compact")] {
+        assert!(text.contains("is parked: Waits for a budget") && text.contains("senpai work resume build-with-ai"), "{text}");
+        assert!(!text.contains("Next:") && !text.contains("now:"), "{text}");
+    }
+    assert_eq!(sessions.show(&["--session", "one"])["status"], json!("parked"));
+    assert_eq!(sessions.run(&["show", "--session", "one"]).stdout, "Build with AI · 0/3 done · parked: Waits for a budget\n");
+
+    sessions.run(&["show", "--session", "one", "--context", "75"]);
+    assert_eq!(sessions.tool("one"), "", "a parked work gets no advice to continue");
+    sessions.desk.ok(&["work", "resume", "build-with-ai"]);
+    assert!(sessions.tool("one").contains("75% full"));
+
+    let only = sessions.work("Only", &["--label", "demo"]);
+    sessions.desk.ok(&["work", "park", &only, "--note", "Later"]);
+    assert_eq!(sessions.show(&["--label", "demo"])["status"], json!("parked"));
+    sessions.desk.ok(&["work", "new", "Fresh", "--label", "demo"]);
+    assert_eq!(sessions.show(&["--label", "demo"])["title"], json!("Fresh"), "an active work comes before a parked one");
+}
+
+fn a_reached_goal_is_ready_to_close() {
+    let sessions = Sessions::new();
+    sessions.desk.ok(&["work", "set", "build-with-ai", "--goal", "A buyer can pay"]);
+    for task in ["1", "2", "3"] {
+        sessions.desk.ok(&["task", "set", task, "--status", "done"]);
+    }
+    assert_eq!(sessions.run(&["set", "build-with-ai", "--session", "one"]).code, EXIT_OK);
+    assert!(sessions.run(&["show", "--session", "one"]).stdout.contains("ready to close"));
+    assert_eq!(sessions.show(&["--session", "one"])["status"], json!("in-progress"));
+}
+
+fn the_goal_comes_back_with_the_task() {
+    let sessions = Sessions::new();
+    sessions.record("one", "2");
+    assert!(!sessions.start("one", "clear").contains("Goal:"));
+    sessions.desk.ok(&["work", "set", "build-with-ai", "--goal", "A buyer can pay"]);
+    let text = sessions.start("one", "clear");
+    assert!(text.contains("Goal of this work: A buyer can pay. Propose a new work for what is outside it."), "{text}");
 }
 
 fn nothing_to_show_is_no_error_and_creates_nothing() {
