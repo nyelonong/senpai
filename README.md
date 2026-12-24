@@ -85,6 +85,19 @@ senpai:
 - For a `--staged` file, the working tree can hold more than the commit. A check that
   needs the exact text reads it with `git show :FILE`.
 
+## Lint new work
+
+`senpai lint` checks what an agent wrote before you read it:
+
+```sh
+senpai lint go          # golangci-lint on the new code
+senpai lint comments    # the new comments, so that an agent removes the ones that only repeat the code
+senpai lint docs        # paths, commands and flags in CLAUDE.md and AGENTS.md that do not exist any more
+```
+
+New is what changed since the merge base with `origin/main`, or with `--base REF`.
+A lint runs only when you call it, for example from a script in `checks`. See [REFERENCE.md](REFERENCE.md#lint).
+
 ## Work that ends
 
 `senpai work` and `senpai task` keep the tasks of your agents, and `senpai open` shows them.

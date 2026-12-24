@@ -549,15 +549,10 @@ fn close_shown(shown: &Shown) {
 /// `SENPAI_TERMINAL_BROWSER` (a path, or `none`), else `terminal-browser` on
 /// `PATH`.
 fn terminal_browser() -> Option<PathBuf> {
-    let executable = |path: &std::path::Path| {
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
     match std::env::var(TERMINAL_BROWSER_ENV).ok().map(|v| v.trim().to_string()) {
         Some(value) if value.eq_ignore_ascii_case("none") => None,
-        Some(value) if !value.is_empty() => Some(PathBuf::from(value)).filter(|p| executable(p)),
-        _ => std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join("terminal-browser"))
-            .find(|path| executable(path)),
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)).filter(|p| os::is_program(p)),
+        _ => os::programs("terminal-browser").next(),
     }
 }
 

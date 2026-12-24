@@ -118,6 +118,10 @@ impl Arguments {
         })
     }
 
+    pub(crate) fn positional(&self) -> &[String] {
+        &self.positional
+    }
+
     fn work(&self) -> Outcome<String> {
         let id = match self.option("--work") {
             Some(id) => id.to_string(),

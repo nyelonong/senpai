@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 
@@ -297,6 +298,15 @@ pub fn token_urlsafe(n: usize) -> String {
 }
 
 pub const STAGING_PREFIX: &str = ".senpai-";
+
+pub fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+pub fn programs(name: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    let folders: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
+    folders.into_iter().map(move |folder| folder.join(name)).filter(|path| is_program(path))
+}
 
 /// Replaces `path` in one step, so a reader never sees a part of the content.
 pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {

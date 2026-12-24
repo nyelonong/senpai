@@ -143,7 +143,7 @@ pub fn parse_document_request(text: &PyStr) -> Result<DocumentRequest> {
 // diff payload
 // ---------------------------------------------------------------------------
 
-static HUNK_HEADER: std::sync::LazyLock<Regex> =
+pub(crate) static HUNK_HEADER: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$").expect("hunk pattern"));
 
 #[derive(Debug, Clone, PartialEq)]

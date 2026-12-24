@@ -51,6 +51,12 @@ impl Default for RunningRules {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LintRules {
+    pub go_config: Option<PathBuf>,
+    pub doc_tools: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
@@ -58,6 +64,7 @@ struct Settings {
     require_review: Option<bool>,
     work: WorkRules,
     running: RunningRules,
+    lint: LintRules,
     has_senpai: bool,
 }
 
@@ -107,6 +114,10 @@ impl Config {
 
     pub fn running_rules() -> Result<RunningRules> {
         Ok(Self::global_settings()?.running)
+    }
+
+    pub fn lint_rules() -> Result<LintRules> {
+        Ok(Self::global_settings()?.lint)
     }
 
     fn global_settings() -> Result<Settings> {
@@ -297,6 +308,17 @@ fn parse_work(work: &Object) -> std::result::Result<WorkRules, String> {
     })
 }
 
+fn parse_lint(lint: &Object, directory: &Path) -> std::result::Result<LintRules, String> {
+    let path = |value: &Value| {
+        let text = value.as_pystr().filter(|text| !text.is_blank()).ok_or("lint.go_config must be a path")?;
+        Ok::<_, String>(directory.join(os::os_path(&os::expanduser(text.display().as_bytes()))))
+    };
+    Ok(LintRules {
+        go_config: lint.get("go_config").map(path).transpose()?,
+        doc_tools: lint.get("doc_tools").map_or(Ok(Vec::new()), |value| texts(value, "lint.doc_tools"))?,
+    })
+}
+
 fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
     let mut settings = Settings::default();
     let value = yaml::parse(text)?;
@@ -332,7 +354,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         return Ok(settings);
     }
     settings.has_senpai = true;
-    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running"])?;
+    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running", "lint"])?;
     if let Some(roots) = config.get("trusted_roots") {
         if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
@@ -364,6 +386,12 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             old_session_days: days("old_session_days", settings.running.old_session_days)?,
             left_on_days: days("left_on_days", settings.running.left_on_days)?,
         };
+    }
+    if let Some(lint) = config.get("lint") {
+        if kind != ConfigKind::Global {
+            return Err("lint is allowed only in the global config".into());
+        }
+        settings.lint = parse_lint(section(lint, "lint", &["go_config", "doc_tools"])?, directory)?;
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -444,6 +472,18 @@ mod tests {
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
         for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  left_on_days: soon\n", "running:\n  days: 5\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("running"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lint_rules_belong_to_the_global_config() {
+        let text = "lint:\n  go_config: go.yml\n  doc_tools: [shop]\n";
+        let expected = LintRules { go_config: Some(PathBuf::from("/ws/go.yml")), doc_tools: vec!["shop".into()] };
+        assert_eq!(parsed(text, ConfigKind::Global).unwrap().lint, expected);
+        assert_eq!(parsed("lint: {}\n", ConfigKind::Global).unwrap().lint, LintRules::default());
+        assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        for bad in ["lint: x\n", "lint:\n  go_config: ''\n", "lint:\n  go_config: [x]\n", "lint:\n  doc_tools: shop\n", "lint:\n  go: x\n"] {
+            assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("lint"), "{bad}");
         }
     }
 
@@ -565,6 +605,7 @@ empty_tool:
                 require_review: None,
                 work: WorkRules::default(),
                 running: RunningRules::default(),
+                lint: LintRules::default(),
                 has_senpai: true,
             },
             home: Some(real(&base)),

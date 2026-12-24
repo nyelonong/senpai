@@ -261,6 +261,39 @@ The gate lets a cherry-pick, a revert, a rebase and a message-only amend pass.
 - Local approval grants **no push, merge, deployment, recipient contact or publication authority**.
 - Read-only work needs no gate.
 
+## Lint
+
+```sh
+senpai lint go [--base REF]
+senpai lint comments [--with-doc] [--base REF]
+senpai lint docs [--hook] [FILE ...]
+```
+
+`senpai lint` exits with 0 when it finds nothing, 1 with findings on stdout, and 2 on an error.
+`go` passes on the output and the exit code of golangci-lint. New is what changed since the merge base with `REF`
+(default: `origin/main`), committed or not. No other command of senpai runs a lint by itself.
+
+```yaml
+# ~/.config/senpai/config.yaml
+lint:
+  go_config: go.golangci.yml
+  doc_tools: [shop]
+```
+
+- `go` needs golangci-lint on `PATH`. `go_config` starts at the folder of the config file. Without it, golangci-lint
+  finds the config of the repository itself. Each checkout gets its own cache in its Git folder,
+  because a cached finding names the checkout that first had it; `GOLANGCI_LINT_CACHE` wins.
+- `comments` also reads files that Git does not track yet. It skips licenses, links, directives such as
+  `nolint` and `eslint-disable`, and Go doc of exported names. `--with-doc` lists that Go doc too.
+- `docs` reads `~/.claude/CLAUDE.md`, `CLAUDE.md` and `AGENTS.md`, or each `FILE`, and the files that they import.
+  It asks senpai and the tools in `doc_tools` for the `--help` of each command that a document names, so list
+  only tools for which `--help` changes nothing.
+- In a document, write an argument as a placeholder, such as `<work>`. `docs` takes a plain word for a subcommand.
+- `docs --hook` is for the start of a session. It prints the findings for the agent and exits with 0; an
+  error exits with 1, because Claude Code takes 2 as a reason to stop.
+- `lint` is refused in a `.workbench.yaml`. An older senpai does not know it in the global config, so install this
+  version first.
+
 ## Document reviews
 
 ```sh

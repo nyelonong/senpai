@@ -10,6 +10,7 @@ description: Keep the tasks, sketches and next step of a piece of work, record w
 | to track work, know what is left, or pause or end it | Work and tasks |
 | to see a design before you write code | `senpai task sketch`, then `senpai open` |
 | to clear this session, or to continue in a new one | Sessions |
+| new code, comments or instruction files checked | Lint |
 | to approve a plan document or a diff | Review. Only on request |
 
 A sketch on the page asks for a yes in chat. It is not a review, and a yes in chat
@@ -95,6 +96,21 @@ REFERENCE.md of senpai has the settings. They change how the user's agents run, 
 **Running** on the same page shows the user which programs, containers and simulators run, and which
 look forgotten. The user can stop one there. A mark is no permission for you to stop it: ask
 the user first.
+
+# Lint
+
+Run these on your own work, before you call it done or open a review:
+
+```sh
+senpai lint go          # golangci-lint on the new Go code, from the root of the module
+senpai lint comments    # each new comment of the repository
+senpai lint docs        # paths, commands and flags in CLAUDE.md and AGENTS.md that do not exist
+```
+
+- Exit 1 means findings. Fix the code or the document, never the check or its config.
+- Remove a listed comment that tells what the code does. Keep one only when it states a constraint
+  that the code cannot show.
+- New is what changed since the merge base with `origin/main`. When that branch does not exist, pass `--base REF`.
 
 # Review
 

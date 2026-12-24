@@ -21,6 +21,9 @@ mod inbox;
 mod install;
 mod json;
 mod ledger;
+mod lint;
+mod lint_comments;
+mod lint_docs;
 mod markdown;
 mod os;
 mod process;
@@ -73,6 +76,7 @@ fn main() -> ExitCode {
         Some("work") => Some(work::work_main),
         Some("task") => Some(work::task_main),
         Some("session") => Some(session::main),
+        Some("lint") => Some(lint::main),
         _ => None,
     };
     if let Some(command) = service_command {
