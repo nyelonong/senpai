@@ -113,6 +113,13 @@ work:
 - `close_questions`: `work close` needs one `--answer` for each, and the log of the work keeps them.
 - The rules, tasks and logs stay on your computer, outside your repositories.
 
+## What still runs
+
+**Running** on the page of `senpai open` shows the agents and services that run in your projects,
+with their memory, on macOS. It marks a service whose terminal is closed and an agent session that
+is quiet for 3 days. senpai looks only while you have it open, and stops nothing.
+See [REFERENCE.md](REFERENCE.md#the-programs-that-run-now).
+
 ## An address to bookmark
 
 On macOS, `senpai address` gives the page one address that stays the same:

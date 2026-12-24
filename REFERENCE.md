@@ -363,7 +363,7 @@ senpai task list
 and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address. The page is part of the
 inbox service and also fits a phone screen.
 
-- The page only reads. It shows how many tasks are done, what waits for whom, and
+- The page changes nothing in your work. It shows how many tasks are done, what waits for whom, and
   the sketch and files of each task. An open page updates itself.
 - A sketch is **Approved** when the newest `review-doc` decision about that file
   approved exactly its current text. `consume-doc` does not end the label. The label
@@ -432,6 +432,34 @@ Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/
   needs you until that tool has finished.
 - Antigravity has no hook for a permission question, so it still shows as working then. It
   shows up at its first message, not at its start, and works until its background tasks end.
+
+### The programs that run now
+
+**Running** on the page shows the programs that run in the folder of a Git repository: the agents,
+the services with their ports, their age and the memory they use. It needs macOS for now.
+
+- senpai reads the processes only while you look at **Running**: when it opens, and then every 30
+  seconds. Nothing scans while the page is closed or hidden.
+- A program belongs to the repository of its folder, or else to that of the program that started
+  it. A worktree counts for its main checkout. Each process counts once.
+- The page gets the name of a program and its ports, never its arguments, because they can hold a
+  password.
+- **No owner** marks a program whose terminal, app or agent has ended. One without a port gets an
+  hour first, because browsers and tests leave small helpers that end by themselves. A service that `launchd` runs in such a folder looks
+  the same to senpai, so use **Keep** for it.
+- **Old session** marks an agent that sent no report for 3 days; without any report its start counts.
+  It needs [the hooks above](#the-agents-that-run-now); give them to each kind of agent that you use,
+  or one without them is marked 3 days after its start. Another number goes into the global config:
+
+  ```yaml
+  running:
+    old_session_days: 7
+  ```
+
+- **Keep** takes the mark away, and **Stop keeping** in the list of the project brings it back. A
+  service is kept by its name, ports and project, so also after a restart. An agent or a program
+  without a port is kept until it ends. The list is `kept.json` in the senpai folder.
+- senpai stops no program. Programs in containers are not in the list.
 
 ### An address that stays the same
 

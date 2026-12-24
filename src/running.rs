@@ -1,0 +1,401 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::agents::{self, Reports, SHELLS};
+use crate::config::Config;
+use crate::json::{self, Object, Value};
+use crate::work::{failed, main_checkout, Outcome};
+use crate::{inbox, os, process};
+
+const KEPT: &str = "kept.json";
+const DAY_SECONDS: u64 = 24 * 60 * 60;
+const HELPER_SECONDS: u64 = 60 * 60;
+const FIRST_PROCESS: u32 = 1;
+
+#[derive(Clone, Debug, Default)]
+struct Program {
+    id: String,
+    parent: u32,
+    name: String,
+    agent: Option<&'static str>,
+    terminal: Option<u32>,
+    started: u64,
+    last_report: Option<u64>,
+    project: Option<PathBuf>,
+    ports: Vec<u16>,
+    memory: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Owner {
+    Agent(&'static str),
+    Terminal,
+    App,
+}
+
+impl Owner {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Agent(name) => name,
+            Self::Terminal => "terminal",
+            Self::App => "app",
+        }
+    }
+}
+
+impl Program {
+    fn is_shell(&self) -> bool {
+        SHELLS.contains(&self.name.as_str())
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.agent {
+            Some(_) => "agent",
+            None if self.ports.is_empty() => "other",
+            None => "service",
+        }
+    }
+
+    fn kept_as(&self) -> String {
+        match (&self.project, self.kind()) {
+            (Some(project), "service") => format!("{} {:?} {}", self.name, self.ports, project.display()),
+            _ => self.id.clone(),
+        }
+    }
+}
+
+struct Programs(BTreeMap<u32, Program>);
+
+impl Programs {
+    fn read(reports: &Reports) -> Option<Self> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut projects = HashMap::new();
+        let mut project_of = |folder: PathBuf| projects.entry(folder).or_insert_with_key(|folder| project(folder, home.as_deref())).clone();
+        let read = |pid| {
+            let found = process::find(pid)?;
+            let [file, title] = process::names(pid).unwrap_or_else(|| [found.name.clone(), String::new()]);
+            let id = format!("{pid}-{}", found.started);
+            let report = reports.get(&id);
+            let agent = report.map(|report| report.agent).or_else(|| agents::name_of(&file)).or_else(|| agents::name_of(&title));
+            let program = Program {
+                id,
+                parent: found.parent,
+                name: file,
+                agent,
+                terminal: found.terminal,
+                started: found.started / 1_000_000,
+                last_report: report.map(|report| report.at),
+                project: process::folder(pid).and_then(&mut project_of),
+                ..Program::default()
+            };
+            Some((pid, program))
+        };
+        let mut programs = Self(process::ids_of_this_user()?.into_iter().filter_map(read).collect());
+        programs.share_projects();
+        for (pid, program) in programs.0.iter_mut().filter(|(_, program)| program.project.is_some()) {
+            program.ports = process::listening_ports(*pid);
+            program.memory = process::memory(*pid);
+        }
+        programs.drop_inherited_ports();
+        Some(programs)
+    }
+
+    fn ancestors(&self, pid: u32) -> impl Iterator<Item = (u32, &Program)> {
+        let parent = |program: &Program| self.0.get_key_value(&program.parent).map(|(pid, program)| (*pid, program));
+        // The list is not read in one moment, so it can hold a circle.
+        std::iter::successors(self.0.get(&pid).and_then(parent), move |(_, program)| parent(program)).take(self.0.len())
+    }
+
+    /// A program that gives terminals to others, such as tmux. The folder in
+    /// which it started says nothing about the programs in its terminals.
+    fn terminal_hosts(&self) -> HashSet<u32> {
+        let in_terminal = self.0.values().filter(|program| program.terminal.is_some());
+        let parents = in_terminal.map(|program| program.parent);
+        parents.filter(|pid| self.0.get(pid).is_some_and(|parent| parent.terminal.is_none() && parent.agent.is_none())).collect()
+    }
+
+    fn share_projects(&mut self) {
+        let hosts = self.terminal_hosts();
+        let project = |pid: u32| {
+            let own = self.0.get(&pid).map(|program| (pid, program));
+            let mut line = own.into_iter().chain(self.ancestors(pid)).take_while(|(pid, _)| !hosts.contains(pid));
+            line.find_map(|(_, program)| program.project.clone())
+        };
+        let projects = self.0.keys().map(|pid| project(*pid)).collect::<Vec<_>>();
+        for (program, project) in self.0.values_mut().zip(projects) {
+            program.project = project;
+        }
+    }
+
+    /// A child can hold the open port of the program that started it.
+    fn drop_inherited_ports(&mut self) {
+        let is_inherited = |pid: u32, port: &u16| self.ancestors(pid).any(|(_, above)| above.ports.contains(port));
+        let own = |(pid, program): (&u32, &Program)| program.ports.iter().copied().filter(|port| !is_inherited(*pid, port)).collect();
+        let ports = self.0.iter().map(own).collect::<Vec<Vec<u16>>>();
+        for (program, ports) in self.0.values_mut().zip(ports) {
+            program.ports = ports;
+        }
+    }
+
+    fn owner(&self, pid: u32, hosts: &HashSet<u32>) -> Option<Owner> {
+        if let Some(name) = self.ancestors(pid).find_map(|(_, program)| program.agent) {
+            return Some(Owner::Agent(name));
+        }
+        let own = self.0.get(&pid)?;
+        let line = || std::iter::once((pid, own)).chain(self.ancestors(pid));
+        if line().any(|(pid, program)| program.terminal.is_some() || hosts.contains(&pid)) {
+            return Some(Owner::Terminal);
+        }
+        let (top, program) = line().last()?;
+        let is_app = top != pid && !program.is_shell() && program.project.is_none();
+        (program.parent != FIRST_PROCESS || is_app).then_some(Owner::App)
+    }
+
+    fn memory_by_program(&self) -> BTreeMap<u32, u64> {
+        let is_shown = |pid: u32, program: &Program| {
+            let is_inside = || self.ancestors(pid).any(|(_, above)| !above.is_shell() && above.project == program.project);
+            program.project.is_some() && !program.is_shell() && (program.kind() != "other" || !is_inside())
+        };
+        let mut memory: BTreeMap<u32, u64> = self.0.iter().filter(|(pid, program)| is_shown(**pid, program)).map(|(pid, _)| (*pid, 0)).collect();
+        for (pid, program) in self.0.iter().filter(|(_, program)| program.project.is_some()) {
+            let line = std::iter::once((*pid, program)).chain(self.ancestors(*pid));
+            let holder = line.filter(|(_, above)| above.project == program.project).find(|(pid, _)| memory.contains_key(pid));
+            if let Some(total) = holder.and_then(|(pid, _)| memory.get_mut(&pid)) {
+                *total += program.memory;
+            }
+        }
+        memory
+    }
+}
+
+fn project(folder: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    folder.ancestors().find(|dir| dir.join(".git").exists()).filter(|root| Some(*root) != home)?;
+    Some(main_checkout(folder))
+}
+
+struct Rules {
+    kept: Vec<String>,
+    old_session_seconds: u64,
+    has_reports: bool,
+    now: u64,
+}
+
+impl Rules {
+    /// Browsers and test runs leave small helpers that end by themselves, so
+    /// one without a port gets an hour.
+    fn check(&self, program: &Program, owner: Option<Owner>) -> Option<&'static str> {
+        let age = |since: u64| self.now.saturating_sub(since);
+        let is_old_session = || age(program.last_report.unwrap_or(program.started)) >= self.old_session_seconds;
+        match owner {
+            _ if self.kept.contains(&program.kept_as()) => None,
+            None if program.kind() != "other" || age(program.started) >= HELPER_SECONDS => Some("no-owner"),
+            Some(_) if program.agent.is_some() && self.has_reports && is_old_session() => Some("old-session"),
+            _ => None,
+        }
+    }
+}
+
+fn projects(programs: &Programs, rules: &Rules) -> Vec<Value> {
+    let hosts = programs.terminal_hosts();
+    let mut projects: BTreeMap<&Path, Vec<(u64, Object)>> = BTreeMap::new();
+    for (pid, memory) in programs.memory_by_program() {
+        let program = &programs.0[&pid];
+        let Some(project) = program.project.as_deref() else { continue };
+        let owner = programs.owner(pid, &hosts);
+        let quiet = program.last_report.map(|at| Value::Int((rules.now.saturating_sub(at) / 60).into()));
+        let value = Object::new()
+            .with("id", program.id.as_str())
+            .with("name", program.agent.unwrap_or(&program.name))
+            .with("kind", program.kind())
+            .with("ports", program.ports.iter().map(|port| Value::Int((*port).into())).collect::<Vec<_>>())
+            .with("minutes", Value::Int((rules.now.saturating_sub(program.started) / 60).into()))
+            .with("quiet", quiet.unwrap_or(Value::Null))
+            .with("memory", Value::Int(memory.into()))
+            .with("owner", owner.map(|owner| owner.name().to_string()))
+            .with("check", rules.check(program, owner).map(str::to_string))
+            .with("kept", rules.kept.contains(&program.kept_as()));
+        projects.entry(project).or_default().push((memory, value));
+    }
+    let mut projects = projects
+        .into_iter()
+        .map(|(project, mut programs)| {
+            programs.sort_by_key(|(memory, _)| std::cmp::Reverse(*memory));
+            (programs.iter().map(|(memory, _)| memory).sum::<u64>(), project, programs)
+        })
+        .collect::<Vec<_>>();
+    projects.sort_by_key(|(memory, ..)| std::cmp::Reverse(*memory));
+    let paths = projects.iter().map(|(_, project, _)| *project).collect::<Vec<_>>();
+    let value = |(memory, project, programs): (u64, &Path, Vec<(u64, Object)>)| {
+        let name = shortest_name(project, &paths);
+        let programs = programs.into_iter().map(|(_, program)| Value::Object(program)).collect::<Vec<_>>();
+        Value::Object(Object::new().with("name", name).with("memory", Value::Int(memory.into())).with("programs", programs))
+    };
+    projects.into_iter().map(value).collect()
+}
+
+fn shortest_name(project: &Path, all: &[&Path]) -> String {
+    let parts = project.iter().collect::<Vec<_>>();
+    let ends = (0..parts.len()).rev().map(|start| parts[start..].iter().collect::<PathBuf>());
+    let mut unique = ends.filter(|end| all.iter().filter(|other| other.ends_with(end)).count() == 1);
+    unique.next().unwrap_or_else(|| project.to_path_buf()).to_string_lossy().into_owned()
+}
+
+fn read_programs(reports: &Reports) -> Outcome<Programs> {
+    Programs::read(reports).ok_or_else(|| "The list of running programs needs macOS for now.".to_string())
+}
+
+pub(crate) fn list() -> Outcome<Object> {
+    let reports = agents::reports()?;
+    let programs = read_programs(&reports)?;
+    let days = Config::old_session_days().map_err(|e| e.message())?;
+    let rules = Rules {
+        kept: read_kept(&kept_path()?).unwrap_or_default(),
+        old_session_seconds: days.saturating_mul(DAY_SECONDS),
+        has_reports: !reports.is_empty(),
+        now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs()),
+    };
+    Ok(Object::new().with("projects", projects(&programs, &rules)))
+}
+
+fn kept_path() -> Outcome<PathBuf> {
+    Ok(inbox::home().map_err(|e| e.message())?.join(KEPT))
+}
+
+fn read_kept(path: &Path) -> Outcome<Vec<String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(failed("read", path, &e)),
+    };
+    let value = json::loads_str(&text).ok();
+    let names = value.as_ref().and_then(Value::as_array).and_then(|items| items.iter().map(|item| Some(item.as_pystr()?.display())).collect());
+    names.ok_or_else(|| format!("{} is damaged; repair it, or delete it to keep nothing", path.display()))
+}
+
+pub(crate) fn keep(id: &str, keep: bool) -> Outcome<bool> {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let programs = read_programs(&agents::reports()?)?;
+    let Some(program) = programs.0.values().find(|program| program.id == id && program.project.is_some()) else { return Ok(false) };
+    let name = program.kept_as();
+    let _writer = WRITER.lock().map_err(|e| e.to_string())?;
+    let path = kept_path()?;
+    let mut kept = read_kept(&path)?;
+    kept.retain(|other| *other != name && agents::is_running(other) != Some(false));
+    if keep {
+        kept.push(name);
+    }
+    let text = json::dumps(&Value::Array(kept.into_iter().map(|name| Value::str(&name)).collect()), json::COMPACT);
+    inbox::ensure_home().map_err(|e| e.message())?;
+    os::write_atomic(&path, text.as_bytes())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Row<'a> = (u32, u32, &'a str, Option<u32>, Option<&'a str>, &'a [u16]);
+
+    fn programs(rows: &[Row]) -> Programs {
+        let mut programs = Programs(
+            rows.iter()
+                .map(|(pid, parent, name, terminal, project, ports)| {
+                    let program = Program {
+                        id: format!("{pid}-1"),
+                        parent: *parent,
+                        name: name.to_string(),
+                        agent: agents::name_of(name),
+                        terminal: *terminal,
+                        project: project.map(PathBuf::from),
+                        ports: ports.to_vec(),
+                        memory: 1 << pid,
+                        ..Program::default()
+                    };
+                    (*pid, program)
+                })
+                .collect(),
+        );
+        programs.share_projects();
+        programs.drop_inherited_ports();
+        programs
+    }
+
+    fn owners(programs: &Programs) -> Vec<(u32, Option<Owner>)> {
+        let hosts = programs.terminal_hosts();
+        programs.memory_by_program().keys().map(|pid| (*pid, programs.owner(*pid, &hosts))).collect()
+    }
+
+    const SHOP: Option<&str> = Some("/shop");
+
+    #[test]
+    fn a_service_below_a_program_without_owner_has_none_too() {
+        let found = programs(&[(2, 1, "npm", None, SHOP, &[]), (3, 2, "sh", None, SHOP, &[]), (4, 3, "node", None, SHOP, &[5173])]);
+        assert_eq!(owners(&found), [(2, None), (4, None)]);
+    }
+
+    #[test]
+    fn a_terminal_an_app_and_an_agent_own_what_they_start() {
+        let found = programs(&[
+            (2, 1, "tmux", None, SHOP, &[]),
+            (3, 2, "zsh", Some(7), None, &[]),
+            (4, 3, "node", Some(7), SHOP, &[1]),
+            (5, 1, "Editor", None, None, &[]),
+            (6, 5, "node", None, SHOP, &[2]),
+            (7, 2, "claude", Some(8), SHOP, &[]),
+            (8, 7, "node", None, SHOP, &[3]),
+            (9, 99, "node", None, SHOP, &[4]),
+        ]);
+        let claude = Some(Owner::Agent("Claude Code"));
+        let expected = [(4, Some(Owner::Terminal)), (6, Some(Owner::App)), (7, Some(Owner::Terminal)), (8, claude), (9, Some(Owner::App))];
+        assert_eq!(owners(&found), expected, "tmux itself belongs to no project");
+    }
+
+    #[test]
+    fn each_process_counts_once() {
+        let found = programs(&[
+            (2, 1, "claude", Some(1), SHOP, &[]),
+            (3, 2, "helper", None, None, &[]),
+            (4, 2, "zsh", None, Some("/books"), &[]),
+            (5, 4, "node", None, Some("/books"), &[80]),
+            (6, 5, "worker", None, Some("/books"), &[80]),
+            (7, 6, "back", None, SHOP, &[]),
+        ]);
+        let shown = found.memory_by_program();
+        assert_eq!(shown, BTreeMap::from([(2, (1 << 2) + (1 << 3) + (1 << 7)), (5, (1 << 5) + (1 << 6))]), "a shell above all others is not shown");
+    }
+
+    #[test]
+    fn projects_with_the_same_folder_name_show_the_folder_above() {
+        let all = ["/a/shop", "/b/shop", "/b/books"].map(Path::new);
+        assert_eq!(all.map(|project| shortest_name(project, &all)), ["a/shop", "b/shop", "books"]);
+    }
+
+    #[test]
+    fn a_circle_of_parents_ends() {
+        let found = programs(&[(2, 3, "a", None, SHOP, &[]), (3, 2, "b", None, SHOP, &[])]);
+        assert!(owners(&found).is_empty());
+    }
+
+    #[test]
+    fn a_silent_session_is_marked_only_when_agents_report() {
+        let rules = |has_reports| Rules { kept: Vec::new(), old_session_seconds: 100, has_reports, now: 1000 };
+        let session = |started, last_report| Program { agent: Some("Pi"), started, last_report, ..Program::default() };
+        let check = |has_reports, program| rules(has_reports).check(&program, Some(Owner::Terminal));
+        assert_eq!(check(true, session(900, None)), Some("old-session"));
+        assert_eq!(check(true, session(901, None)), None);
+        assert_eq!(check(true, session(1, Some(950))), None);
+        assert_eq!(check(false, session(1, None)), None);
+        assert_eq!(check(true, Program::default()), None, "only an agent has a session");
+    }
+
+    #[test]
+    fn a_helper_without_a_port_gets_an_hour() {
+        let rules = Rules { kept: Vec::new(), old_session_seconds: 1, has_reports: true, now: HELPER_SECONDS + 1 };
+        let check = |started, ports: &[u16]| rules.check(&Program { started, ports: ports.to_vec(), ..Program::default() }, None);
+        assert_eq!((check(1, &[]), check(2, &[]), check(2, &[80])), (Some("no-owner"), None, Some("no-owner")));
+    }
+}

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use crate::work::{failed, main_checkout, Outcome, Work};
 use crate::{inbox, os};
 
 const REPORTS: &str = "agents";
-const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "fish", "ksh"];
+pub(crate) const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "fish", "ksh"];
 const UNCHANGED_REWRITE_SECONDS: u64 = 60;
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
@@ -252,7 +253,7 @@ fn keep_waiting(path: &Path, before: Option<Report>, askers: Vec<String>) -> Out
     }
 }
 
-fn is_running(name: &str) -> Option<bool> {
+pub(crate) fn is_running(name: &str) -> Option<bool> {
     let (pid, started) = name.split_once('-')?;
     let (pid, started) = (pid.parse().ok()?, started.parse::<u64>().ok()?);
     Some(process::find(pid).is_some_and(|found| found.started == started))
@@ -269,6 +270,25 @@ fn forget_ended_agents(folder: &Path) {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+pub(crate) struct LastReport {
+    pub agent: &'static str,
+    pub at: u64,
+}
+
+pub(crate) type Reports = HashMap<String, LastReport>;
+
+pub(crate) fn name_of(id: &str) -> Option<&'static str> {
+    AGENTS.iter().find(|agent| agent.id == id).map(|agent| agent.name)
+}
+
+pub(crate) fn reports() -> Outcome<Reports> {
+    let read = |(name, path): (String, PathBuf)| {
+        let report = Report::parse(&fs::read_to_string(path).ok()?)?;
+        Some((name, LastReport { agent: name_of(&report.agent)?, at: report.at }))
+    };
+    Ok(files(&folder()?).into_iter().filter_map(read).collect())
 }
 
 pub(crate) fn list(works: &Path) -> Outcome<Vec<Value>> {

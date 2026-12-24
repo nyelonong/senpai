@@ -92,6 +92,9 @@ them yourself. The page lists each running agent whose settings call `report`, w
 its task and whether it needs the user; the task is the one that `senpai session set` recorded.
 REFERENCE.md of senpai has the settings. They change how the user's agents run, so ask first.
 
+**Running** on the same page shows the user which programs run in each project and which have no
+owner any more. A mark there is no permission to stop a program: ask the user first.
+
 # Review
 
 The gate launches the runtime's review surface, hands it the real working-tree

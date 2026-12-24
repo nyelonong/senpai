@@ -39,12 +39,15 @@ pub struct WorkRules {
     pub close_questions: Vec<String>,
 }
 
+const OLD_SESSION_DAYS: u64 = 3;
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
     checks: Vec<Check>,
     require_review: Option<bool>,
     work: WorkRules,
+    old_session_days: Option<u64>,
     has_senpai: bool,
 }
 
@@ -89,10 +92,18 @@ impl Config {
     }
 
     pub fn work_rules() -> Result<WorkRules> {
+        Ok(Self::global_settings()?.work)
+    }
+
+    pub fn old_session_days() -> Result<u64> {
+        Ok(Self::global_settings()?.old_session_days.unwrap_or(OLD_SESSION_DAYS))
+    }
+
+    fn global_settings() -> Result<Settings> {
         if env_path(CONFIG_ENV).or_else(default_path).is_none() {
-            return Ok(WorkRules::default());
+            return Ok(Settings::default());
         }
-        Ok(Self::load()?.global.work)
+        Ok(Self::load()?.global)
     }
 
     fn is_trusted(&self, directory: &Path) -> bool {
@@ -311,7 +322,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         return Ok(settings);
     }
     settings.has_senpai = true;
-    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work"])?;
+    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running"])?;
     if let Some(roots) = config.get("trusted_roots") {
         if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
@@ -329,6 +340,14 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             return Err("work is allowed only in the global config".into());
         }
         settings.work = parse_work(section(work, "work", &["max_active", "close_questions"])?)?;
+    }
+    if let Some(running) = config.get("running") {
+        if kind != ConfigKind::Global {
+            return Err("running is allowed only in the global config".into());
+        }
+        let days = section(running, "running", &["old_session_days"])?.get("old_session_days");
+        let number = |value: &Value| value.as_int().and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0);
+        settings.old_session_days = days.map(|value| number(value).ok_or("running.old_session_days must be a number from 1")).transpose()?;
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -398,6 +417,16 @@ mod tests {
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
         for bad in ["work: 3\n", "work:\n  max_active: 0\n", "work:\n  max_active: three\n", "work:\n  close_questions: Why?\n", "work:\n  limit: 3\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("work"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_days_of_an_old_session_belong_to_the_global_config() {
+        let text = "running:\n  old_session_days: 5\n";
+        assert_eq!(parsed(text, ConfigKind::Global).unwrap().old_session_days, Some(5));
+        assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  days: 5\n"] {
+            assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("running"), "{bad}");
         }
     }
 
@@ -518,6 +547,7 @@ empty_tool:
                 checks: Vec::new(),
                 require_review: None,
                 work: WorkRules::default(),
+                old_session_days: None,
                 has_senpai: true,
             },
             home: Some(real(&base)),

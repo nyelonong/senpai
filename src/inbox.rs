@@ -1362,17 +1362,19 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             let body = service.items_json();
             html::respond(request, 200, body, "application/json; charset=utf-8");
         }
+        (tiny_http::Method::Get, ["api", "running"]) => {
+            service.keep_running();
+            work_page::serve_running(request);
+        }
+        (tiny_http::Method::Post, ["api", "running", "keep"]) => match read_answer(&mut request) {
+            Ok(body) => work_page::serve_keep(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
         (tiny_http::Method::Post, ["api", "answer"]) => {
-            let Some(size) = request.body_length() else {
-                return html::fail(request, 411, "an answer needs a Content-Length");
+            let body = match read_answer(&mut request) {
+                Ok(body) => body,
+                Err((status, message)) => return html::fail(request, status, message),
             };
-            if size > MAX_ANSWER_BYTES {
-                return html::fail(request, 413, "the answer is too large");
-            }
-            let mut body = Vec::with_capacity(size);
-            if request.as_reader().take(size as u64).read_to_end(&mut body).is_err() {
-                return html::fail(request, 400, "the answer is not valid JSON");
-            }
             match parse_answer(&body, service) {
                 Ok((ask, answer)) => {
                     if ask.settle(answer) {
@@ -1387,6 +1389,16 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get | tiny_http::Method::Post, _) => html::fail(request, 404, "not found"),
         _ => html::fail(request, 501, "unsupported method"),
     }
+}
+
+fn read_answer(request: &mut tiny_http::Request) -> std::result::Result<Vec<u8>, (u16, &'static str)> {
+    let size = request.body_length().ok_or((411, "an answer needs a Content-Length"))?;
+    if size > MAX_ANSWER_BYTES {
+        return Err((413, "the answer is too large"));
+    }
+    let mut body = Vec::with_capacity(size);
+    request.as_reader().take(size as u64).read_to_end(&mut body).map_err(|_| (400, "the answer is not valid JSON"))?;
+    Ok(body)
 }
 
 fn idle_limit() -> Duration {

@@ -28,6 +28,7 @@ mod request;
 mod skill;
 mod result;
 mod reviewer;
+mod running;
 mod screenshots;
 mod session;
 mod snapshot;

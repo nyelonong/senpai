@@ -29,6 +29,10 @@ h1{font-size:22px;line-height:1.3;font-weight:800;margin:0;text-wrap:balance}
 h1:focus{outline:none}
 .count{color:var(--muted);margin:2px 0 12px}
 .count b{color:var(--fg);font-variant-numeric:tabular-nums}
+.places{display:flex;gap:6px;margin:0 0 14px}
+.places a{padding:7px 12px;border:1.5px solid var(--line);border-radius:8px;color:var(--muted);font-weight:700;font-size:13px;text-decoration:none}
+.places a[aria-current]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
+.total{font-size:32px;font-variant-numeric:tabular-nums}
 .goal{margin:6px 0 2px;max-width:70ch}
 .bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--ok)}
@@ -41,11 +45,20 @@ summary{cursor:pointer;padding:4px 0}
 .row:hover{background:var(--soft)}
 .row.wide{grid-template-columns:minmax(0,1fr) auto}
 .row .bar{grid-column:1/-1;height:6px}
-a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
 .id{color:var(--muted);font:12.5px var(--mono)}
 .name{display:block;font-weight:700}
 .why{display:block;color:var(--muted);font-size:13.5px}
 .tag{font-size:12.5px;font-weight:700;color:var(--accent);white-space:nowrap}
+.quiet{color:var(--muted);font-variant-numeric:tabular-nums}
+.row.act{grid-template-columns:minmax(0,1fr) auto auto}
+div.row:hover{background:none}
+button{font:700 13px var(--font);min-height:34px;padding:0 12px;border:1.5px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);cursor:pointer}
+button:hover{background:var(--soft)}
+.project{margin:0 0 8px}
+.project summary{margin:0;padding:10px 14px;font-size:15px;font-weight:400;list-style:none}
+.project summary::-webkit-details-marker{display:none}
+.project .bar i{background:var(--accent)}
 .idle{margin:18px 0 0;font-weight:700;color:var(--ok)}
 .you .list{border-color:var(--accent)}
 .blocked .list,.damaged .list{border-color:var(--red)}
@@ -297,6 +310,113 @@ function homeView(data) {
   ];
 }
 
+const RUNNING = "#/running";
+const SCAN_SECONDS = 30;
+const CHECKS = {"no-owner": "No owner", "old-session": "Old session"};
+
+function places() {
+  const place = (name, href) => {
+    const node = link("", href, name);
+    if (href === (location.hash || "#")) node.setAttribute("aria-current", "page");
+    return node;
+  };
+  return el("nav", "places", place("Work", "#"), place("Running", RUNNING), place("Inbox", INBOX));
+}
+
+function age(minutes) {
+  const [count, unit] = minutes < 60 ? [minutes, "min"] : minutes < QUIET_MINUTES ? [Math.floor(minutes / 60), "h"]
+    : [Math.floor(minutes / QUIET_MINUTES), "day"];
+  return count + " " + unit + (unit === "day" && count > 1 ? "s" : "");
+}
+
+function size(bytes) {
+  const mega = bytes / 1048576;
+  return mega < 1000 ? Math.round(mega) + " MB" : (mega / 1024).toFixed(1) + " GB";
+}
+
+function count(number, name) {
+  return number ? number + " " + name + (number === 1 ? "" : "s") : "";
+}
+
+function programName(program) {
+  return program.name + (program.kind === "service" ? program.ports.map(port => " :" + port).join("") : "");
+}
+
+let runningProblem = "";
+
+async function change(action, body) {
+  runningProblem = "";
+  try {
+    const answer = await fetch(BASE + "api/running/" + action, {method: "POST", body: JSON.stringify(body), cache: "no-store", headers: keyHeader()});
+    if (!answer.ok) runningProblem = (await answer.json()).error;
+  } catch {
+    runningProblem = "Nothing changed: the senpai service did not answer. Run senpai open and try again.";
+  }
+  refresh();
+}
+
+function keepButton(program, keep) {
+  const node = el("button", "", keep ? "Keep" : "Stop keeping");
+  node.type = "button";
+  node.dataset.key = "keep " + program.id;
+  node.setAttribute("aria-label", node.textContent + " " + programName(program));
+  node.addEventListener("click", () => {
+    node.disabled = true;
+    change("keep", {id: program.id, keep});
+  });
+  return node;
+}
+
+function checkRow(project, program) {
+  const quiet = program.check === "old-session" ? 
+    (program.quiet === null ? "no report since its start " + age(program.minutes) + " ago" : "no report for " + age(program.quiet)) : age(program.minutes);
+  return el("div", "row act", el("span", "", el("span", "name", programName(program)),
+    el("span", "why", [project.name, quiet, size(program.memory)].join(" · "))),
+    el("span", "tag red", "▲ " + CHECKS[program.check]), keepButton(program, true));
+}
+
+function programRow(program) {
+  const owner = {terminal: "from a terminal", app: "from an app"}[program.owner] || (program.owner ? "started by " + program.owner : "no owner");
+  const why = [owner, age(program.minutes), program.kept ? "kept" : ""].filter(Boolean).join(" · ");
+  return el("div", program.kept ? "row act" : "row wide", el("span", "", el("span", "name", programName(program)), el("span", "why", why)),
+    el("span", "tag quiet", size(program.memory)), program.kept ? keepButton(program, false) : null);
+}
+
+function projectPart(project, most) {
+  const of = kind => project.programs.filter(program => program.kind === kind);
+  const small = of("other").filter(program => !program.check && !program.kept);
+  const counts = [count(of("agent").length, "agent"), count(of("service").length, "service"), of("other").length ? of("other").length + " other" : ""];
+  const memory = el("i");
+  memory.style.width = Math.max(2, 100 * project.memory / most) + "%";
+  const node = el("details", "list project",
+    el("summary", "row wide", el("span", "", el("span", "name", project.name), el("span", "why", counts.filter(Boolean).join(" · "))),
+      el("span", "tag quiet", size(project.memory)), el("span", "bar", memory)),
+    ...project.programs.filter(program => !small.includes(program)).map(programRow),
+    small.length ? el("div", "row wide", el("span", "why", count(small.length, "program") + " without a port")) : null);
+  node.dataset.key = "project " + project.name;
+  return node;
+}
+
+function runningView(data) {
+  const checks = data.projects.flatMap(project => project.programs.filter(program => program.check).map(program => [project, program]));
+  checks.sort(([, a], [, b]) => b.minutes - a.minutes);
+  const memory = data.projects.reduce((sum, project) => sum + project.memory, 0);
+  const title = heading(size(memory));
+  title.classList.add("total");
+  const time = new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  const most = Math.max(1, ...data.projects.map(project => project.memory));
+  const problemText = runningProblem ? el("p", "notice offline", runningProblem) : null;
+  if (problemText) problemText.setAttribute("role", "alert");
+  return [
+    places(), problemText, title,
+    el("p", "count", "in " + (count(data.projects.length, "project") || "0 projects") + " on this computer · checked at " + time),
+    checks.length ? el("section", "blocked", el("h2", "", "Look at these", el("span", "", String(checks.length))),
+      el("div", "list", ...checks.map(([project, program]) => checkRow(project, program)))) : el("p", "idle", "Nothing here needs a check."),
+    data.projects.length ? el("section", "", el("h2", "", "Projects", el("span", "", String(data.projects.length))),
+      ...data.projects.map(project => projectPart(project, most))) : el("p", "none", "No program runs in the folder of a project."),
+  ];
+}
+
 const md = markdownit({html: false, linkify: true}).disable("image");
 const fence = md.renderer.rules.fence;
 const isDiagram = token => token.type === "fence" && token.info.trim() === "mermaid";
@@ -411,7 +531,7 @@ function taskView(task) {
 
 function route() {
   const [work, task] = location.hash.slice(1).split("/");
-  return {work, task, key: location.hash || "#"};
+  return {work, task, key: location.hash || "#", isRunning: location.hash === RUNNING};
 }
 
 function problem(text) {
@@ -431,13 +551,17 @@ function pause() {
   offline.hidden = false;
 }
 const scrolls = new Map();
+let scanned = 0;
+const isScanFresh = () => route().isRunning && Date.now() - scanned < SCAN_SECONDS * 1000;
 
 async function refresh() {
   const mine = ++turn;
-  const {work, task, key} = route();
+  const {work, task, key, isRunning} = route();
+  if (isRunning && document.hidden) return;
+  if (isRunning) scanned = Date.now();
   let status, body;
   try {
-    const response = await fetch(BASE + "api/works" + (task ? "/" + work + "/" + task : ""), {cache: "no-store", headers: keyHeader()});
+    const response = await fetch(BASE + (isRunning ? "api/running" : "api/works") + (!isRunning && task ? "/" + work + "/" + task : ""), {cache: "no-store", headers: keyHeader()});
     status = response.status;
     body = await response.text();
   } catch (failure) {
@@ -451,13 +575,14 @@ async function refresh() {
   }
   offline.hidden = true;
   offline.innerHTML = stopped;
-  if (shown.key === key && shown.body === body) return;
+  if (shown.key === key && shown.body === body && !isRunning) return;
   const data = JSON.parse(body);
   let parts;
   if (status === 401) parts = [heading("Sign in to senpai"), el("p", "none", data.error)];
+  else if (isRunning) parts = status === 200 ? runningView(data) : [places(), heading("Running"), el("p", "none", data.error)];
   else if (status !== 200) parts = problem(data.error);
   else if (task) parts = taskView(data);
-  else if (!work) parts = homeView(data);
+  else if (!work) parts = [places(), ...homeView(data)];
   else {
     const found = data.works.find(entry => entry.id === work);
     parts = found ? workView(found, data, data.agents.filter(agent => agent.work?.id === work)) : problem("There is no work with the id " + work + ".");
@@ -465,11 +590,14 @@ async function refresh() {
   const moved = shown.key !== key;
   const first = shown.key === null;
   const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
+  const focused = moved ? null : document.activeElement?.closest?.("[data-key]")?.dataset.key;
   shown = {key, body};
   app.parentElement.classList.toggle("sketch", Boolean(data.sketch));
   app.replaceChildren(...parts.filter(Boolean));
   app.querySelectorAll(".diagram").forEach(drawDiagram);
   for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
+  const again = focused && [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
+  if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
   const title = app.querySelector("h1");
   document.title = (title ? title.textContent + " · " : "") + "senpai";
   if (!moved) return;
@@ -481,7 +609,7 @@ history.scrollRestoration = "manual";
 addEventListener("scroll", () => { if (shown.key === route().key) scrolls.set(shown.key, scrollY); }, {passive: true});
 addEventListener("hashchange", refresh);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden && !isQuiet()) refresh(); }, 3000);
+setInterval(() => { if (!document.hidden && !isQuiet() && !isScanFresh()) refresh(); }, 3000);
 const tell = event => fetch(BASE + "api/" + event, {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
 setInterval(() => { if (!isQuiet()) tell("open").then(answer => { if (answer?.status === 503) pause(); }); }, 3000);
 addEventListener("pageshow", () => tell("open"));

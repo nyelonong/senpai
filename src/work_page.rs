@@ -1,4 +1,4 @@
-//! The page that shows the work and its tasks. It only reads, and without
+//! The page that shows the work and its tasks. It only reads them, and without
 //! `work.lock`, because senpai replaces each file there in one step.
 
 use std::fs;
@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::json::{self, Object, Value};
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
-use crate::{agents, html, inbox, ledger, os, request};
+use crate::{agents, html, inbox, ledger, os, request, running};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -53,6 +53,24 @@ pub(crate) fn serve_file(request: tiny_http::Request, path: &[&str]) {
     match found {
         Some((body, kind)) => html::respond_with_policy(request, 200, body, kind, FILE_POLICY),
         None => html::fail(request, 404, "not found"),
+    }
+}
+
+pub(crate) fn serve_running(request: tiny_http::Request) {
+    reply(request, running::list(), 500);
+}
+
+pub(crate) fn serve_keep(request: tiny_http::Request, body: &[u8]) {
+    let value = std::str::from_utf8(body).ok().and_then(|text| json::loads_str(text).ok());
+    let asked = value.as_ref().and_then(Value::as_object);
+    let id = asked.and_then(|asked| asked.get("id")).and_then(Value::as_pystr);
+    let (Some(id), Some(Value::Bool(keep))) = (id, asked.and_then(|asked| asked.get("keep"))) else {
+        return html::fail(request, 400, "give the id of a program, and keep as true or false");
+    };
+    match running::keep(&id.display(), *keep) {
+        Ok(true) => html::respond(request, 204, Vec::new(), ""),
+        Ok(false) => html::fail(request, 404, "that program does not run any more"),
+        Err(error) => html::fail(request, 500, &error),
     }
 }
 
