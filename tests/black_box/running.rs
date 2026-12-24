@@ -336,9 +336,9 @@ mod macos {
     }
 
     fn is_alive(program: &Program) -> bool {
-        // `kill` with signal 0 also finds a process that ended but still has an entry.
+        // `ps` also lists a process that is a zombie (Z) or that is exiting (E). Neither runs again.
         let state = run(Command::new("/bin/ps").args(["-o", "stat=", "-p", &program.pid.to_string()])).stdout;
-        !state.trim().is_empty() && !state.starts_with('Z')
+        !state.trim().is_empty() && !state.contains(['Z', 'E'])
     }
 
     pub fn a_program_ends_with_everything_below_it() {

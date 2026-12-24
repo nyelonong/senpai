@@ -424,7 +424,7 @@ fn docs_does_not_wait_for_a_service_that_a_help_starts() {
     let bench = docs_bench();
     bench.program(
         "rex",
-        "#!/bin/sh\n/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); open my $f, \">\", \"$ENV{HOME}/child\"; print $f \"$$\\n\"; close $f; sleep 20'\n\
+        "#!/bin/sh\n/usr/bin/perl -MPOSIX -e 'pipe my $r, my $w; if (fork) { close $w; <$r>; exit } POSIX::setsid(); open my $f, \">\", \"$ENV{HOME}/child\"; print $f \"$$\\n\"; close $f; close $w; sleep 20'\n\
          echo 'usage: rex start [--now]'\n",
     );
     bench.put("CLAUDE.md", "Run `rex start --now`.\n");
