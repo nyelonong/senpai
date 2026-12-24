@@ -276,12 +276,19 @@ senpai lint docs [--hook] [FILE ...]
 ```yaml
 # ~/.config/senpai/config.yaml
 lint:
-  go_config: go.golangci.yml
   doc_tools: [shop]
 ```
 
-- `go` needs golangci-lint on `PATH`. `go_config` starts at the folder of the config file. Without it, golangci-lint
-  finds the config of the repository itself. Each checkout gets its own cache in its Git folder,
+```yaml
+# ~/work/shop/.workbench.yaml
+senpai:
+  lint:
+    go_config: bin/go.golangci.yml
+```
+
+- `go` needs golangci-lint on `PATH`. It uses the config of the repository. A repository without one gets
+  the `go_config` of the nearest `.workbench.yaml`, which starts at the folder of that file. No other golangci-lint
+  run reads that one, so `make lint` stays the same as in CI. Each checkout gets its own cache in its Git folder,
   because a cached finding names the checkout that first had it; `GOLANGCI_LINT_CACHE` wins.
 - `comments` also reads files that Git does not track yet. It skips licenses, links, directives such as
   `nolint` and `eslint-disable`, and Go doc of exported names. `--with-doc` lists that Go doc too.
@@ -291,7 +298,7 @@ lint:
 - In a document, write an argument as a placeholder, such as `<work>`. `docs` takes a plain word for a subcommand.
 - `docs --hook` is for the start of a session. It prints the findings for the agent and exits with 0; an
   error exits with 1, because Claude Code takes 2 as a reason to stop.
-- `lint` is refused in a `.workbench.yaml`. An older senpai does not know it in the global config, so install this
+- `doc_tools` is only for the global config. An older senpai refuses a config with these keys, so install this
   version first.
 
 ## Document reviews

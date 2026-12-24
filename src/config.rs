@@ -51,12 +51,6 @@ impl Default for RunningRules {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LintRules {
-    pub go_config: Option<PathBuf>,
-    pub doc_tools: Vec<String>,
-}
-
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
@@ -64,7 +58,8 @@ struct Settings {
     require_review: Option<bool>,
     work: WorkRules,
     running: RunningRules,
-    lint: LintRules,
+    doc_tools: Vec<String>,
+    go_config: Option<PathBuf>,
     has_senpai: bool,
 }
 
@@ -116,8 +111,12 @@ impl Config {
         Ok(Self::global_settings()?.running)
     }
 
-    pub fn lint_rules() -> Result<LintRules> {
-        Ok(Self::global_settings()?.lint)
+    pub fn doc_tools() -> Result<Vec<String>> {
+        Ok(Self::global_settings()?.doc_tools)
+    }
+
+    pub fn go_config_for(repository: &Path) -> Result<Option<PathBuf>> {
+        Ok(Self::load()?.ancestor_settings(repository)?.into_iter().find_map(|settings| settings.go_config))
     }
 
     fn global_settings() -> Result<Settings> {
@@ -308,15 +307,10 @@ fn parse_work(work: &Object) -> std::result::Result<WorkRules, String> {
     })
 }
 
-fn parse_lint(lint: &Object, directory: &Path) -> std::result::Result<LintRules, String> {
-    let path = |value: &Value| {
-        let text = value.as_pystr().filter(|text| !text.is_blank()).ok_or("lint.go_config must be a path")?;
-        Ok::<_, String>(directory.join(os::os_path(&os::expanduser(text.display().as_bytes()))))
-    };
-    Ok(LintRules {
-        go_config: lint.get("go_config").map(path).transpose()?,
-        doc_tools: lint.get("doc_tools").map_or(Ok(Vec::new()), |value| texts(value, "lint.doc_tools"))?,
-    })
+fn parse_go_config(lint: &Object, directory: &Path) -> std::result::Result<Option<PathBuf>, String> {
+    let Some(value) = lint.get("go_config") else { return Ok(None) };
+    let path = value.as_pystr().filter(|text| !text.is_blank()).ok_or("senpai.lint.go_config must be a path")?;
+    Ok(Some(directory.join(os::os_path(&os::expanduser(path.display().as_bytes())))))
 }
 
 fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
@@ -341,7 +335,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             if senpai_value.as_object().is_some_and(|o| o.contains_key("trusted_roots")) {
                 return Err("trusted_roots is allowed only in the global config".into());
             }
-            let senpai = section(senpai_value, "senpai", &["require_review", "checks"])?;
+            let senpai = section(senpai_value, "senpai", &["require_review", "checks", "lint"])?;
             match senpai.get("require_review") {
                 None => {}
                 Some(Value::Bool(v)) => settings.require_review = Some(*v),
@@ -349,6 +343,9 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             }
             if let Some(checks) = senpai.get("checks") {
                 settings.checks = parse_checks(checks, directory, "senpai.checks")?;
+            }
+            if let Some(lint) = senpai.get("lint") {
+                settings.go_config = parse_go_config(section(lint, "senpai.lint", &["go_config"])?, directory)?;
             }
         }
         return Ok(settings);
@@ -391,7 +388,9 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         if kind != ConfigKind::Global {
             return Err("lint is allowed only in the global config".into());
         }
-        settings.lint = parse_lint(section(lint, "lint", &["go_config", "doc_tools"])?, directory)?;
+        if let Some(tools) = section(lint, "lint", &["doc_tools"])?.get("doc_tools") {
+            settings.doc_tools = texts(tools, "lint.doc_tools")?;
+        }
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -476,14 +475,17 @@ mod tests {
     }
 
     #[test]
-    fn lint_rules_belong_to_the_global_config() {
-        let text = "lint:\n  go_config: go.yml\n  doc_tools: [shop]\n";
-        let expected = LintRules { go_config: Some(PathBuf::from("/ws/go.yml")), doc_tools: vec!["shop".into()] };
-        assert_eq!(parsed(text, ConfigKind::Global).unwrap().lint, expected);
-        assert_eq!(parsed("lint: {}\n", ConfigKind::Global).unwrap().lint, LintRules::default());
-        assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
-        for bad in ["lint: x\n", "lint:\n  go_config: ''\n", "lint:\n  go_config: [x]\n", "lint:\n  doc_tools: shop\n", "lint:\n  go: x\n"] {
+    fn the_tools_of_a_lint_are_global_and_its_go_config_belongs_to_a_workspace() {
+        assert_eq!(parsed("lint:\n  doc_tools: [shop]\n", ConfigKind::Global).unwrap().doc_tools, ["shop"]);
+        assert!(parsed("lint: {}\n", ConfigKind::Global).unwrap().doc_tools.is_empty());
+        assert!(parsed("lint:\n  doc_tools: [shop]\n", ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        for bad in ["lint: x\n", "lint:\n  doc_tools: shop\n", "lint:\n  go_config: go.yml\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("lint"), "{bad}");
+        }
+        let workspace = parsed("senpai:\n  lint:\n    go_config: bin/go.yml\n", ConfigKind::Workbench).unwrap();
+        assert_eq!(workspace.go_config, Some(PathBuf::from("/ws/bin/go.yml")));
+        for bad in ["lint: x\n", "lint:\n    go_config: ''\n", "lint:\n    go_config: [x]\n", "lint:\n    doc_tools: [shop]\n"] {
+            assert!(parsed(&format!("senpai:\n  {bad}"), ConfigKind::Workbench).unwrap_err().contains("lint"), "{bad}");
         }
     }
 
@@ -605,7 +607,8 @@ empty_tool:
                 require_review: None,
                 work: WorkRules::default(),
                 running: RunningRules::default(),
-                lint: LintRules::default(),
+                doc_tools: Vec::new(),
+                go_config: None,
                 has_senpai: true,
             },
             home: Some(real(&base)),

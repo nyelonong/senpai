@@ -1,5 +1,6 @@
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 use crate::config::Config;
@@ -11,6 +12,7 @@ use crate::{diag, lint_comments, lint_docs, os, EXIT_ERROR, EXIT_NOT_APPROVED, E
 
 const CACHE_ENV: &str = "GOLANGCI_LINT_CACHE";
 const DEFAULT_BASE: &str = "origin/main";
+const OWN_CONFIGS: [&str; 4] = [".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"];
 const EXIT_HOOK_FAILED: i32 = 1;
 
 const USAGE: &str = "usage: senpai lint {go,comments,docs} ...\n";
@@ -24,8 +26,8 @@ Check new work before a person reads it.
 
 New is what changed since the merge base with REF (default: origin/main), committed or not.
 
-go        uses lint.go_config of the global config, else the config that golangci-lint finds
-          itself. It keeps one cache for each checkout, unless GOLANGCI_LINT_CACHE is set.
+go        uses the golangci-lint config of the repository, else senpai.lint.go_config of the
+          .workbench.yaml above it. It keeps one cache for each checkout, unless GOLANGCI_LINT_CACHE is set.
 comments  skips licenses, links, directives and Go doc of exported names; --with-doc lists
           that Go doc too
 docs      reads ~/.claude/CLAUDE.md, CLAUDE.md and AGENTS.md without FILE, and follows their
@@ -80,13 +82,24 @@ fn report(found: &Findings) -> Outcome<i32> {
     Ok(EXIT_NOT_APPROVED)
 }
 
+/// golangci-lint finds such a config itself, and `--config` would replace it.
+fn has_own_config(folder: &Path, repository: &Path) -> bool {
+    let folders = folder.ancestors().take_while(|folder| folder.starts_with(repository));
+    folders.flat_map(|folder| OWN_CONFIGS.map(|name| folder.join(name))).any(|config| config.exists())
+}
+
 fn go(argv: &[String]) -> Outcome<i32> {
     let options = Arguments::parse(argv, &["--base"], &[])?;
     options.exactly([])?;
     let mut linter = Command::new("golangci-lint");
     linter.arg("run");
-    if let Some(config) = Config::lint_rules().map_err(|e| e.message())?.go_config {
-        linter.arg("--config").arg(config);
+    let folder = std::env::current_dir().map_err(|e| format!("unable to find the current folder: {e}"))?;
+    let repository = git::run(&SystemGit, b".", &["rev-parse", "--show-toplevel"])
+        .map_or(folder.clone(), |root| os::os_path(root.strip_suffix(b"\n").unwrap_or(&root)).to_path_buf());
+    if !has_own_config(&folder, &repository) {
+        if let Some(config) = Config::go_config_for(&repository).map_err(|e| e.message())? {
+            linter.arg("--config").arg(config);
+        }
     }
     linter.arg(format!("--new-from-merge-base={}", options.option("--base").unwrap_or(DEFAULT_BASE))).arg("./...");
     if std::env::var_os(CACHE_ENV).is_none_or(|folder| folder.is_empty()) {
@@ -111,7 +124,7 @@ fn comments(argv: &[String]) -> Outcome<i32> {
 
 fn docs(argv: &[String]) -> Outcome<i32> {
     let options = Arguments::parse(argv, &[], &["--hook"])?;
-    let tools = Config::lint_rules().map_err(|e| e.message())?.doc_tools;
+    let tools = Config::doc_tools().map_err(|e| e.message())?;
     let found = lint_docs::find(options.positional(), tools)?;
     if options.option("--hook").is_none() {
         return report(&found);

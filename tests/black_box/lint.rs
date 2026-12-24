@@ -4,7 +4,7 @@ use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("go_runs_golangci_lint_on_new_code", go_runs_golangci_lint_on_new_code),
-    ("go_uses_the_config_of_the_person", go_uses_the_config_of_the_person),
+    ("go_uses_the_config_of_the_workspace", go_uses_the_config_of_the_workspace),
     ("each_checkout_has_its_own_golangci_lint_cache", each_checkout_has_its_own_golangci_lint_cache),
     ("the_exit_code_of_golangci_lint_passes_through", the_exit_code_of_golangci_lint_passes_through),
     ("a_missing_golangci_lint_is_an_error", a_missing_golangci_lint_is_an_error),
@@ -98,16 +98,31 @@ fn go_runs_golangci_lint_on_new_code() {
     assert_eq!(lines(&bench.lint(&["go", "--base", "HEAD"]))[1], "--new-from-merge-base=HEAD");
 }
 
-fn go_uses_the_config_of_the_person() {
+fn go_uses_the_config_of_the_workspace() {
     let bench = Bench::new();
     bench.program("golangci-lint", FAKE_GOLANGCI);
-    let beside = bench.tmp.path().join("go.golangci.yml");
-    let home = bench.tmp.path().join("home/go.yml");
-    for (setting, path) in [("go.golangci.yml", beside), ("~/go.yml", home)] {
-        bench.config(&format!("lint:\n  go_config: {setting}\n"));
-        let done = bench.lint(&["go"]);
-        assert_eq!(lines(&done)[..3], ["run", "--config", path.to_str().unwrap()], "{done:?}");
-    }
+    let workspace = bench.tmp.path().display();
+    let config = |folder: &Path| lines(&bench.lint_in(folder, &["go"], &[]))[1].to_string() + lines(&bench.lint_in(folder, &["go"], &[]))[2];
+    write(&bench.tmp.path().join(".workbench.yaml"), "senpai:\n  lint:\n    go_config: bin/go.yml\n");
+    let untrusted = bench.lint(&["go"]);
+    assert_eq!((untrusted.code, untrusted.stdout.as_str()), (EXIT_ERROR, ""));
+    assert!(untrusted.stderr.contains("trusted_roots"), "{}", untrusted.stderr);
+
+    bench.config(&format!("trusted_roots:\n  - {workspace}\n"));
+    bench.put("module/a.go", "package module\n");
+    let module = bench.root.join("module");
+    let expected = format!("--config{workspace}/bin/go.yml");
+    assert_eq!((config(&bench.root), config(&module)), (expected.clone(), expected.clone()));
+
+    bench.put("module/.golangci.toml", "version = \"2\"\n");
+    assert_eq!(config(&bench.root), expected, "it belongs to the module below");
+    assert_eq!(config(&module), "--new-from-merge-base=origin/main./...", "golangci-lint finds that one itself");
+    bench.put(".golangci.yml", "version: \"2\"\n");
+    assert_eq!(config(&bench.root), "--new-from-merge-base=origin/main./...");
+
+    write(&bench.tmp.path().join(".golangci.yml"), "version: \"2\"\n");
+    std::fs::remove_file(bench.root.join(".golangci.yml")).unwrap();
+    assert_eq!(config(&bench.root), expected, "one above the repository does not belong to it");
 }
 
 fn each_checkout_has_its_own_golangci_lint_cache() {
