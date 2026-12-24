@@ -5,8 +5,8 @@
 //! Every test gets its own directory and passes environment variables to the
 //! processes it starts; no test changes its own process environment, so tests
 //! can run in parallel. Each command starts from this process's environment
-//! with the inbox, Rex, Tern and terminal-browser switched off, so no test
-//! touches the person's real inbox or panes.
+//! with the inbox, Rex, Tern, terminal-browser and the browser switched off, so no
+//! test touches the person's real inbox or panes, or opens a tab.
 
 #![allow(dead_code)]
 
@@ -73,7 +73,7 @@ pub fn isolate(command: &mut Command) -> &mut Command {
     for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV, &LAUNCHER_ENV]) {
         command.env_remove(name);
     }
-    command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(CONFIG_ENV, "/dev/null");
+    command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(NO_BROWSER_ENV, "1").env(CONFIG_ENV, "/dev/null");
     for (name, value) in GIT_ENV {
         command.env(name, value);
     }
