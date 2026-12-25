@@ -1,74 +1,74 @@
 const CARD_MINUTES = 10;
 const POWER = "It can read all your work, and decide with Face ID.";
-const adding = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}, setup: {}, port: null};
+const newPhone = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}, setup: {}, port: null};
 const TURN_ON_MS = 60000;
 
-const isTurningOn = () => adding.stage === "turning";
-const isAddingPhone = () => adding.stage === "wait" || isTurningOn();
+const isTurningOn = () => newPhone.stage === "turning";
+const isAddingPhone = () => newPhone.stage === "wait" || isTurningOn();
 
 const cardKey = card => (card?.asks || []).map(ask => ask.id).join(" ");
 
 // The card of the service can end without a click here.
 function followCard(data, moved) {
-  if (moved) adding.problem = "";
-  if (moved && ["ended", "setup"].includes(adding.stage)) adding.stage = "";
+  if (moved) newPhone.problem = "";
+  if (moved && ["ended", "setup"].includes(newPhone.stage)) newPhone.stage = "";
   if (data.card) {
-    if (adding.stage !== "wait") adding.opened = Date.now();
-    adding.stage = "wait";
-  } else if (adding.stage === "wait") {
-    adding.stage = data.phones.length > adding.phones ? "" : "ended";
+    if (newPhone.stage !== "wait") newPhone.opened = Date.now();
+    newPhone.stage = "wait";
+  } else if (newPhone.stage === "wait") {
+    newPhone.stage = data.phones.length > newPhone.phones ? "" : "ended";
   }
   if (isTurningOn() && data.setup?.done) setTimeout(openCard);
-  if (isTurningOn() && data.setup?.error) Object.assign(adding, {stage: "setup", setup: {trouble: "other", text: data.setup.error}});
-  adding.phones = data.phones.length;
-  const drawn = adding.stage + " " + cardKey(data.card);
-  if (drawn !== adding.drawn) Object.assign(adding, {drawn, changed: Date.now(), problem: ""});
+  if (isTurningOn() && data.setup?.error) Object.assign(newPhone, {stage: "setup", setup: {trouble: "other", text: data.setup.error}});
+  newPhone.phones = data.phones.length;
+  const drawn = newPhone.stage + " " + cardKey(data.card);
+  if (drawn !== newPhone.drawn) Object.assign(newPhone, {drawn, changed: Date.now(), problem: ""});
 }
 
 // A redraw would take the cursor out of the name that the person types.
 function isNamingPhone({status, body}) {
-  return Boolean(document.activeElement?.closest?.(".adding label")) && status === 200 && adding.drawn === "wait " + cardKey(JSON.parse(body).card);
+  return Boolean(document.activeElement?.closest?.(".adding label")) && status === 200 && newPhone.drawn === "wait " + cardKey(JSON.parse(body).card);
 }
 
 function holdNewCard() {
-  if (Date.now() - adding.changed < HOLD_MS) hold(".adding .choices");
+  if (Date.now() - newPhone.changed < HOLD_MS) hold(".adding .choices");
 }
 
 async function clickCard(action, body = {}) {
-  if (adding.isSent) return false;
-  Object.assign(adding, {isSent: true, problem: ""});
+  if (newPhone.isSent) return false;
+  Object.assign(newPhone, {isSent: true, problem: ""});
   drawPhones();
   const {problem, setup} = await send("phones/" + action, body);
-  adding.isSent = false;
-  if (setup) Object.assign(adding, {stage: "setup", setup, changed: Date.now()});
+  newPhone.isSent = false;
+  if (setup) Object.assign(newPhone, {stage: "setup", setup, changed: Date.now()});
   if (!problem && action === "turn-on") startTurningOn();
   if (!problem && ["allow", "cancel"].includes(action)) {
-    adding.stage = "";
+    newPhone.stage = "";
     phonesAnswer.body = JSON.stringify({...JSON.parse(phonesAnswer.body), card: null});
   }
   drawnPhones = "";
   await refresh();
-  if (problem) adding.problem = capital(problem);
+  if (problem) newPhone.problem = capital(problem);
   if (route().place !== "phones") return !problem;
   drawPhones();
   (app.querySelector(".adding h2") || app.querySelector("h1"))?.focus({preventScroll: true});
   return !problem;
 }
 
-const openCard = (port = adding.port) => {
-  adding.port = port;
+const openCard = (port = newPhone.port) => {
+  newPhone.port = port;
   return clickCard("open", {port});
 };
 
 // While the service restarts, no answer comes that could end this.
 function startTurningOn() {
-  adding.stage = "turning";
-  const started = adding.started = Date.now();
+  newPhone.stage = "turning";
+  const started = newPhone.started = Date.now();
   setTimeout(() => {
-    if (!isTurningOn() || adding.started !== started) return;
-    adding.stage = "";
+    if (!isTurningOn() || newPhone.started !== started) return;
+    newPhone.stage = "";
     if (route().place !== "phones") return;
-    Object.assign(adding, {stage: "setup", setup: {trouble: "other", text: "The setup did not finish. Run senpai phone add in a terminal to see why."}});
+    Object.assign(newPhone, {stage: "setup", setup: {trouble: "other", text: "The setup did not finish. Run senpai phone add in a terminal to see why."}});
     drawPhones();
   }, TURN_ON_MS);
 }
@@ -81,7 +81,7 @@ function cardButton(key, text, press, className = "") {
   const node = button(text, press);
   node.className = className;
   node.dataset.key = "adding " + key;
-  node.disabled = adding.isSent;
+  node.disabled = newPhone.isSent;
   return node;
 }
 
@@ -92,13 +92,13 @@ const cardTitle = text => {
   return node;
 };
 const closeButton = () => cardButton("close", "Cancel", () => {
-  adding.stage = "";
+  newPhone.stage = "";
   drawPhones();
 });
-const cancelButton = () => cardButton("cancel", "Cancel", () => clickCard("cancel"));
+const cancelCardButton = () => cardButton("cancel", "Cancel", () => clickCard("cancel"));
 
 function say(title, ...parts) {
-  const problem = adding.problem ? el("p", "red", adding.problem) : null;
+  const problem = newPhone.problem ? el("p", "red", newPhone.problem) : null;
   problem?.setAttribute("role", "alert");
   const choices = parts.pop();
   return el("div", "say", cardTitle(title), ...parts, problem, el("div", "choices", ...choices));
@@ -127,7 +127,7 @@ function qrCard(data) {
   const grid = qrCode(data.address);
   const address = el("p", "address", grid ? "Or open" : "Open", el("code", "", data.address.slice("https://".length, -1)), "in Safari", button("Copy", () => copyText(data.address, "Address")));
   return el("section", "card adding", grid ? tile("code", qrPicture(grid)) : null,
-    say(grid ? "Point the camera of your phone at this" : "Open this address on your phone", address, onlineLine(data.card.online), [cancelButton()]));
+    say(grid ? "Point the camera of your phone at this" : "Open this address on your phone", address, onlineLine(data.card.online), [cancelCardButton()]));
 }
 
 function suggestedName({device}, phones) {
@@ -147,11 +147,11 @@ function aboutPhone({device, login, own}) {
 
 function askCard(ask, phones) {
   const name = el("input");
-  name.value = adding.names[ask.id] ?? suggestedName(ask, phones);
+  name.value = newPhone.names[ask.id] ?? suggestedName(ask, phones);
   name.maxLength = 60;
   name.autocomplete = "off";
   name.dataset.key = "adding name";
-  name.addEventListener("input", () => { adding.names[ask.id] = name.value; });
+  name.addEventListener("input", () => { newPhone.names[ask.id] = name.value; });
   return el("section", "card adding", tile("pair", String(ask.number)),
     say("Does your phone show " + ask.number + "?", ...aboutPhone(ask), el("p", "", POWER), el("label", "", "Name", name),
       [cardButton("allow", "Allow", () => allowPhone(ask, name.value.trim()), "primary"), cardButton("refuse", "Refuse", () => clickCard("refuse", {id: ask.id}))]));
@@ -166,13 +166,13 @@ function askersCard(asks, phones) {
     });
     return el("div", "asker", tile("pair", String(ask.number)), el("div", "about", ...aboutPhone(ask)), el("div", "choices", ...buttons));
   };
-  const problem = adding.problem ? el("p", "red", adding.problem) : null;
+  const problem = newPhone.problem ? el("p", "red", newPhone.problem) : null;
   problem?.setAttribute("role", "alert");
   return el("section", "card adding", el("div", "askers", cardTitle("Which number does your phone show?"), el("p", "", POWER), problem, ...asks.map(row)));
 }
 
 function endedCard() {
-  const isOld = Date.now() - adding.opened >= CARD_MINUTES * 60000;
+  const isOld = Date.now() - newPhone.opened >= CARD_MINUTES * 60000;
   return el("section", "card adding short", say(isOld ? "No phone came in " + CARD_MINUTES + " minutes" : "senpai stopped waiting",
     [cardButton("open", "Wait again", () => openCard(), "primary"), closeButton()]));
 }
@@ -189,12 +189,12 @@ const NOT_READY = {
 const openLink = (to, text) => outside(link("open", to, text));
 
 function setupCard() {
-  const {setup} = adding;
+  const {setup} = newPhone;
   if (setup.state) {
     const host = setup.address.slice("https://".length, -1);
     return el("section", "card adding short", say("Give senpai an address for your phone", el("p", "", el("b", "", host)),
       el("p", "", "Only devices in your Tailscale network can open it. The name goes into a public list of certificates and stays there."),
-      [cardButton("turn-on", "Turn on", () => clickCard("turn-on", {port: adding.port}), "primary"), closeButton()]));
+      [cardButton("turn-on", "Turn on", () => clickCard("turn-on", {port: newPhone.port}), "primary"), closeButton()]));
   }
   const [title, text, action] = NOT_READY[setup.trouble](setup);
   const again = setup.trouble === "port" && setup.free ? null : cardButton("again", "Check again", () => openCard(), action ? "" : "primary");
@@ -204,7 +204,7 @@ function setupCard() {
 const turningCard = () => el("section", "card adding short", say("Turning on…", el("p", "", "This takes a few seconds."), []));
 
 function addPhoneButton() {
-  if (adding.stage) return null;
+  if (newPhone.stage) return null;
   return cardButton("open", "Add a phone", () => {
     Object.assign(disconnecting, {name: "", failed: "", problem: ""});
     openCard(null);
@@ -215,7 +215,7 @@ function addPhoneCard(data) {
   if (data.card?.asks.length === 1) return askCard(data.card.asks[0], data.phones);
   if (data.card?.asks.length) return askersCard(data.card.asks, data.phones);
   if (data.card) return qrCard(data);
-  const card = {ended: endedCard, setup: setupCard, turning: turningCard}[adding.stage];
+  const card = {ended: endedCard, setup: setupCard, turning: turningCard}[newPhone.stage];
   if (card) return card();
-  return adding.problem ? el("p", "notice offline", adding.problem) : null;
+  return newPhone.problem ? el("p", "notice offline", newPhone.problem) : null;
 }

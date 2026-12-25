@@ -1,0 +1,54 @@
+#list .head .top{align-items:center}
+#list .head .top button[aria-current]{background:var(--accent-soft)}
+#list .head a.red{text-decoration:none}
+.first{max-width:560px;padding-top:12vh}
+.first .open{margin-top:4px}
+.folders td{white-space:nowrap}
+.folders td:first-child{white-space:normal;overflow-wrap:anywhere}
+.folders .red{font-weight:400}
+.folders tr.off td{color:var(--muted);font-weight:400}
+.programs.folders tr.off .choices button{background:var(--surface);color:var(--fg)}
+.programs.folders tbody tr.off td{background:var(--sunken)}
+.folders tr.fresh td{background:var(--accent-soft)}
+.programs.folders .slim{display:none}
+#add{width:min(560px,calc(100vw - 24px));padding:20px}
+#add h2{margin:0 0 4px 4px}
+#add .crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:0;margin:0 0 8px;min-height:32px}
+#add .crumbs button{background:none;padding:4px;font-weight:450;color:var(--accent);min-height:28px;border-radius:8px}
+#add .crumbs b{padding:4px;font-size:14px;font-weight:600}
+#add .crumbs i{color:var(--faint);font-style:normal}
+#add .dirs{height:min(344px,50vh);overflow:auto;margin:0 0 16px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);padding:6px 0}
+#add .dirs button{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:6px 10px;background:none;font-weight:450;font-size:15px;text-align:left;border-radius:12px}
+#add .dirs button:hover{background:var(--raised)}
+#add .dirs button span:not(.chevron){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#add .dirs small{color:var(--faint);font-size:13px;font-weight:400}
+#add .dirs .icon{color:var(--muted)}
+#add .dirs p{margin:0;padding:12px 10px}
+#add .ways{display:grid;gap:6px;margin:12px 0 14px}
+#add .ways button{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:0 12px;width:100%;padding:12px 14px;border-radius:14px;background:none;box-shadow:inset 0 0 0 1px var(--line);text-align:left;font-weight:400;font-size:15px;white-space:normal}
+#add .ways button:hover{background:var(--raised)}
+#add .ways button[aria-checked=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+#add .ways i{width:16px;height:16px;margin-top:3px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--faint)}
+#add .ways [aria-checked=true] i{box-shadow:inset 0 0 0 5px var(--accent)}
+#add .ways b{font-weight:600}
+#add .ways .end{color:var(--fg)}
+#add .ways p{grid-column:2/-1;margin:2px 0 0;font-size:14px;color:var(--muted)}
+#add .ways p.red{color:var(--hot)}
+#add .reach{display:flex;align-items:center;gap:8px;margin:0 0 16px 4px;color:var(--fg);font-size:14px}
+#add .reach .icon{width:18px;height:18px;color:var(--muted)}
+#add .error{margin:0 0 14px 4px;font-weight:500}
+#add .choices button{min-height:38px;padding:7px 16px}
+#add h2:focus{outline:none}
+#add h2+p{margin-left:4px}
+#add .at{margin-bottom:0}
+@container (max-width:760px){
+  .folders td:first-child{width:100%}
+  .programs.folders .slim{display:table-cell}
+}
+@media (min-width:821px){.top .narrow{display:none}}
+@media (max-width:820px){
+  .first{padding-top:4vh}
+  .top.keeps{align-items:center}
+  .top.keeps button{display:inline-block;min-height:40px;padding:4px 16px}
+  #add .choices button{min-height:46px}
+}

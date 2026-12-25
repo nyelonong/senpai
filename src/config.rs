@@ -58,6 +58,17 @@ pub struct DocumentFolder {
     pub below: PathBuf,
 }
 
+impl DocumentFolder {
+    pub fn is_whole(&self) -> bool {
+        self.below.as_os_str().is_empty()
+    }
+
+    pub fn to_text(&self) -> String {
+        let path = if self.is_whole() { self.base.clone() } else { self.base.join("**").join(&self.below) };
+        path.to_string_lossy().into_owned()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
@@ -126,6 +137,10 @@ impl Config {
 
     pub fn folders() -> Result<Vec<DocumentFolder>> {
         Ok(Self::global_settings()?.folders)
+    }
+
+    pub fn global_path() -> PathBuf {
+        env_path(CONFIG_ENV).or_else(default_path).unwrap_or_default()
     }
 
     pub fn go_config_for(repository: &Path) -> Result<Option<PathBuf>> {
@@ -349,7 +364,7 @@ fn parse_agent_checks(names: &Value, label: &str) -> std::result::Result<Vec<Str
     Ok(found)
 }
 
-fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
+pub fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
     let path = os::expanduser(text.as_bytes());
     if !os::isabs(&path) {
         return Err(format!("folders must hold full paths: {text}"));

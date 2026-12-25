@@ -124,7 +124,7 @@ A lint runs only when you call it, for example from a script in `checks`. See [R
 
 `senpai work` and `senpai task` keep the tasks of your agents. `senpai open` shows one page with
 what waits for you, your works and what runs. Press `⌘K` there to jump to anything.
-It also shows the Markdown files of the [folders that you list](REFERENCE.md#documents), and
+It also shows the Markdown files of the [folders that you add there](REFERENCE.md#documents), and
 **Jump to** searches their text.
 A work has a goal, and it ends as `done` or as `dropped`:
 

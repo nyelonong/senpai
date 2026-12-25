@@ -73,13 +73,13 @@ impl ActivatedService {
         names.extend(self.phone_door.iter().map(|_| "senpai-phone"));
         command.arg(names.len().to_string()).arg(names.join(":"));
         isolate(&mut command);
+        command.env("HOME", self.desk.tmp.path());
         for (name, value) in program.get_envs() {
             if let Some(value) = value {
                 command.env(name, value);
             }
         }
         command.env("PATH", format!("{}:/usr/bin:/bin", self.desk.tmp.path().join("bin").display()));
-        command.env("HOME", self.desk.tmp.path());
         command.env(TAILSCALE_ENV, self.desk.tmp.path().join("tailscale/tailscale"));
         let sockets: Vec<_> = self.listeners.iter().chain(&self.phone_door).map(AsRawFd::as_raw_fd).collect();
         // SAFETY: both calls are async-signal-safe and touch no Rust state. The

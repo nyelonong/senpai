@@ -1731,6 +1731,7 @@ test('an address of the page names one place', () => {
   assert.deepEqual(pageRoute('#/item/3'), {place: 'you', item: '3'});
   assert.equal(pageRoute('#/running').place, 'running');
   assert.deepEqual(pageRoute('#/documents'), {place: 'documents'});
+  assert.deepEqual(pageRoute('#/folders'), {place: 'documents', folders: true});
   for (const address of ['#/documents/home/ada/50%25%20off.md', '#/documents//home/ada/50%25 off.md']) {
     assert.deepEqual(pageRoute(address), {place: 'documents', document: '/home/ada/50% off.md'});
   }
@@ -1775,7 +1776,7 @@ function fakeShopPage(hash, isWide = true) {
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
-    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, wantsDocuments: true, documentsShown: 200, documentsList: () => [],
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
     documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
@@ -1809,6 +1810,18 @@ test('an attached Markdown file is read once, whatever the answer is, and again 
   assert.deepEqual(await refresh({text: '# Cups'}), address);
   page.context.location.hash = '#shop/2/after.png';
   assert.deepEqual(await refresh({files: []}), ['/api/works/shop/2'], 'another kind of file keeps its own address');
+});
+
+test('a list that was read before a change of the folders does not replace the one after it', async () => {
+  const page = fakeShopPage('#/documents');
+  page.run('refresh = async () => {}; readDocuments(); readDocuments(); readDocuments(true)');
+  const [before, after, ...others] = page.asked;
+  assert.equal(others.length, 0);
+  after.answer({documents: ['after']});
+  await page.settle();
+  before.answer({documents: ['before']});
+  await page.settle();
+  assert.deepEqual(plain(page.context.documents.list), {documents: ['after']});
 });
 
 test('the list of documents is read when it opens, not again and again', async () => {
@@ -2062,7 +2075,7 @@ test('a hidden page asks by the time since the last request, and says that it is
 
 test('an item that opened by itself takes no press at first', () => {
   const nodes = [{}, {}], timers = [];
-  const context = vm.createContext({pageRoute, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
+  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
     setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
@@ -2388,11 +2401,17 @@ test('the card for a new phone follows the service, and says when it ended', () 
   assert.equal(page.addPhoneCard(data(null)), null, 'gone after a visit to another page');
 });
 
+test('the cards for a new phone have the class names of their style', () => {
+  const used = new Set([...pageOf('add-phone.js').matchAll(/"([^"\n]*)"/g)].flatMap(([, text]) => text.trim().split(' ')));
+  const styled = [...pageOf('add-phone.css').matchAll(/\.([a-z][a-z-]*)/g)].map(([, name]) => name);
+  assert.deepEqual([...new Set(styled)].filter(name => !used.has(name)), ['top']);
+});
+
 test('a card says what stops the address for phones, and what to do', () => {
   const page = listPage({qrCode: () => [[true]], setTimeout: run => page.waiting.push(run)});
   page.waiting = [];
   const show = setup => {
-    vm.runInContext('Object.assign(adding, {stage: "setup", setup: ' + JSON.stringify(setup) + '})', page);
+    vm.runInContext('Object.assign(newPhone, {stage: "setup", setup: ' + JSON.stringify(setup) + '})', page);
     const card = page.addPhoneCard({phones: [], card: null});
     return [textOf(card), plain(all([card], node => ['button', 'a'].includes(node.tag)).map(node => textOf(node)))];
   };
@@ -2406,7 +2425,7 @@ test('a card says what stops the address for phones, and what to do', () => {
   assert.match(text, /desk\.example\.ts\.net:8443Only devices.*public list/);
   assert.deepEqual(buttons, ['Turn on', 'Cancel']);
   const turning = setup => {
-    vm.runInContext('adding.stage = "turning"', page);
+    vm.runInContext('newPhone.stage = "turning"', page);
     page.followCard({phones: [], card: null, setup}, false);
     return textOf(page.addPhoneCard({phones: [], card: null}));
   };
@@ -2690,6 +2709,125 @@ test('a disconnect leaves the page of a problem as it is, and says that it faile
   const elsewhere = disconnectPage({problem: 'No answer'}, context => { context.location.hash = '#/running'; });
   await elsewhere.press();
   assert.deepEqual(elsewhere.seen, {drawn: 0, said: ['Pocket phone may still have access. No answer']});
+});
+
+const source = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only: null, from: 'config', documents: 0, places: 1, inside: null, problem: null, ...more});
+
+function foldersPage({sources, stopped = [], unread = [], documents = 3, phones = 0, isPhone = false}) {
+  const context = listPage();
+  Object.assign(context, {PHONE: isPhone, HOLD_MS: 700, addEventListener() {}, works: {phones: phones ? {added: Array(phones).fill('2026-01-01T00:00:00Z')} : null}, location: {hash: '#/folders'}});
+  const page = pageOf('work.html');
+  const helpers = [/function button\([\s\S]*?\n\}/, /function headCell\([\s\S]*?\n\}/].map(part => page.match(part)[0]).join('\n');
+  vm.runInContext(helpers + pageOf('folders.js'), context);
+  vm.runInContext('documents = ' + JSON.stringify({list: {sources, stopped, unread, documents: Array(documents).fill({})}, error: ''}), context);
+  return context;
+}
+
+const cellsIn = nodes => plain(all(nodes, node => node.tag === 'tr').slice(1).map(row => row.children.map(cell => textOf(cell))));
+
+test('no two scripts of a page declare the same name', () => {
+  for (const [name, count] of [['work.html', 7], ['review-page.html', 3]]) {
+    const page = pageOf(name);
+    const places = {'send.js': 'SEND', 'lock.js': 'LOCK_SCRIPT', 'rail.js': 'RAIL', 'find.js': 'FIND', 'folders.js': 'FOLDERS', 'qr.js': 'ADD_PHONE', 'add-phone.js': 'ADD_PHONE'};
+    const parts = Object.keys(places).filter(part => page.includes('\n__SENPAI_' + places[part] + '__'));
+    assert.equal(parts.length, count);
+    const names = [...parts.map(pageOf), page].flatMap(script => [...script.matchAll(/^(?:(?:async )?function|const|let) (\w+)/gm)].map(([, name]) => name));
+    assert.deepEqual(names.filter((name, at) => names.indexOf(name) !== at), [], name);
+  }
+});
+
+test('the table of the folders says what each one lists, where it was added and what is wrong', () => {
+  const page = foldersPage({phones: 2, documents: 1280, sources: [source('~/notes', {documents: 1184}), source('~/code', {only: 'docs', documents: 96, places: 8}),
+    source('~/notes/suppliers', {from: 'page', documents: 22, inside: '~/notes'}), source('~/recipes', {problem: 'Not found'})]});
+  const parts = page.foldersDetail().parts();
+  assert.match(textOf(parts[2]), /^FoldersAdd a folder1,280 documents. Your 2 phones can read them too.$/);
+  assert.deepEqual(cellsIn(parts).map(([, ...cells]) => cells), [['Everything inside', 'config.yaml', '1,184', 'Stop listing'], ['Only docs folders in 8 places', 'config.yaml', '96', 'Stop listing'],
+    ['Already in ~/notes', 'This page', '22', 'Stop listing'], ['Not found', 'config.yaml', '', 'Stop listing']]);
+  assert.ok(!textOf({children: parts.filter(Boolean)}).includes('**'));
+  assert.deepEqual(plain(page.folderNotes({sources: [source('~/a', {problem: 'Not found'})], unread: [{file: 'config.yaml'}]}).map(textOf)), ['1 folder cannot be read', 'config.yaml cannot be read']);
+  const damaged = foldersPage({sources: [source('~/notes')], unread: [{file: 'folders.json', why: 'the file is damaged'}]}).foldersDetail().parts();
+  assert.ok(!textOf({children: damaged.filter(Boolean)}).includes('Stop listing'), 'a list that cannot be written has no button');
+  const onPhone = foldersPage({isPhone: true, sources: [source('~/notes', {documents: 1})]}).foldersDetail().parts();
+  assert.match(textOf(onPhone[2]), /Change the folders on your computer\.$/);
+  assert.deepEqual(cellsIn(onPhone).map(([, ...cells]) => cells), [['Everything inside', '1']]);
+});
+
+test('a folder that stopped keeps its place until it is listed again, here or on another page', () => {
+  const [notes, code, handbook] = ['~/notes', '~/code', '~/handbook'].map(path => source(path));
+  const page = foldersPage({sources: [notes, code, handbook]});
+  const stop = (one, index, at) => vm.runInContext(`stoppedFolders.set('${one.folder}', {source: ${JSON.stringify(one)}, index: ${index}, at: ${at}})`, page);
+  const shownAt = (at, sources) => { vm.runInContext('documents.at = ' + at, page); return plain(page.folderRows({sources, stopped: []}).map(row => (row.isStopped ? 'stopped ' : '') + row.path)); };
+  stop(code, 1, 10);
+  stop(notes, 0, 20);
+  assert.deepEqual(shownAt(5, [notes, code, handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook'], 'before the new list came');
+  assert.deepEqual(shownAt(30, [handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook']);
+  assert.deepEqual(shownAt(40, [code, handbook]), ['stopped ~/notes', '~/code', '~/handbook']);
+});
+
+test('a stopped folder says what is true, and can be listed again later', () => {
+  const stopped = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only: null, from: 'config', isGone: false, still: null, ...more});
+  const list = {sources: [source('~/code')], stopped: [stopped('~/.notes'), stopped('~/code', {only: 'docs', folder: '/home/ada/code/**/docs', still: {path: '~/code', only: null, isAll: true}}),
+    stopped('~/notes', {still: {path: '~/notes', only: 'docs', isAll: false}}), stopped('~/gone', {isGone: true})]};
+  const page = foldersPage(list);
+  const rowsOf = page => cellsIn(page.foldersDetail().parts()).slice(1).map(row => [row[0].replace(row[1], ''), row[1], row.at(-1)]);
+  assert.deepEqual(rowsOf(page), [
+    ['~/.notes', 'Stopped on this page', 'List again'],
+    ['~/code (only docs)', 'Stopped on this page. ~/code still lists its documents.', 'List again'],
+    ['~/notes', 'Stopped on this page. ~/notes (only docs) still lists a part of it.', 'List again'],
+    ['~/gone', 'Stopped on this page', 'List again'],
+  ]);
+  const stopNow = (path, at) => vm.runInContext(`stoppedFolders.set('/home/ada${path.slice(1)}', {source: ${JSON.stringify(source(path))}, index: 0, place: null, at: ${at}}); documents.at = 5`, page);
+  stopNow('~/gone', 1);
+  assert.deepEqual(rowsOf(page).find(row => row[0] === '~/gone') || cellsIn(page.foldersDetail().parts())[0].slice(1, 2), ['Not listed any more.'], 'no word about files that are gone');
+  stopNow('~/.notes', 2);
+  assert.equal(cellsIn(page.foldersDetail().parts())[0][1], 'Not listed any more. Your files are still there.');
+  vm.runInContext('Object.assign(globalThis, {stoppedQuery})', page);
+  assert.equal(page.stoppedQuery(), '?stopped=%2Fhome%2Fada%2Fgone&stopped=%2Fhome%2Fada%2F.notes');
+  const beforeReading = foldersPage({sources: [], stopped: []});
+  vm.runInContext(`stoppedFolders.set('x', {source: ${JSON.stringify(source('~/code'))}, index: 0, place: 0, at: 9}); documents.at = 5`, beforeReading);
+  assert.equal(cellsIn(beforeReading.foldersDetail().parts())[0][1], 'Stopped on this page', 'until the service said who still lists it');
+  const onPhone = foldersPage({sources: list.sources, isPhone: true});
+  vm.runInContext('delete documents.list.stopped', onPhone);
+  assert.deepEqual(cellsIn(onPhone.foldersDetail().parts()).map(row => row.at(-1)), ['0'], 'a phone does not learn what stopped');
+});
+
+test('List again does not promise a folder that the damaged config hides', async () => {
+  const page = foldersPage({sources: []});
+  const said = [];
+  Object.assign(page, {shown: {}, setTimeout() {}, toast: text => said.push(text), readDocuments() {}, send: async () => ({isListed: said.length === 0})});
+  const listAgain = () => vm.runInContext(`undoButton(${JSON.stringify(source('~/notes'))})`, page).listeners.click();
+  await listAgain();
+  await listAgain();
+  assert.deepEqual(said, ['notes is listed again.', 'notes comes back when config.yaml is repaired.']);
+});
+
+test('without folders the computer asks for the first one, and a phone does not', () => {
+  const said = page => plain(page.foldersDetail().parts().filter(Boolean).map(textOf)).join(' ');
+  const empty = {sources: [], documents: 0};
+  const open = {place: 'documents'};
+  const page = foldersPage(empty);
+  vm.runInContext('Object.assign(globalThis, {showsFolders})', page);
+  assert.equal(page.showsFolders(open), true);
+  assert.match(said(page), /Which folders hold your documents\?senpai lists their Markdown files here. It never changes them.Add a folder$/);
+  const onPhone = foldersPage({...empty, isPhone: true});
+  vm.runInContext('Object.assign(globalThis, {showsFolders})', onPhone);
+  assert.equal(onPhone.showsFolders(open), false);
+  assert.match(said(onPhone), /No folder yet. Change the folders on your computer.$/);
+  const damaged = foldersPage({...empty, unread: [{file: 'folders.json', why: 'the file is damaged'}]});
+  assert.doesNotMatch(said(damaged), /Which folders|Add a folder/);
+});
+
+test('a person sees how much a folder adds before the press', () => {
+  const page = foldersPage({sources: []});
+  vm.runInContext('Object.assign(globalThis, {wayCount, addText, wayNote})', page);
+  const says = way => [page.wayCount(way), page.addText(way), page.wayNote(way) && textOf(page.wayNote(way))];
+  assert.deepEqual(says({documents: 1}), ['1 document', 'Add 1 document', null]);
+  assert.deepEqual(says({documents: 96, places: ['till', 'web'], left: 0}), ['96 documents', 'Add 96 documents', 'In till, web']);
+  assert.deepEqual(says({documents: 96, places: ['a', 'b', 'c'], left: 5}), ['96 documents', 'Add 96 documents', 'In a, b, c and 5 more']);
+  assert.deepEqual(says({documents: 0}), ['0 documents', 'Add this folder', 'New Markdown files will show up in the list.']);
+  assert.deepEqual(says({documents: 5000, isMore: true, copied: {documents: 4000, folder: 'libs'}}), ['More than 5,000', 'Add anyway', 'The list would open slowly. Choose a smaller folder.']);
+  assert.deepEqual(says({documents: 0, isMore: true})[0], 'Not counted');
+  assert.match(says({documents: 1990, copied: {documents: 1870, folder: 'old/libs'}})[2], /^1,870 are README and CHANGELOG files in old\/libs\./);
 });
 
 const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');

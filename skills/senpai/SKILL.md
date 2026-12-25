@@ -109,10 +109,11 @@ To send the user to one attached file, give a link: the `address`, or the `url` 
 `address`, then `#WORK/TASK/FILE`, such as `http://senpai.localhost:7367/#shop-checkout/1/plan.md`.
 Write a space in the name as `%20` and a `%` as `%25`. Markdown opens there with its tables and
 diagrams. `#WORK/TASK` alone opens the task with its sketch.
-When the global config has `folders`, a Markdown file in one of them opens at `#/documents` and its
-full path: `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. For any other
-file, attach a copy to the task. Do not change `folders` unless the user asks: a phone that they
-added can read what is in them.
+A Markdown file in a folder that the page **Documents** lists opens at `#/documents` and its full
+path: `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. For any other
+file, attach a copy to the task. The user chooses the folders on that page, or as `folders` in the
+global config. Do not change them, or `folders.json`, unless the user asks: a phone that they added
+can read what is in them.
 To add a phone, tell the user to click **Add a phone** under **Phones** on the page, at `#/phones`.
 It needs no command. `senpai phone add` does the same without that page: it prints an address and a
 code for the user to type on the phone, after **I have a code**. Run it only when the user asks for
