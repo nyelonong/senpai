@@ -27,6 +27,12 @@ impl Object {
         Object(Vec::new())
     }
 
+    /// `insert` drops values, and Kani would follow that recursion to its bound.
+    #[cfg(kani)]
+    pub fn from_distinct_pairs(pairs: Vec<(PyStr, Value)>) -> Self {
+        Object(pairs)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
