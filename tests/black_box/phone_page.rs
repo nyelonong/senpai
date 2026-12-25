@@ -11,6 +11,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_device_that_tailscale_does_not_know_is_not_guessed", a_device_that_tailscale_does_not_know_is_not_guessed),
     ("only_a_look_at_the_page_asks_tailscale", only_a_look_at_the_page_asks_tailscale),
     ("a_tailscale_that_does_not_answer_stops_nothing", a_tailscale_that_does_not_answer_stops_nothing),
+    ("a_tailscale_that_leaves_a_program_behind_ends_with_it", a_tailscale_that_leaves_a_program_behind_ends_with_it),
     ("the_last_use_is_written_once_a_day", the_last_use_is_written_once_a_day),
     ("a_removal_forgets_the_last_use", a_removal_forgets_the_last_use),
     ("a_damaged_list_is_shown_as_damaged", a_damaged_list_is_shown_as_damaged),
@@ -134,6 +135,25 @@ fn only_a_look_at_the_page_asks_tailscale() {
         open_from(&phones, &cookie, POCKET, IPHONE);
     }
     assert_eq!(asked(&phones), before + 1, "looks one after another share an answer");
+    assert_eq!(read(&phones.tailscale.0.join("as-command")).trim(), "1", "without it, the program inside the app can open the app");
+}
+
+fn what_tailscale_started_ends(phones: &Phones) {
+    let started = read(&phones.tailscale.0.join("hanging")).trim().to_string();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let is_there = || unsafe { libc::kill(started.parse().unwrap(), 0) } == 0;
+    wait_for(2.0, "the end of the program that the command started", || (!is_there()).then_some(()));
+}
+
+fn a_tailscale_that_leaves_a_program_behind_ends_with_it() {
+    let phones = Phones::new();
+    network(&phones);
+    let cookie = phones.add("pocket");
+    open_from(&phones, &cookie, POCKET, IPHONE);
+    let key = phones.service.sign_in();
+    write(&phones.tailscale.0.join("leaves"), "");
+    wait_for(15.0, "the problem", || listed(&phones, &key)["problem"].as_str().map(str::to_string));
+    what_tailscale_started_ends(&phones);
 }
 
 fn a_tailscale_that_does_not_answer_stops_nothing() {
@@ -152,10 +172,7 @@ fn a_tailscale_that_does_not_answer_stops_nothing() {
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     let problem = wait_for(15.0, "the problem", || listed(&phones, &key)["problem"].as_str().map(str::to_string));
     assert!(problem.contains("does not answer"), "{problem}");
-    let hanging = read(&phones.tailscale.0.join("hanging")).trim().to_string();
-    // SAFETY: signal 0 only asks whether the process is there.
-    let is_there = || unsafe { libc::kill(hanging.parse().unwrap(), 0) } == 0;
-    wait_for(2.0, "the end of the program that the command started", || (!is_there()).then_some(()));
+    what_tailscale_started_ends(&phones);
     std::fs::remove_file(phones.tailscale.0.join("hangs")).unwrap();
 
     let mut problem_with = |prepare: &dyn Fn(&Phones)| {

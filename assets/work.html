@@ -882,7 +882,7 @@ function addedText(added) {
 }
 
 function usedText(used) {
-  if (!used) return "Not yet";
+  if (!used) return "No record yet";
   if (used.day) return dayText(used.day * 1000);
   return used.minutes < 1 ? "In use now" : age(used.minutes) + " ago";
 }
@@ -892,7 +892,7 @@ const usedMark = phone => el("span", isInUse(phone) ? "in-use" : "", usedText(ph
 const whatItDoes = phone => phone.acts ? "Can decide" : "Only looks";
 
 function deviceTexts({device}, data) {
-  if (!device) return ["Not known yet", "It did not open senpai yet"];
+  if (!device) return ["Not known yet", "No use recorded yet"];
   const isSure = !data.looking && !data.problem;
   return [device.model || device.kind || "Not known", [isSure && device.kind && !device.model ? "Model not known" : "", device.name || (isSure ? "Not found in Tailscale" : ""), device.browser].filter(Boolean).join(" · ")];
 }
@@ -909,14 +909,17 @@ async function disconnect(name) {
   changeDisconnecting({isSent: true});
   const {problem, status, notSent} = await send("phones/remove", {name});
   const isRefused = Boolean(status || notSent);
-  const failure = problem ? name + (isRefused ? " is not disconnected. " : " may still have access. ") + capital(problem) : "";
+  const outcome = name + (isRefused ? " is not disconnected." : " may still have access.");
+  const failure = problem ? outcome + " " + capital(problem) : "";
   Object.assign(disconnecting, {name: "", isSent: false, failed: failure && name, problem: failure});
-  const isHere = () => route().place === "phones";
   if (!failure) toast(name + " is disconnected.");
-  else if (!isHere()) toast(failure);
   drawnPhones = "";
   await refresh();
-  if (!isHere()) return;
+  const isListShown = route().place === "phones" && shown.key === location.hash;
+  if (!isListShown) {
+    if (failure) toast(shown.problem ? outcome : failure);
+    return;
+  }
   if (!drawnPhones) drawPhones();
   app.querySelector("h1")?.focus({preventScroll: true});
 }

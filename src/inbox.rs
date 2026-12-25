@@ -473,30 +473,26 @@ pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> 
     });
     let deadline = Instant::now() + limit;
     let gave_up = |child: &mut std::process::Child| {
-        let pid = child.id() as libc::pid_t;
-        // SAFETY: the child is not waited for yet, so its id is still its own,
-        // and the group is signalled only when the child leads it.
+        // SAFETY: nobody waited for the child yet, so no other process or group
+        // can have its id. Without a group of its own this only returns ESRCH.
         unsafe {
-            if libc::getpgid(pid) == pid {
-                libc::killpg(pid, libc::SIGKILL);
-            }
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
         }
         let _ = child.kill();
         let _ = child.wait();
         Err(format!("{name} did not answer"))
     };
-    let status = loop {
+    // A process that the helper leaves running can hold the output open. The
+    // output comes first, because the id of the child is free after its status.
+    let Ok(output) = receiver.recv_timeout(limit) else { return gave_up(&mut child) };
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Ok(None) | Err(_) => return gave_up(&mut child),
+            Ok(Some(status)) => return Ok((status.success(), output)),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return gave_up(&mut child),
+            Err(error) => return Err(format!("unable to wait for {name}: {error}")),
         }
-    };
-    // A process the helper leaves running may hold its output open, so the
-    // answer is awaited only until the same deadline.
-    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(500));
-    let output = receiver.recv_timeout(left).map_err(|_| format!("{name} did not answer"))?;
-    Ok((status.success(), output))
+    }
 }
 
 /// Runs `tern browser OP` and returns its `ok` answer.

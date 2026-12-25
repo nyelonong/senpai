@@ -228,9 +228,11 @@ fn tailscale_program() -> Option<PathBuf> {
     }
 }
 
+/// The program inside the Tailscale app can open the app instead of an answer,
+/// unless `TAILSCALE_BE_CLI` is set.
 fn ask_tailscale() -> Network {
     let Some(program) = tailscale_program() else { return Network::Problem("senpai did not find Tailscale, so the names of the devices are missing.") };
-    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]).process_group(0), "tailscale", LOOK_LIMIT);
+    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]).env("TAILSCALE_BE_CLI", "1").process_group(0), "tailscale", LOOK_LIMIT);
     let status = answer.ok().filter(|(is_good, _)| *is_good).and_then(|(_, printed)| json::loads_str(std::str::from_utf8(&printed).ok()?).ok());
     match status {
         Some(status) if status.get("BackendState").is_some_and(|state| state.is_str("Running")) => known_network(&status),

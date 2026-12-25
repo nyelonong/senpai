@@ -80,7 +80,10 @@ if [ -e fails ]; then
   case "$*" in $(cat fails)) echo "tailscaled does not answer" >&2; exit 1 ;; esac
 fi
 case "$*" in
-  "status --json") cat status.json ;;
+  "status --json")
+    echo "$TAILSCALE_BE_CLI" > as-command
+    if [ -e leaves ]; then sleep 60 & echo $! > hanging; fi
+    cat status.json ;;
   "serve status --json") cat serve.json ;;
   "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
