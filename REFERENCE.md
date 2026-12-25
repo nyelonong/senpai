@@ -656,7 +656,8 @@ folders:
   each time the one with the shortest path.
 - `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF, WebP or SVG, up to
   10 MB. `![[cup.png|300]]` makes it 300 pixels wide. An image loads when you scroll near it. One from the
-  internet is not loaded: you see its address as a link.
+  internet is not loaded: you see its address as a link. When the connection fails, the
+  image says **(not loaded)** and has a **Try again** button.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
   all the words, in any case, in its file name or text. First come those with all the words in the
   title or file name, then those where a heading has the rest, then the others, each group with the

@@ -2849,6 +2849,13 @@ test('a link finds its heading by the name of GitHub or by its text', async () =
   assert.deepEqual(tokens.filter(token => token.type === 'heading_open').map(token => token.attrGet('data-heading')), ['0', '1', '2', '3', '4', '5']);
 });
 
+test('many open brackets do not keep the page busy', async () => {
+  const page = linksPage('[[a|'.repeat(20000) + ']]');
+  const start = performance.now();
+  await page.read();
+  assert.ok(performance.now() - start < 2000, Math.round(performance.now() - start) + ' ms');
+});
+
 test('the address of a document can name a heading', () => {
   assert.deepEqual(pageRoute('#/documents/home/ada/%23a.md#Big%20one%23two'), {place: 'documents', document: '/home/ada/#a.md', heading: 'Big one#two'});
   assert.deepEqual(pageRoute('#/documents/home/ada/a.md#'), {place: 'documents', document: '/home/ada/a.md'});

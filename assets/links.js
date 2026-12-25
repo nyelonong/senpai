@@ -4,6 +4,8 @@ const NOT_A_DOCUMENT = "not a document";
 const TOO_LARGE = "larger than 10 MB";
 const WHY_NO_IMAGE = {403: "only on your computer", 413: TOO_LARGE};
 
+const WIKILINK = /(!?)\[\[([^[\]\n]+)\]\]/y;
+
 let documentMarkdown = null;
 
 function markdownOfDocuments() {
@@ -18,20 +20,19 @@ function markdownOfDocuments() {
 }
 
 function wikilink(state, isSilent) {
-  const isShown = state.src[state.pos] === "!";
-  const start = state.pos + (isShown ? 3 : 2);
-  const end = state.src.indexOf("]]", start);
-  if (!state.src.startsWith("[[", start - 2) || end < 0 || end + 2 > state.posMax) return false;
+  WIKILINK.lastIndex = state.pos;
+  const [whole, mark, inside] = WIKILINK.exec(state.src) || [];
+  const end = state.pos + whole?.length;
+  if (!whole || end > state.posMax) return false;
   // Markdown reads [[1]](address) as a link with the text [1].
-  if (state.src[end + 2] === "(") return false;
-  const inside = state.src.slice(start, end);
+  if (state.src[end] === "(") return false;
   const [address, ...names] = inside.split("|");
-  if (/[[\]\n]/.test(inside) || !address.trim()) return false;
+  if (!address.trim()) return false;
   if (!isSilent) {
     const [target, ...headings] = address.split("#").map(part => part.trim());
-    state.push("wikilink", "", 0).meta = {isShown, target, heading: headings.join("#"), name: names.join("|").trim()};
+    state.push("wikilink", "", 0).meta = {isShown: mark === "!", target, heading: headings.join("#"), name: names.join("|").trim()};
   }
-  state.pos = end + 2;
+  state.pos = end;
   return true;
 }
 
@@ -182,14 +183,15 @@ function titleOf(node) {
 const pictures = new WeakMap();
 let nearPicture = null;
 
-function pictureBox({path, width, height}, name, wanted) {
+function pictureBox(file, name, wanted) {
+  const {path, width, height} = file;
   const box = el("span", "picture waits");
   if (width) {
     box.style.width = (wanted || width) + "px";
     box.style.aspectRatio = width + "/" + height;
   }
   // An SVG can have a shape without a size, and is then as wide as nothing.
-  pictures.set(box, {path, name, width: wanted || (/\.svg$/i.test(path) ? width : 0)});
+  pictures.set(box, {file, name, wanted, width: wanted || (/\.svg$/i.test(path) ? width : 0)});
   nearPicture ||= new IntersectionObserver(seen => {
     for (const {isIntersecting, target} of seen) {
       if (!isIntersecting) continue;
@@ -208,7 +210,8 @@ const dataAddress = blob => new Promise((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
-async function showPicture(box, {path, name, width}) {
+async function showPicture(box, {file, name, wanted, width}) {
+  const {path} = file;
   const image = el("img");
   image.alt = name;
   if (width) image.width = width;
@@ -217,10 +220,16 @@ async function showPicture(box, {path, name, width}) {
     box.removeAttribute("style");
     box.replaceChildren(lost(why, folder(path)));
   };
+  let address;
   try {
     const answer = await readData(BASE + "api/images" + pathAddress(path));
     if (!answer.ok) return say(WHY_NO_IMAGE[answer.status] || "cannot be shown");
-    const address = await dataAddress(await answer.blob());
+    address = await dataAddress(await answer.blob());
+  } catch {
+    say("not loaded");
+    return box.append(" ", button("Try again", () => box.replaceWith(pictureBox(file, name, wanted))));
+  }
+  try {
     await new Promise((resolve, reject) => {
       image.addEventListener("load", resolve);
       image.addEventListener("error", reject);
@@ -240,9 +249,10 @@ let leaving = null;
 document.addEventListener("click", event => {
   const to = event.target.closest?.('.reading a[href^="#/documents/"]');
   if (!to || event.metaKey || event.ctrlKey || event.shiftKey) return;
-  history.replaceState({...history.state, top: detail.scrollTop}, "");
-  leaving = {to: to.hash, title: app.querySelector("h1").textContent};
-  if (to.hash !== location.hash) return;
+  if (to.hash !== location.hash) {
+    leaving = {to: to.hash, title: app.querySelector("h1").textContent};
+    return;
+  }
   // The address stays, so the browser would do nothing.
   event.preventDefault();
   showHeading(route().heading);
@@ -271,11 +281,22 @@ function showHeading(asked) {
   else follow(node, "start");
 }
 
-function showPlace({document, heading}) {
-  if (!document) return;
-  const {top} = history.state || {};
-  if (top === undefined) return showHeading(heading);
-  detail.scrollTop = top;
-}
+// One document can be in the history more than once, each time at another place.
+const tops = new Map();
+let visit = null;
 
-if (typeof module !== "undefined" && module.exports) module.exports = {wikilink, targetOf, findHeading};
+document.addEventListener("scroll", event => {
+  if (visit && event.target === detail) tops.set(visit, detail.scrollTop);
+}, {capture: true, passive: true});
+
+function showPlace({document, heading}) {
+  visit = leaving = null;
+  stopScrollingBack();
+  if (!document) return;
+  const known = history.state?.visit;
+  visit = known || Math.random();
+  if (!known) history.replaceState({...history.state, visit}, "");
+  if (tops.has(visit)) detail.scrollTop = tops.get(visit);
+  else showHeading(heading);
+  tops.set(visit, detail.scrollTop);
+}
