@@ -200,14 +200,14 @@ fn bash(folder: &Path, part: &Path, script: &str) -> Run {
 /// - A repository inside this one that Git does not track is on the page and not in the commit.
 /// - A new file outside a sparse checkout is on the page and in the commit.
 /// - What `git status` hides is not on the page and stays as it is in the index: a file with the
-///   skip-worktree flag, and a submodule under `diff.ignoreSubmodules all`.
+///   skip-worktree or assume-unchanged flag that is a repository now, and a submodule under `diff.ignoreSubmodules all`.
 ///
 /// `git add` fails for a scope that is ignored or empty, and there is nothing to add then.
 fn plain_commit(scope: Option<&str>) -> String {
     format!(
         r#"skip=(); while IFS= read -r -d '' line; do case "$line" in '?? '*/) line=${{line#\?\? }}; skip+=(":(exclude,literal,top)${{line%/}}") ;; esac; done < <(git status --porcelain -z -uall)
-while IFS= read -r -d '' line; do case "$line" in 'S '*) skip+=(":(exclude,literal,top)${{line#S }}") ;; esac; done < <(git ls-files -v -z)
-if [ "$(git config diff.ignoreSubmodules)" = all ]; then skip+=(':(exclude,top)sub'); fi
+while IFS= read -r -d '' line; do line=${{line#? }}; if [ -e "$line/.git" ]; then skip+=(":(exclude,literal,top)$line"); fi; done < <(git ls-files -v -z | grep -z '^[Sa-z] ')
+if [ "$(git config diff.ignoreSubmodules)" = all ] && git ls-files -s sub | grep -q ^160000; then skip+=(':(exclude,top)sub'); fi
 git add --sparse -A -- {} "${{skip[@]}}" {} git commit -qm change"#,
         scope.unwrap_or("."),
         if scope.is_some() { ";" } else { "&&" }

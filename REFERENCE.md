@@ -349,8 +349,9 @@ they were. `verify` and `consume` remain for range and pull request reviews.
 - **`revoke`.** After the last check its `reason` says that it is too late, and names the commit.
 - **No commit possible.** When Git cannot store the files as they are, `preflight` and `review` say why and no page opens.
 - **The same commit as Git makes.** senpai stages what `git status` lists as changed on the disk, and leaves the rest of
-  the index alone. So a file outside a sparse checkout, or one with the `skip-worktree` or `assume-unchanged` flag, is
-  committed as it is in the index. A change of such a file on the disk is not on the page and not in the commit.
+  the index alone. So a file that a sparse checkout leaves out stays in the commit as it is in the index. When Git
+  hides a change, as for a file with the `skip-worktree` or `assume-unchanged` flag, that change is not on the page and
+  not in the commit.
 - **Conflicts.** `preflight` and `review` refuse a file with merge conflicts: resolve it, run `git add` for it, then review.
 - **Nothing to store.** When Git would store what the last commit has already, `commit` makes no commit there
   and uses up the approval. `commits` in the result lists only the commits that exist.
