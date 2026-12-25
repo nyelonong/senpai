@@ -2030,7 +2030,7 @@ test('the table of the folders says what each one lists, where it was added and 
   const page = foldersPage({phones: 2, documents: 1280, sources: [source('~/notes', {documents: 1184}), source('~/code', {only: 'docs', documents: 96, places: 8}),
     source('~/notes/suppliers', {from: 'page', documents: 22, inside: '~/notes'}), source('~/recipes', {problem: 'Not found'})]});
   const parts = page.foldersDetail().parts();
-  assert.match(textOf(parts[2]), /^Folders1,280 documents. Your 2 phones can read them too.$/);
+  assert.match(textOf(parts[2]), /^FoldersAdd a folder1,280 documents. Your 2 phones can read them too.$/);
   assert.deepEqual(cellsIn(parts).map(([, ...cells]) => cells), [['Everything inside', 'config.yaml', '1,184', 'Stop listing'], ['Only docs folders in 8 places', 'config.yaml', '96', 'Stop listing'],
     ['Already in ~/notes', 'This page', '22', 'Stop listing'], ['Not found', 'config.yaml', '', 'Stop listing']]);
   assert.ok(!textOf({children: parts.filter(Boolean)}).includes('**'));
@@ -2052,6 +2052,19 @@ test('a folder that stopped keeps its place until it is listed again, here or on
   assert.deepEqual(shownAt(5, [notes, code, handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook'], 'before the new list came');
   assert.deepEqual(shownAt(30, [handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook']);
   assert.deepEqual(shownAt(40, [code, handbook]), ['stopped ~/notes', '~/code', '~/handbook']);
+});
+
+test('a person sees how much a folder adds before the press', () => {
+  const page = foldersPage({sources: []});
+  vm.runInContext('Object.assign(globalThis, {wayCount, addText, wayNote})', page);
+  const says = way => [page.wayCount(way), page.addText(way), page.wayNote(way) && textOf(page.wayNote(way))];
+  assert.deepEqual(says({documents: 1}), ['1 document', 'Add 1 document', null]);
+  assert.deepEqual(says({documents: 96, places: ['till', 'web'], left: 0}), ['96 documents', 'Add 96 documents', 'In till, web']);
+  assert.deepEqual(says({documents: 96, places: ['a', 'b', 'c'], left: 5}), ['96 documents', 'Add 96 documents', 'In a, b, c and 5 more']);
+  assert.deepEqual(says({documents: 0}), ['0 documents', 'Add this folder', 'New Markdown files will show up in the list.']);
+  assert.deepEqual(says({documents: 5000, isMore: true, copied: {documents: 4000, folder: 'libs'}}), ['More than 5,000', 'Add anyway', 'The list would open slowly. Choose a smaller folder.']);
+  assert.deepEqual(says({documents: 0, isMore: true})[0], 'Not counted');
+  assert.match(says({documents: 1990, copied: {documents: 1870, folder: 'old/libs'}})[2], /^1,870 are README and CHANGELOG files in old\/libs\./);
 });
 
 const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');

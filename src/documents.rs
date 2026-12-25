@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Error, ErrorKind, Read};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -17,8 +18,9 @@ use crate::{keys, os};
 
 mod changes;
 mod folders;
+mod picker;
 mod search;
-pub(crate) use changes::serve_change;
+pub(crate) use changes::{serve_change, serve_look};
 use folders::{Folders, Listed as ListedFolder, Unread};
 pub(crate) use search::search;
 
@@ -119,9 +121,12 @@ fn is_linked_worktree(git: &Path) -> bool {
     fs::read_to_string(git).is_ok_and(|link| link.contains("/worktrees/"))
 }
 
-fn look_in(folder: &Path) -> std::io::Result<Seen> {
+fn look_in(folder: &Path, until: Option<Instant>) -> std::io::Result<Seen> {
     let mut seen = Seen::default();
     for entry in fs::read_dir(folder)?.flatten() {
+        if until.is_some_and(|until| Instant::now() > until) {
+            return Err(ErrorKind::TimedOut.into());
+        }
         let (name, Ok(kind)) = (entry.file_name(), entry.file_type()) else { continue };
         if kind.is_dir() {
             seen.folders.push(name);
@@ -134,16 +139,18 @@ fn look_in(folder: &Path) -> std::io::Result<Seen> {
     Ok(seen)
 }
 
-fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> {
+fn walk(base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
     let mut next = vec![base.to_path_buf()];
     while let Some(folder) = next.pop() {
-        let seen = match look_in(&folder) {
-            Err(error) if folder == base => return Err(error),
+        let seen = match look_in(&folder, until) {
+            Err(error) if folder == base || error.kind() == ErrorKind::TimedOut => return Err(error),
             Err(_) => continue,
             Ok(seen) if seen.is_worktree && folder != base => continue,
             Ok(seen) => seen,
         };
-        each(&folder, &seen);
+        if each(&folder, &seen).is_break() {
+            break;
+        }
         next.extend(seen.folders.iter().filter(|name| !is_skipped(name)).map(|name| folder.join(name)));
     }
     Ok(())
@@ -177,10 +184,11 @@ fn homes_of(folder: &DocumentFolder) -> Result<Vec<PathBuf>, Problem> {
     }
     let mut homes = Vec::new();
     let is_real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| real == path);
-    let searched = walk(&base, |home, seen| {
+    let searched = walk(&base, None, |home, seen| {
         if seen.folders.iter().any(|name| name == first) && is_real(&home.join(&folder.below)) {
             homes.push(home.to_path_buf());
         }
+        ControlFlow::Continue(())
     });
     searched.map_err(|e| Problem::new(&base, &e))?;
     if homes.is_empty() {
@@ -315,7 +323,10 @@ fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSe
         let top: PathBuf = home.iter().chain(source.listed.folder.below.iter()).collect();
         let is_counted = tops.iter().any(|outer| top.starts_with(outer));
         let mut paths = Vec::new();
-        let walked = walk(&top, |folder, seen| paths.extend(seen.documents.iter().map(|name| folder.join(name))));
+        let walked = walk(&top, None, |folder, seen| {
+            paths.extend(seen.documents.iter().map(|name| folder.join(name)));
+            ControlFlow::Continue(())
+        });
         let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
         if let Some(error) = walked.err().filter(|error| !is_forgotten(error)) {
             source.problem = Some(Problem::new(&top, &error));

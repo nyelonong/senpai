@@ -159,11 +159,32 @@ pub(super) fn undo(folder: Folder, at: Option<usize>) -> Outcome<()> {
     })
 }
 
+pub(super) struct Added {
+    pub(super) replaced: bool,
+}
+
+/// All of a folder takes the place of a part of the same folder.
+pub(super) fn add(folder: Folder) -> Outcome<Added> {
+    change(|added, removed, config| {
+        let config = config.unwrap_or_default();
+        let is_part = |known: &Folder| folder.is_whole() && known.base == folder.base && !known.is_whole();
+        let parts: Vec<&Folder> = config.iter().filter(|known| is_part(known) && !removed.contains(known)).collect();
+        let replaced = !parts.is_empty() || added.iter().any(is_part);
+        removed.extend(parts.into_iter().cloned());
+        added.retain(|known| !is_part(known));
+        removed.retain(|known| *known != folder);
+        if !config.contains(&folder) && !added.contains(&folder) {
+            added.push(folder);
+        }
+        Ok(Added { replaced })
+    })
+}
+
 const OUTSIDE_HOME: &str = "The page lists only folders in your home folder. For another one, write its path in config.yaml.";
 
 /// A link can lead out of the home folder, so the page lists no folder behind
 /// one. A folder that is gone is not refused.
-fn refuse_outside_home(folder: &Path) -> Outcome<()> {
+pub(super) fn refuse_outside_home(folder: &Path) -> Outcome<()> {
     let home = home_folder().ok_or(OUTSIDE_HOME)?;
     let below = folder.strip_prefix(&home).map_err(|_| OUTSIDE_HOME)?;
     let real_home = fs::canonicalize(&home).map_err(|e| failed("read", &home, &e))?;

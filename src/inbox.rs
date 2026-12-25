@@ -1654,6 +1654,7 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
             Ok(body) => phone_page::serve_remove(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
+        (tiny_http::Method::Get, ["api", "folders", look]) => documents::serve_look(request, look),
         (tiny_http::Method::Post, ["api", "folders", action]) => match read_answer(&mut request) {
             Ok(body) => documents::serve_change(request, action, &body),
             Err((status, message)) => html::fail(request, status, message),
