@@ -97,7 +97,6 @@ fn a_phone_without_face_id_gets_no_key() {
     assert_eq!(answer.status, 403, "{}", answer.text());
 }
 
-/// What differs in two answers for the same page.
 fn without_nonce(page: &str) -> String {
     let nonce = page.split("nonce=\"").nth(1).and_then(|rest| rest.split('"').next()).expect("a nonce");
     page.replace(nonce, "")

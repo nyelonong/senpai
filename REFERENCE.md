@@ -747,11 +747,33 @@ Tailscale.
   with `tailscale serve status`, and end it with `tailscale serve --https=PORT off`.
 - The host, and the origin of each signature, must have exactly this port. The passkey itself is
   for the name without the port, as browsers do it.
-- A cookie goes to every port of a name, so another page there can get it, but with the cookie
-  alone it can only look: each action needs a new signature of the passkey, and adding a passkey
-  needs the code.
+- A cookie goes to every port of a name, so another page there can get it, but the cookie alone
+  opens nothing: [the lock](#the-lock-of-a-phone) and each action need a new signature of the
+  passkey, and adding a passkey needs the code.
 - The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
   senpai shows such a page, but refuses its actions and new phones.
+
+#### The lock of a phone
+
+A phone opens senpai only with its passkey. The service then gives the page a random key, and the
+page sends it with each request.
+
+- Without a live key the service sends a phone only the empty pages, fonts, icons, the page that adds
+  a phone and the question for the passkey. Each other address gets the same refusal, `423`, also one
+  that does not exist.
+- The page asks by itself when it opens, when you come back after 5 minutes away, and when the key
+  ended. The browser can refuse a question that no tap started, so the **Unlock** button is always
+  there.
+- A page in front reports it every 30 seconds, and only that report keeps the key alive. The service
+  ends a key 5 minutes and 30 seconds after the last report, by the clock of the computer, so a key
+  also ends while the computer sleeps. A restart of the service and a removal of the phone end it too.
+- The key is in the memory of the service and in the `sessionStorage` of the page. It ends when you
+  close senpai on the phone.
+- The signature that opens the page names only that, so it cannot decide anything, and the signature
+  of a decision cannot open the page.
+- A phone shows an attached file inside the page, so the lock covers it. The address of a file works
+  only while its own phone has a live key. A browser cannot send the key with it.
+- A phone that was added without a passkey cannot open senpai. Remove it, then add it again.
 
 #### The phones that have access
 

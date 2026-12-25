@@ -45,7 +45,6 @@ impl LiveKeys {
         self.0.iter().any(|live| live.phone == phone && live.is_live(now))
     }
 
-    /// Only this gives a key more time.
     pub(crate) fn report_in_front(&mut self, phone: &str, key: &str, now: u64) -> bool {
         self.find(phone, key, now).map(|live| live.in_front = now).is_some()
     }

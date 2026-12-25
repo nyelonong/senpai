@@ -138,15 +138,14 @@ pub struct Phones {
     pub service: ActivatedService,
     pub host: String,
     pub tailscale: Tailscale,
-    /// The passkey and the live key of each phone, by its cookie.
-    unlocked: Mutex<HashMap<String, (SigningKey, String)>>,
+    passkeys_and_live_keys: Mutex<HashMap<String, (SigningKey, String)>>,
 }
 
 impl Phones {
     pub fn new() -> Self {
         let desk = Desk::new();
         let tailscale = Tailscale::new(&desk);
-        Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale, unlocked: Mutex::default() }
+        Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale, passkeys_and_live_keys: Mutex::default() }
     }
 
     pub fn at_port(port: u16) -> Self {
@@ -168,7 +167,7 @@ impl Phones {
             text.push_str(&format!("{name}: {value}\r\n"));
         }
         let cookie = headers.iter().find(|(name, _)| *name == "Cookie").map_or("", |(_, cookie)| cookie);
-        if let Some((_, key)) = self.unlocked.lock().unwrap().get(cookie).filter(|_| !headers.iter().any(|(name, _)| *name == UNLOCKED)) {
+        if let Some((_, key)) = self.passkeys_and_live_keys.lock().unwrap().get(cookie).filter(|_| !headers.iter().any(|(name, _)| *name == UNLOCKED)) {
             text.push_str(&format!("{UNLOCKED}: {key}\r\n"));
         }
         http_in_parts(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n").as_bytes(), before_body, body.as_bytes())
@@ -201,20 +200,18 @@ impl Phones {
         self.call("", "POST", "/phone/code", &json!({"code": code}).to_string())
     }
 
-    /// A phone with Face ID that is unlocked. Each later call with its cookie carries its key.
     pub fn add(&self, name: &str) -> String {
-        let seed = 100 + self.unlocked.lock().unwrap().len() as u8;
+        let seed = 100 + self.passkeys_and_live_keys.lock().unwrap().len() as u8;
         FaceId::add(self, name, seed).cookie
     }
 
     pub fn keep_unlocked(&self, phone: &FaceId) {
         let key = phone.unlock(self);
-        self.unlocked.lock().unwrap().insert(phone.cookie.clone(), (phone.key.clone(), key));
+        self.passkeys_and_live_keys.lock().unwrap().insert(phone.cookie.clone(), (phone.key.clone(), key));
     }
 
-    /// A restart of the service ends each key.
     pub fn unlock_again(&self) {
-        let phones: Vec<_> = self.unlocked.lock().unwrap().drain().map(|(cookie, (key, _))| FaceId { cookie, key }).collect();
+        let phones: Vec<_> = self.passkeys_and_live_keys.lock().unwrap().drain().map(|(cookie, (key, _))| FaceId { cookie, key }).collect();
         let is_added = |phone: &&FaceId| self.get(&phone.cookie, "/api/works").status != 401;
         phones.iter().filter(is_added).for_each(|phone| self.keep_unlocked(phone));
     }
@@ -982,7 +979,6 @@ fn ask_door(door: u16, method: &str, path: &str, cookie: &str, body: &str) -> Re
     http_raw(&format!("127.0.0.1:{door}"), ask.as_bytes())
 }
 
-/// What a phone without Face ID gets. A phone that is not in the list gets 401.
 #[cfg(target_os = "macos")]
 const KNOWN: u16 = 403;
 
