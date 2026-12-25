@@ -61,7 +61,8 @@ impl Approvals {
 
     pub(crate) fn end(&self, message: &Object) {
         let is_same = |own: &Waiting| Some(&own.client) == message.get("client") && Some(&own.review_id) == message.get("review_id");
-        if let Some(own) = self.lock().iter_mut().find(|own| own.approved_at.is_some() && own.answer.is_none() && is_same(own)) {
+        // A client that runs its reviewer twice takes the result of the last run.
+        if let Some(own) = self.lock().iter_mut().rev().find(|own| own.approved_at.is_some() && own.answer.is_none() && is_same(own)) {
             own.answer = Some(match message.get("state") {
                 Some(name) if name.is_str("recorded") => state("recorded"),
                 _ => state("refused").with("reason", message.get("reason").cloned()),
@@ -119,4 +120,22 @@ pub(crate) fn tell(review_id: &PyStr, outcome: &Result<i32>) {
         Err(error) => state("refused").with("reason", reason(error)),
     };
     inbox::notify_service(message.with("op", ENDED_OP).with("review_id", review_id).with("client", std::process::id()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_belongs_to_the_newest_approval_of_a_client() {
+        let approvals = Approvals::default();
+        let review = Object::new().with("client", 7).with("review_id", "r1");
+        for token in ["first", "second"] {
+            approvals.add(token, &review);
+            approvals.decided(token, true);
+        }
+        approvals.end(&review.with("state", "recorded"));
+        let answers = ["first", "second"].map(|token| approvals.now(token));
+        assert_eq!(answers, [state("waiting"), state("recorded")]);
+    }
 }
