@@ -665,6 +665,7 @@ fn a_removal_forgets_the_phones_when_the_service_hangs() {
     for args in REMOVALS {
         let phones = Phones::new();
         let cookie = phones.add("pocket");
+        let code = phones.new_code("lost");
         phones.service.signal(libc::SIGSTOP);
         let removing = spawn(phones.tailscale.command(&phones.service.desk, args));
         wait_for(4.0, "the end of the access", || (!read(&phones.list()).contains("pocket")).then_some(()));
@@ -672,6 +673,9 @@ fn a_removal_forgets_the_phones_when_the_service_hangs() {
         phones.service.signal(libc::SIGCONT);
         assert!(removed.code == EXIT_ERROR && removed.stderr.contains("no phone has access") && removed.stderr.contains("does not answer"), "{args:?}: {removed:?}");
         assert_eq!(phones.get(&cookie, "/api/works").status, 404, "{args:?}");
+        let refused = phones.command(&["add", "mine"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains("senpai phone remove --all"), "{args:?}: {refused:?}");
+        assert_ne!(phones.send_code(&code).status, 204, "{args:?}");
         let again = run(phones.tailscale.command(&phones.service.desk, args));
         assert_eq!((again.code, phones.tailscale.served().trim()), (EXIT_OK, "{}"), "{args:?}: {again:?}");
         assert!(!phones.list().exists());
@@ -691,7 +695,6 @@ fn a_removal_that_failed_ends_a_code_that_waits() {
     phones.add("tablet");
 }
 
-/// Starts an `add` that waits for Tailscale after it wrote the list.
 fn slow_add(phones: &Phones, name: &str) -> std::process::Child {
     let serving = phones.tailscale.0.join("serving");
     let _ = std::fs::remove_file(&serving);
