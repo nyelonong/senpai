@@ -101,6 +101,8 @@ function keyHeader() {
   } catch { return {}; }
 }
 
+const readData = url => PHONE ? lock.read(url) : fetch(url, {cache: "no-store", headers: keyHeader()});
+
 const ICONS = {you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
   documents: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5",
   jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500",
@@ -149,6 +151,7 @@ function showRail(data, base, route) {
   if (!data) return;
   showNumber(railLinks.find(link => link.dataset.place === "you"), waitingCount(data), true);
   showPhonesLink(railLinks.find(link => link.dataset.place === "phones"), data.phones);
+  if (data.documents) railLinks.find(link => link.dataset.place === "documents").hidden = false;
   const heading = (text, to) => {
     const title = document.createElement("h2");
     title.append(to ? railLink(to, text, route.place === "works") : text);

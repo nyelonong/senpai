@@ -979,14 +979,14 @@ function sender(dataset, get) {
   const context = vm.createContext({
     URL, TextEncoder, crypto, calls, location: 'https://desk.example.ts.net/inbox/',
     document: {documentElement: {dataset}},
-    navigator: {credentials: {get}},
+    navigator: {credentials: {get}}, AbortController, lock: {header: () => ({'Senpai-Unlocked': 'live'})},
     fetch: async (url, options) => {
       calls.push({url, ...options});
-      return {ok: true, json: async () => ({nonce: 'once', passkey: 'c0ffee'})};
+      return {ok: true, status: 200, json: async () => ({nonce: 'once', passkey: 'c0ffee'})};
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../assets/send.js'), 'utf8'), context);
-  return {calls, post: (url, body, options) => context.postAction(url, body, options)};
+  return {calls, post: (url, body, options) => context.postAction(url, body, options), context};
 }
 
 const bytes = text => new TextEncoder().encode(text);
@@ -1004,7 +1004,7 @@ test('a phone signs exactly the path and the body that it sends', async () => {
   assert.deepEqual(Array.from(asked.allowCredentials[0].id), [0xc0, 0xff, 0xee]);
   assert.deepEqual(calls.map(call => call.url), ['/phone/challenge', 'api/answer']);
   assert.equal(calls[1].credentials, 'same-origin', 'without its cookie a phone is a stranger');
-  assert.deepEqual({...calls[1].headers}, {'X-Senpai-Key': 'key', 'Senpai-Passkey': '61.62.63'});
+  assert.deepEqual({...calls[1].headers}, {'X-Senpai-Key': 'key', 'Senpai-Unlocked': 'live', 'Senpai-Passkey': '61.62.63'});
 });
 
 test('without a confirmation a phone sends nothing, and it asks once at a time', async () => {
@@ -1024,26 +1024,12 @@ test('the page of the computer sends as before', async () => {
   assert.deepEqual(calls.map(call => ({...call})), [{url: 'api/answer', method: 'POST', cache: 'no-store', credentials: 'omit', body: '{}'}]);
 });
 
-test('a phone reads a review with its cookie', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../assets/review-page.html'), 'utf8');
-  const read = source.match(/async function loadReview\(\) \{[\s\S]*?\n\}/)[0];
-  for (const [PHONE, expected] of [[true, 'same-origin'], [false, 'omit']]) {
-    let sent;
-    const context = vm.createContext({PHONE, boot: {url: '/review/', reviewUrl: 'api/doc'}, fetch: async (_, options) => {
-      sent = options.credentials;
-      return {ok: true, json: async () => ({})};
-    }});
-    vm.runInContext(read + '\nloadReview();', context);
-    assert.equal(sent, expected);
-  }
-});
-
 const pageOf = name => fs.readFileSync(path.join(__dirname, '../assets/' + name), 'utf8');
 
 test('an answer that is not JSON sends nothing, and a lost answer is maybe done', async () => {
   const answers = [{ok: false, json: async () => JSON.parse('<html>')}, {ok: true, json: async () => ({})}];
   for (const answer of answers) {
-    const context = vm.createContext({URL, TextEncoder, crypto, location: 'https://desk.example.ts.net/', document: {documentElement: {dataset: {phone: 'acts'}}},
+    const context = vm.createContext({URL, TextEncoder, crypto, AbortController, location: 'https://desk.example.ts.net/', document: {documentElement: {dataset: {phone: 'acts'}}},
       navigator: {credentials: {get: () => assert.fail('it asks for nothing')}}, fetch: async () => answer});
     vm.runInContext(pageOf('send.js'), context);
     await assert.rejects(context.postAction('api/answer', '{}'), failure => failure instanceof vm.runInContext('NotSent', context) && /nothing was sent/.test(failure.message));
@@ -1092,7 +1078,7 @@ test('a stop that nobody confirmed can be tried again', async () => {
 test('a phone says that Face ID is maybe on when no answer comes back', async () => {
   const nodes = {};
   const response = {getPublicKey: () => bytes('k'), clientDataJSON: bytes('c')};
-  const context = vm.createContext({TextEncoder, crypto, Uint8Array, location: {hash: '', replace() {}}, matchMedia: () => ({matches: true}),
+  const context = vm.createContext({TextEncoder, crypto, AbortController, Uint8Array, location: {hash: '', replace() {}}, matchMedia: () => ({matches: true}),
     document: {documentElement: {dataset: {phone: ''}}, getElementById: id => nodes[id] ??= fakeNode('p', '', [])},
     navigator: {standalone: true, credentials: {create: async () => ({rawId: bytes('i'), response})}},
     fetch: async url => { if (url === '/phone/passkey') throw new TypeError('Load failed'); return {ok: true, json: async () => ({nonce: 'once'})}; }});
@@ -1100,6 +1086,127 @@ test('a phone says that Face ID is maybe on when no answer comes back', async ()
   await nodes['turn-on'].listeners.click();
   assert.match(nodes['face-problem'].textContent, /maybe on/);
   assert.equal(nodes['only-look'].textContent, 'Open senpai');
+});
+
+function phoneLock({saved = {}, answers = () => ({status: 200, json: async () => ({key: 'fresh'})}), focused = true, sign = async () => 'proof'} = {}) {
+  const nodes = {}, listeners = {}, timers = [], calls = [], store = new Map(Object.entries(saved));
+  const clock = {now: 1800000000000};
+  const listen = (name, run) => { (listeners[name] ||= []).push(run); };
+  const fire = (name, event = {}) => { for (const run of (listeners[name] || []).splice(0, name === 'focus' ? 99 : 0).concat(listeners[name] || [])) run(event); };
+  const root = {shut: true, toggleAttribute: (_, on) => { root.shut = on; }};
+  const document = {title: 'Fix the shop', hidden: false, hasFocus: () => focused, documentElement: root, addEventListener: listen,
+    getElementById: id => nodes[id] ??= Object.assign(fakeNode(id, '', []), {classList: {toggle: (name, on) => { nodes[id][name] = on; }}})};
+  const context = vm.createContext({document, URL, Promise, Date: {now: () => clock.now}, addEventListener: listen,
+    setInterval: (run, every) => timers.push({run, every}), location: {hash: '#shop/1', reload: () => calls.push({url: 'reload'})},
+    sessionStorage: {getItem: name => store.get(name) ?? null, setItem: (name, value) => store.set(name, String(value)), removeItem: name => store.delete(name)},
+    sign, NotSent: class NotSent extends Error { constructor(message, status) { super(message); this.status = status; } },
+    fetch: async (url, options) => { calls.push({url, headers: {...options.headers}}); return answers(url, options); }});
+  vm.runInContext(pageOf('lock.js') + '\nglobalThis.lock = lock;', context);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+  const see = async hidden => { document.hidden = hidden; fire('visibilitychange'); await settle(); };
+  const count = url => calls.filter(call => call.url === url).length;
+  return {lock: context.lock, NotSent: context.NotSent, document, nodes, calls, timers, clock, store, root, settle, see, count, focus: () => { focused = true; fire('focus'); return settle(); }};
+}
+
+test('a phone asks when it opens, and the page waits for the answer', async () => {
+  const phone = phoneLock();
+  assert.ok(phone.lock.isShut() && phone.nodes.lock.open && phone.root.shut && phone.document.title === 'senpai');
+  const reading = phone.lock.read('api/works');
+  assert.equal(phone.count('api/works'), 0, 'nothing is asked for before the key');
+  await phone.settle();
+  assert.ok(!phone.lock.isShut() && !phone.nodes.lock.open && !phone.root.shut && phone.document.title === 'Fix the shop');
+  assert.equal((await reading).status, 200);
+  assert.deepEqual(phone.calls.map(call => [call.url, call.headers]), [['/phone/unlock', {'Senpai-Passkey': 'proof'}], ['api/works', {'Senpai-Unlocked': 'fresh'}]]);
+  assert.equal(phone.store.get('senpai-unlocked'), 'fresh');
+});
+
+test('a phone is not asked again within 5 minutes, and is after them', async () => {
+  const phone = phoneLock();
+  await phone.settle();
+  await phone.see(true);
+  assert.ok(phone.root.shut && phone.nodes.lock.open && phone.nodes.lock.covers, 'what was on the screen is covered at once');
+  phone.clock.now += 4 * 60000 + 59000;
+  await phone.see(false);
+  assert.ok(!phone.lock.isShut() && phone.count('/phone/unlock') === 1 && phone.count('/phone/in-front') === 1);
+  await phone.see(true);
+  phone.clock.now += 5 * 60000;
+  phone.document.hidden = false;
+  await phone.see(false);
+  assert.equal(phone.count('/phone/unlock'), 2);
+  await phone.see(true);
+  phone.clock.now -= 60000;
+  await phone.see(false);
+  assert.equal(phone.count('/phone/unlock'), 3, 'a clock that was set back gives no more time');
+});
+
+test('only a page in front reports, and reading long does not lock it', async () => {
+  const phone = phoneLock();
+  await phone.settle();
+  assert.deepEqual(phone.timers.map(timer => timer.every), [30000]);
+  phone.clock.now += 3600000;
+  await phone.timers[0].run();
+  assert.ok(phone.count('/phone/in-front') === 1 && !phone.lock.isShut());
+  await phone.see(true);
+  await phone.timers[0].run();
+  assert.equal(phone.count('/phone/in-front'), 1);
+});
+
+test('another page of the same app opens without a question', async () => {
+  const recent = phoneLock({saved: {'senpai-unlocked': 'kept', 'senpai-left': 1800000000000 - 1000}});
+  await recent.settle();
+  assert.ok(!recent.lock.isShut() && recent.count('/phone/unlock') === 0);
+  const old = phoneLock({saved: {'senpai-unlocked': 'kept', 'senpai-left': 1800000000000 - 300000}});
+  assert.ok(old.lock.isShut());
+});
+
+test('the button stays when the phone does not confirm', async () => {
+  let refuse, refused = 0;
+  const phone = phoneLock({sign: () => new Promise((_, reject) => { refuse = reject; })});
+  const {unlock, 'lock-problem': problem, 'add-again': again} = phone.nodes;
+  assert.ok(unlock.textContent === 'Waiting for your phone…' && !unlock.disabled && !unlock.hidden);
+  refuse(new phone.NotSent('cancelled'));
+  await phone.settle();
+  assert.deepEqual([unlock.textContent, problem.textContent, again.hidden], ['Unlock', '', true], 'a refusal at once is not of the person');
+  unlock.listeners.click();
+  refuse(new phone.NotSent('cancelled'));
+  await phone.settle();
+  assert.match(problem.textContent, /did not confirm/);
+  assert.ok(!again.hidden && !unlock.disabled && phone.lock.isShut());
+  unlock.listeners.click();
+  assert.equal(problem.textContent, '');
+  refuse(new phone.NotSent('asleep', 0));
+  await phone.settle();
+  assert.match(problem.textContent, /does not answer/);
+  assert.deepEqual([unlock.textContent, again.hidden], ['Try again', true]);
+});
+
+test('a page without focus asks when it gets it', async () => {
+  const phone = phoneLock({focused: false});
+  await phone.settle();
+  assert.ok(phone.count('/phone/unlock') === 0 && phone.nodes.unlock.textContent === 'Unlock' && phone.lock.isShut());
+  await phone.focus();
+  assert.ok(!phone.lock.isShut());
+});
+
+test('a key that ended at the computer locks the page, and the read goes on after it', async () => {
+  let isEnded = true;
+  const phone = phoneLock({saved: {'senpai-unlocked': 'ended'}, answers: url => {
+    if (url === '/phone/unlock') isEnded = false;
+    return url === 'api/works' && isEnded ? {status: 423} : {status: 200, json: async () => ({key: 'fresh'})};
+  }});
+  assert.ok(!phone.lock.isShut());
+  assert.equal((await phone.lock.read('api/works')).status, 200);
+  assert.deepEqual(phone.calls.filter(call => call.url === 'api/works').map(call => call.headers['Senpai-Unlocked']), ['ended', 'fresh']);
+});
+
+test('a decision that meets a lock was not sent', async () => {
+  const shut = [];
+  const {post, context} = sender({phone: 'acts'}, async () => ({response: {authenticatorData: bytes('a'), clientDataJSON: bytes('b'), signature: bytes('c')}}));
+  context.lock.shut = () => shut.push(1);
+  const reply = context.fetch;
+  context.fetch = async (url, options) => url === 'api/answer' ? {status: 423} : reply(url, options);
+  await assert.rejects(post('api/answer', '{}'), /nothing was sent/);
+  assert.equal(shut.length, 1);
 });
 
 const palettes = name => {
@@ -1368,7 +1475,7 @@ function fakeShopPage(hash, isWide = true) {
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
   const nodes = ['#/item/3', '#/you/shop/1'].map(pick => ({dataset: {pick}, checkVisibility: () => true, scrollIntoView() {}}));
-  const context = vm.createContext({BASE: '/', JSON, Date, pageRoute, keyHeader: () => ({}), stoppedPrograms: [], WATCH_SCAN_SECONDS: 3, SCAN_SECONDS: 30,
+  const context = vm.createContext({BASE: '/', JSON, Date, pageRoute, PHONE: false, readData: url => context.fetch(url), stoppedPrograms: [], WATCH_SCAN_SECONDS: 3, SCAN_SECONDS: 30,
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
@@ -1689,7 +1796,7 @@ test('a review reports itself only while its rail has room', async () => {
     const listen = target => ({addEventListener: (name, act) => { on[target + ' ' + name] = act; }});
     const room = {matches: hasRoom, ...listen('room')};
     const document = {hidden: false, ...listen('document')};
-    const context = vm.createContext({rail: {}, keyHeader: () => ({}), matchMedia: () => room, document,
+    const context = vm.createContext({rail: {}, PHONE: false, readData: url => context.fetch(url), keyHeader: () => ({}), matchMedia: () => room, document,
       fetch: async address => { asked.push(address); return {ok: false}; },
       setTimeout: act => act(), setInterval: (act, ms) => { on.tick = act; on.every = ms; }});
     vm.runInContext(code, context);

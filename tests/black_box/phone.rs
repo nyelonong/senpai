@@ -533,7 +533,7 @@ fn the_two_doors_do_not_share_a_key() {
     let inbox = service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
     let path = split_url(&inbox).1;
     assert!(phones.get("", &path).text().contains("Add this phone"));
-    assert_eq!(phones.get(&cookie, &path).status, 404, "the address with a token is only for the computer");
+    assert_eq!(phones.get(&cookie, &format!("{path}api/works")).status, 404, "the address with a token is only for the computer");
 }
 
 fn a_damaged_list_of_phones_lets_nobody_in() {

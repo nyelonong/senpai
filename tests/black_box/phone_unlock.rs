@@ -8,6 +8,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_answer_counts_only_for_what_it_was_asked_for", an_answer_counts_only_for_what_it_was_asked_for),
     ("a_key_works_only_for_its_own_phone", a_key_works_only_for_its_own_phone),
     ("a_disconnect_or_a_restart_ends_the_key", a_disconnect_or_a_restart_ends_the_key),
+    ("each_page_of_a_phone_has_the_lock_and_no_data", each_page_of_a_phone_has_the_lock_and_no_data),
     ("a_phone_without_face_id_gets_no_key", a_phone_without_face_id_gets_no_key),
 ];
 
@@ -91,4 +92,33 @@ fn a_phone_without_face_id_gets_no_key() {
     let cookie = phones.add("tablet");
     let answer = phones.call(&cookie, "POST", UNLOCK, "");
     assert_eq!(answer.status, 403, "{}", answer.text());
+}
+
+/// What differs in two answers for the same page.
+fn without_nonce(page: &str) -> String {
+    let nonce = page.split("nonce=\"").nth(1).and_then(|rest| rest.split('"').next()).expect("a nonce");
+    page.replace(nonce, "")
+}
+
+fn each_page_of_a_phone_has_the_lock_and_no_data() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let (review, path, _) = waiting_review(&phones);
+    let page = |path: &str| {
+        let answer = phones.get(&phone.cookie, path);
+        assert_eq!(answer.status, 200, "{path}");
+        (without_nonce(&answer.text()), answer.header("content-security-policy").expect("a policy").len())
+    };
+    let shown = page(&path);
+    assert_eq!(shown, page("/nothing-waits-here/"), "a waiting review looks like any other address");
+    assert!(shown.0.contains(">null</script>") && shown.0.contains("id=\"unlock\""));
+    assert_eq!(page("/").0, page("/inbox/").0);
+    assert!(page("/").0.contains("id=\"unlock\"") && page("/phone/again").0.contains("senpai phone add"));
+    let boot = phones.get(&phone.cookie, &format!("{path}api/boot")).json();
+    assert!(boot["mode"] == "document" && boot["url"] == path.as_str(), "{boot}");
+    for path in ["/", path.as_str()] {
+        let of_computer = phones.service.get(path, None).text();
+        assert!(!of_computer.contains("id=\"lock\"") && !of_computer.contains("__SENPAI_LOCK"), "{path}");
+    }
+    crate::phone_acts::stop(review);
 }

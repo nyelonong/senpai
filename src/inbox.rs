@@ -1481,7 +1481,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let is_get = request.method() == &tiny_http::Method::Get;
     match parts[..] {
         ["phone", "code"] if request.method() == &tiny_http::Method::Post => return add_phone(service, request),
-        ["phone", name] if is_get => return phone::serve_asset(request, name),
+        ["phone", name @ ("manifest.json" | "icon.png")] if is_get => return phone::serve_asset(request, name),
         _ => {}
     }
     let Some(request) = html::diagram_asset(request, &path) else { return };
@@ -1506,6 +1506,13 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             _ if phone.passkey().is_none() => html::fail(request, 403, phone::ONLY_LOOKS),
             _ => act_from_phone(service, request, &path, &parts),
         };
+    }
+    match parts[..] {
+        [] | ["inbox"] | ["work"] | ["inbox", "work"] => return work_page::serve_page(request, "/", visitor),
+        ["vendor" | "font", _] | [_, "vendor" | "font", _] => return serve_static(request, &parts[parts.len() - 2..]),
+        ["phone", "again"] => return phone::serve_add_page(request),
+        [_] => return html::serve_phone_review(request, visitor),
+        _ => {}
     }
     if let Some(session) = service.session(first) {
         return html::handle(&session, request, true, visitor);
@@ -1706,7 +1713,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
                 inbox.open_page = page.or(inbox.open_page);
             }
             let phones = (base_path == "/").then(phone_page::summary).flatten();
-            work_page::serve_works(request, service.items_value(true), phones);
+            work_page::serve_works(request, service.items_value(true), phones, visitor);
         }
         (tiny_http::Method::Get, ["api", "find", words]) => work_page::serve_find(request, words),
         (tiny_http::Method::Get, ["api", "works", work, task]) => {
@@ -1723,14 +1730,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
-        (tiny_http::Method::Get, ["vendor", name]) => match html::vendor(name) {
-            Some(data) => html::respond(request, 200, data.to_vec(), "text/javascript; charset=utf-8"),
-            None => html::fail(request, 404, "not found"),
-        },
-        (tiny_http::Method::Get, ["font", name]) => match html::font(name) {
-            Some(data) => html::respond(request, 200, data.to_vec(), "font/woff2"),
-            None => html::fail(request, 404, "not found"),
-        },
+        (tiny_http::Method::Get, ["vendor" | "font", _]) => serve_static(request, parts),
         (tiny_http::Method::Get, ["api", "items"]) => {
             let items = Object::new().with("items", service.items_value(true));
             let body = json::dumps(&Value::Object(items), json::COMPACT).into_bytes();
@@ -1757,6 +1757,18 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         }
         (tiny_http::Method::Get | tiny_http::Method::Post, _) => html::fail(request, 404, "not found"),
         _ => html::fail(request, 501, "unsupported method"),
+    }
+}
+
+fn serve_static(request: tiny_http::Request, parts: &[&str]) {
+    let found = match parts {
+        ["vendor", name] => html::vendor(name).map(|data| (data, "text/javascript; charset=utf-8")),
+        ["font", name] => html::font(name).map(|data| (data, "font/woff2")),
+        _ => None,
+    };
+    match found {
+        Some((data, kind)) => html::respond(request, 200, data.to_vec(), kind),
+        None => html::fail(request, 404, "not found"),
     }
 }
 

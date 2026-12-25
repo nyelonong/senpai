@@ -384,7 +384,7 @@ fn a_review_that_a_phone_can_decide_stays_open() {
     let path = wait_for(10.0, "the review", || {
         phones.get(&phone.cookie, "/inbox/api/items").json()["items"][0]["url"].as_str().map(str::to_string)
     });
-    assert_eq!(phones.get(&phone.cookie, &path).status, 200);
+    assert_eq!(phones.get(&phone.cookie, &format!("{path}api/boot")).status, 200);
     std::thread::sleep(std::time::Duration::from_secs(3));
     still_waits(&mut review);
     stop(review);

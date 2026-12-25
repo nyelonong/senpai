@@ -237,6 +237,7 @@ code{font-family:var(--mono);font-size:.88em}
 </style>
 </head>
 <body>
+__SENPAI_LOCK__
 __SENPAI_MENU__
 <div id="page">
   <p class="notice offline" id="offline" role="status" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
@@ -251,6 +252,7 @@ __SENPAI_MENU__
 "use strict";
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
+__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
@@ -1281,7 +1283,7 @@ class NoAnswer extends Error {}
 
 async function ask(path) {
   try {
-    const response = await fetch(BASE + "api/" + path, {cache: "no-store", headers: keyHeader()});
+    const response = await readData(BASE + "api/" + path);
     return {status: response.status, body: await response.text()};
   } catch {
     throw new NoAnswer(path);
@@ -1565,7 +1567,7 @@ function openJump() {
   let on = 0;
   let asked = 0;
   const show = () => {
-    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]"))) : [];
+    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]:not([hidden])"))) : [];
     on = Math.max(0, Math.min(on, rows.length - 1));
     hits.replaceChildren(...rows.map((hit, i) => {
       const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});
@@ -1630,10 +1632,11 @@ document.addEventListener("visibilitychange", () => {
 const HIDDEN_SECONDS = 15;
 const LOADING_SECONDS = 30;
 const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;
+const isLocked = () => PHONE && lock.isShut();
 const isDue = () => !document.hidden || reportedAs === "visible" || Date.now() - askedAt >= HIDDEN_SECONDS * 1000;
-setInterval(() => { if (!isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
+setInterval(() => { if (!isLocked() && !isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
 addEventListener("pageshow", event => { if (event.persisted) refresh(); });
-addEventListener("pagehide", () => { fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
+addEventListener("pagehide", () => { if (!PHONE) fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
 try {
   const said = sessionStorage.getItem("senpai-said");
   sessionStorage.removeItem("senpai-said");
