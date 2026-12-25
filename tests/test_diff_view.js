@@ -236,6 +236,7 @@ function page(lines, file = {}) {
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
   ['composer-save', 'composer-ask', 'review-comment', 'q-head', 'q-list'].forEach(id => { ui[id] = new Element(); });
+  ui['review-comment'].value = '';
   const context = {PHONE: false, ACTS: false, matchMedia: () => ({matches: false}), clearTimeout, state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
     md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
     el: id => ui[id], document: {body: new Element('body'), createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
@@ -865,7 +866,7 @@ function draftPage(kept, {url = '/one/', hasMenu = true} = {}) {
   const context = {state, DRAFTS: 'senpai-draft ', DRAFT_DAYS: 7, DECIDED: 'decided', draftKey: 'senpai-draft ' + url, el: id => ui[id], localStorage,
     sessionStorage: {setItem: () => calls.push('session')}, document: {querySelector: () => hasMenu}, calls,
     closeDialog() { state.dialog = null; }, say() { calls.push('say'); }, showThreads() { calls.push('show'); },
-    unresolvedThreads: () => state.threads.filter(thread => !thread.resolved), approve() { calls.push('ask'); }, sendDecision: decision => calls.push(decision)};
+    isApprovalOff: () => false, unresolvedThreads: () => state.threads.filter(thread => !thread.resolved), approve() { calls.push('ask'); }, sendDecision: decision => calls.push(decision)};
   vm.createContext(context);
   vm.runInContext(['draftStore', 'onDraftChange', 'approveNow', 'keepDraft', 'readDraft', 'useDraft', 'restoreDraft', 'dropDraft', 'dropOldDrafts'].map(pageFunction).join('\n'), context);
   return {context, state, ui, calls};
@@ -945,6 +946,7 @@ async function decide(decision, {hasMenu = true, post = {ok: true}, outcome = nu
       return {ok: outcome !== null, json: async () => outcome};
     }};
   vm.createContext(context);
+  context.questionsAsComments = () => [];
   const words = pageSource.slice(pageSource.indexOf('const DECISION_WORDS = {'), pageSource.indexOf('async function followDecision'));
   vm.runInContext(words + ['showOverlay', 'leave', 'keepComments', 'threadLocation'].map(pageFunction).concat(['askOutcome', 'followDecision', 'sendDecision'].map(name => 'async ' + pageFunction(name))).join('\n'), context);
   await context.sendDecision(decision);
@@ -2579,4 +2581,105 @@ test('the head says when an agent takes no questions', () => {
   assert.deepEqual(plain(state.pendingTarget), {scope: 'review'});
   take(talkOf([], {ended: 'stopped'}));
   assert.equal(ui.diff.querySelectorAll('.q-ask').length, 0);
+});
+
+function decisionPage() {
+  const setup = talkPage();
+  const {context, ui, state} = setup;
+  const sent = [];
+  ['counts', 'chip-comments', 'discard', 'banner', 'banner-text', 'changes', 'approve', 'cancel', 'q-notice', 'dialog-title', 'dialog-body', 'dialog-acts', 'backdrop'].forEach(id => { ui[id] = new Element(); });
+  const places = {header: new Element('header'), footer: new Element('footer')};
+  context.document.body.append(places.header, places.footer);
+  const find = context.document.querySelector;
+  context.document.querySelector = selector => places[selector] || find(selector);
+  Object.assign(state, {submitted: false, dialog: null});
+  context.sendDecision = decision => sent.push([decision, plain(vm.runInContext('questionsAsComments()', context))]);
+  vm.runInContext(['unresolvedThreads', 'resolvedThreads', 'renderFooter', 'approve', 'approveWithComments', 'approveNow', 'confirmApprove', 'requestChanges', 'openDialog', 'closeDialog'].map(pageFunction).join('\n'), context);
+  const choose = name => ui['dialog-acts'].children.find(button => button.textContent === name).listeners.click();
+  return {...setup, sent, choose, dialog: () => state.dialog && ui['dialog-title'].textContent + ' ' + ui['dialog-body'].textContent};
+}
+
+test('an approval with an open question asks first, and an answer ends that dialog', () => {
+  const {context, take, sent, choose, dialog, ui} = decisionPage();
+  take(talkOf([asked(1, 'given')]));
+  assert.equal(ui.counts.textContent, '1 question waiting');
+  context.approve();
+  assert.equal(dialog(), '1 question has no answer yet If you approve now, you will not see the answer.');
+  choose('Wait');
+  assert.deepEqual(sent, []);
+  context.approve();
+  take(talkOf([asked(1, 'answered')]));
+  assert.equal(dialog(), null);
+  assert.deepEqual(sent, []);
+  take(talkOf([asked(1, 'answered'), asked(2, 'given')]));
+  context.approve();
+  choose('Approve without it');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0], 'approve');
+  take(talkOf([asked(1, 'answered')]));
+  context.approve();
+  assert.equal(sent.length, 2);
+});
+
+test('a changed file turns Approve off, also in a dialog that is open', () => {
+  const {context, take, sent, dialog, ui, state} = decisionPage();
+  take(talkOf([asked(1, 'given')]));
+  context.approve();
+  take(talkOf([asked(1, 'given')], {changed: true}));
+  assert.equal(dialog(), null);
+  assert.ok(ui.approve.disabled && !ui['q-notice'].hidden);
+  assert.match(ui['q-notice'].textContent, /^The code changed after you opened this review\./);
+  context.approve();
+  context.approveNow();
+  assert.deepEqual(sent, []);
+  ui['q-notice'].querySelector('button').listeners.click();
+  assert.match(ui['review-comment'].value, /^The code changed during the review\./);
+  assert.equal(dialog(), 'Request changes? 1 comment and 1 question without an answer go to the agent. This review closes.');
+  state.dialog = null;
+  take(talkOf([], {changed: false}));
+  assert.ok(!ui.approve.disabled && ui['q-notice'].hidden, 'the agent put the file back');
+});
+
+test('a request takes the open questions with it, at their lines', () => {
+  const {context, take, sent, choose, dialog, state} = decisionPage();
+  take(talkOf([asked(1, 'answered'), asked(2, 'given'), asked(3, 'waits', {about: {scope: 'part', id: 'fee', name: 'Fee'}}), asked(4, 'waits', {about: {scope: 'review'}})]));
+  context.requestChanges();
+  assert.equal(dialog(), 'Request changes? 3 questions without an answer go to the agent. This review closes.');
+  choose('Back');
+  assert.equal(sent.length, 0);
+  context.requestChanges();
+  choose('Request changes');
+  assert.deepEqual(sent, [['request-changes', [{text: 'Question without an answer: Question 2', target: shopLine(2)},
+    {text: 'Question without an answer about Fee: Question 3', target: {scope: 'review'}}, {text: 'Question without an answer: Question 4', target: {scope: 'review'}}]]]);
+  take(talkOf([]));
+  context.requestChanges();
+  assert.equal(sent.length, 1, 'nothing to send');
+});
+
+test('a review that ended takes no decision, and says how it ended', () => {
+  for (const [ended, words] of [['stopped', 'because the agent stopped. Nothing is approved.'], ['cancelled', 'Nothing is approved.'], ['approve', 'Somebody approved'], ['request-changes', 'Somebody requested changes'], ['unknown', 'did not hear how']]) {
+    const {context, take, sent, ui, cards} = decisionPage();
+    take(talkOf([asked(1, 'given')]));
+    take(talkOf([asked(1, 'given')], {ended}));
+    assert.ok(ui['q-notice'].textContent.includes(words), ended);
+    assert.ok(['approve', 'changes', 'cancel', 'review-comment'].every(id => ui[id].disabled), ended);
+    context.approve();
+    assert.deepEqual(sent, []);
+    assert.match(cards()[0].textContent, ended === 'stopped' ? /No answer.*The agent stopped before/ : /No answer.*The review ended before/);
+  }
+});
+
+test('a page that lost senpai says so, and heals without waiting for news', async () => {
+  const {context, take, cards} = talkPage();
+  const seen = [];
+  const texts = [];
+  take(talkOf([asked(1, 'given')], {revision: 4}));
+  context.setTimeout = resolve => { texts.push(cards()[0].textContent); if (resolve.name !== 'showQuestions') resolve(); return 0; };
+  const answers = [() => { throw new TypeError('lost'); }, () => { throw new TypeError('lost'); }, () => ({ok: true, json: async () => talkOf([asked(1, 'given')], {revision: 4})}), () => ({ok: false, status: 404})];
+  context.fetch = async url => { seen.push(url.split('/').pop()); return answers.shift()(); };
+  await vm.runInContext('followQuestions()', context);
+  assert.deepEqual(seen, ['questions?seen=4', 'questions?seen=4', 'questions', 'questions?seen=4']);
+  assert.ok(texts.some(text => /Not connected.*cannot tell if the agent answered/.test(text)));
+  assert.match(cards()[0].textContent, /No answer/);
+  assert.equal(vm.runInContext('talk.data.ended', context), 'unknown');
 });
