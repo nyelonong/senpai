@@ -137,7 +137,6 @@ impl Open<'_> {
         child
     }
 
-    /// The first `senpai answer` of a review, which gets question 1.
     fn asked(&self, text: &str) -> Value {
         let waits = self.listen(&[]);
         assert_eq!(self.ask(text), 1);

@@ -2,7 +2,7 @@
 
 Start with the [README](README.md) for installation and your first review.
 
-[Review](#review) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Inbox](#inbox) · [Terminal and Rex](#terminal-and-rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
+[Review](#review) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Questions](#questions-in-an-open-review) · [Inbox](#inbox) · [Terminal and Rex](#terminal-and-rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
 
 ## Install options
 
@@ -49,7 +49,9 @@ TARGET="$(cd /path/to/your/git-repository && pwd -P)"
 
 ## Delegated launch and recovery
 
-Invoke the canonical client in the native gate subagent's foreground command.
+Invoke the canonical client in the native gate subagent's foreground command, or in a background
+command of a runtime that wakes the agent when it ends. Only the second lets the agent answer
+[questions](#questions-in-an-open-review).
 Do not generate launch scripts, PID files, shell redirection or detached commands.
 The native async run supplies ownership, waiting and cancellation; optional
 child-side progress messaging is not required. Set native run/tool deadlines
@@ -68,6 +70,7 @@ private directory outside the reviewed inputs; the client creates it with mode
 | `stderr.log` | Live reviewer diagnostics, including the browser URL |
 | `browser-url.txt` | HTML page URL while waiting; withdrawn on normal completion |
 | `result.json` | Validated decision after ledger recording; approval also requires unchanged reviewed inputs |
+| `answer-key.json` | A random key that lets `senpai answer` answer questions of this review, and nothing else. Only with the HTML reviewer and the inbox |
 
 Reviewer stderr is forwarded immediately, independently of stdout's single
 validated result line. An open native tool while the client is `reviewing` is
@@ -75,6 +78,43 @@ normally waiting for a human, not a launch failure. Exit 0 means approve; exit 1
 with a decision means human non-approval; exit 2 means an error. Missing result or
 an error never grants approval. Inspect native state and saved artifacts before
 relaunching; recovery does not replace `verify`/`verify-doc` or `consume`.
+
+## Questions in an open review
+
+A person can ask about a line, a box, a section or the whole change without a decision, and the answer
+comes at the same place. **Add comment** goes with the decision, **Ask now** goes to the agent at once.
+
+```sh
+"$SENPAI" answer --recovery-dir /absolute/private/path
+"$SENPAI" answer --recovery-dir /absolute/private/path --question 1 --text "They stay held." [--change TEXT]
+```
+
+The command waits without a poll and prints one JSON line:
+
+```json
+{"version": "1", "review_id": "…", "code_changed": false,
+ "question": {"number": 1, "text": "…", "about": {"scope": "line", "path": "…", "start_line": 25, "…": "…"}, "before": [], "given_before": false}}
+```
+
+`about` has the form of a comment target, `{"scope": "part", "id", "name"}`, `{"scope": "section", "name"}` or `{"scope": "review"}`.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | A question. Answer it with `--question N` |
+| `1` | The review is over: `{"question": null, "ended": true}` |
+| `2` | An error, such as another `senpai answer` that waits already, or a different second answer to one question |
+
+- The page offers questions after this command connected once. Older clients, `SENPAI_INBOX=0`, a custom reviewer and a
+  review without `--recovery-dir` take none, and the page says so.
+- The agent gets one question at a time, the oldest first. It counts as delivered only after the command
+  printed it; a command that was killed before leaves it for the next one. `answer` without `--question` gives an unanswered question again.
+- After 5 minutes without an answer the page says that it cannot see if the agent still works. The person can take
+  the question back or make it a comment. The command ends with the agent that started it.
+- A question or an answer never writes a decision, a result or the ledger. **Approve** asks first while a question is open.
+  **Request changes** sends open questions as comments. A proposed `--change` becomes a comment only when the person accepts it.
+- Each `answer` compares the reviewed files with the review. When they changed, the page says so and turns
+  **Approve** off. The check of the client after the decision stays as it is.
+- Questions and answers stay in the memory of `senpai serve` and end with the review. From a phone, each question needs Face ID.
 
 ## Guided Diff
 
