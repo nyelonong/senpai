@@ -1,7 +1,13 @@
 const TARGETS_AT_ONCE = 200;
+const MAX_TARGETS = 2000;
+const WAIT_FOR_LINKS = 150;
+const MAX_DRAWN = 100000;
+const MAX_GRADIENT_PARTS = 2000;
+const SVG = "image/svg+xml";
 const NOT_FOUND = "not found";
 const NOT_A_DOCUMENT = "not a document";
 const TOO_LARGE = "larger than 10 MB";
+const TOO_MANY = "too many links";
 const WHY_NO_IMAGE = {403: "only on your computer", 413: TOO_LARGE};
 
 const WIKILINK = /(!?)\[\[([^[\]\n]+)\]\]/y;
@@ -101,26 +107,52 @@ function targetsIn(tokens, asked = {path: new Set(), note: new Set()}) {
 const pathAddress = path => path.split("/").map(encodeURIComponent).join("/");
 const documentLink = (path, heading) => "#/" + documentAddress(path) + (heading ? "#" + encodeURIComponent(heading) : "");
 
-async function findTargets(document, asked) {
-  const questions = Object.entries(asked).flatMap(([kind, targets]) => [...targets].map(target => kind + "=" + encodeURIComponent(target)));
-  const found = {path: new Map(), note: new Map()};
-  for (let at = 0; at < questions.length; at += TARGETS_AT_ONCE) {
-    const {status, body} = await ask("links" + pathAddress(document) + "?" + questions.slice(at, at + TARGETS_AT_ONCE).join("&"));
-    if (status !== 200) return null;
-    const {paths, notes} = JSON.parse(body);
-    for (const [target, file] of Object.entries(paths)) found.path.set(target, file);
-    for (const [target, file] of Object.entries(notes)) found.note.set(target, file);
-  }
-  return found;
+function questionsFor(asked, env) {
+  const all = Object.entries(asked).flatMap(([kind, targets]) => [...targets].map(target => ({kind, target})));
+  for (const {kind, target} of all.splice(MAX_TARGETS)) env.found[kind].set(target, {why: TOO_MANY});
+  // A disk can keep é as one letter or as two, and the text can have the other.
+  const spellings = ({kind, target}) => kind === "note" ? [...new Set([target, target.normalize("NFC"), target.normalize("NFD")])] : [target];
+  return all.flatMap(question => spellings(question).map((name, i, names) => ({...question, name, isLast: i === names.length - 1})));
 }
 
-async function readLinks(document, file) {
+async function findTargets(env, questions, isWanted) {
+  for (let at = 0; at < questions.length; at += TARGETS_AT_ONCE) {
+    if (!isWanted()) return false;
+    const some = questions.slice(at, at + TARGETS_AT_ONCE);
+    const {status, body} = await ask("links" + pathAddress(env.document) + "?" + some.map(({kind, name}) => kind + "=" + encodeURIComponent(name)).join("&"));
+    if (status !== 200) return true;
+    const {paths, notes} = JSON.parse(body), files = {path: new Map(Object.entries(paths)), note: new Map(Object.entries(notes))};
+    for (const {kind, target, name, isLast} of some) {
+      const known = env.found[kind].get(target), file = files[kind].get(name);
+      if (!known && (file || isLast)) env.found[kind].set(target, file || {why: NOT_FOUND, isMissing: true});
+    }
+    placeWaiting(env);
+  }
+  return true;
+}
+
+function readLinks(document, file, isWanted) {
   const {properties, text} = splitProperties(file.text);
-  const env = {document, path: file.path};
+  const env = {document, path: file.path, found: {path: new Map(), note: new Map()}, waiting: []};
   const tokens = markdownOfDocuments().parse(text, env);
   env.headings = readHeadings(tokens);
-  env.found = await findTargets(document, targetsIn(tokens));
-  return {properties, tokens, env, key: JSON.stringify(env.found && [...env.found.path, ...env.found.note])};
+  const reading = {properties, tokens, env, key: "", isStopped: false, failure: null};
+  const stop = failure => Object.assign(reading, {isStopped: true, failure});
+  reading.done = findTargets(env, questionsFor(targetsIn(tokens), env), isWanted).then(isWhole => {
+    if (!isWhole) stop(null);
+    reading.key = JSON.stringify([...env.found.path, ...env.found.note]);
+  }, stop);
+  return reading;
+}
+
+// The text does not wait for a slow answer. A quick one is worth a short wait,
+// because the images then have their room from the start.
+async function readingOf(answer, document, file, isShown) {
+  if (answer.reading && !answer.reading.isStopped) return answer.reading;
+  const reading = answer.reading = readLinks(document, file, () => route().document === document);
+  await Promise.race([reading.done, ...(isShown ? [] : [new Promise(go => setTimeout(go, WAIT_FOR_LINKS))])]);
+  if (isShown && reading.failure) throw reading.failure;
+  return reading;
 }
 
 function lost(why, ...children) {
@@ -129,22 +161,47 @@ function lost(why, ...children) {
   return node;
 }
 
+function placeWhenKnown(env, kind, target, place, children = []) {
+  const node = place(children);
+  if (target && !env.found[kind].has(target)) env.waiting.push({node, kind, target, place});
+  return node;
+}
+
+function placeWaiting(env) {
+  env.waiting = env.waiting.filter(({node, kind, target, place}) => {
+    if (!env.found[kind].has(target)) return true;
+    node.replaceWith(place([...node.childNodes]));
+    return false;
+  });
+  scrollBackToSought();
+}
+
 function placeLink({outside: address, path, heading}, kind, env, children) {
   if (address) return outside(link("", address, ...children));
-  const file = env.found?.[kind].get(path);
+  return placeWhenKnown(env, kind, path, children => linkTo(path, heading, kind, env, children), children);
+}
+
+function linkTo(path, heading, kind, env, children) {
+  const file = env.found[kind].get(path);
   const isHere = path === "" || file?.path === env.path;
   if (isHere && heading) return findHeading(env.headings, heading) < 0 ? lost(NOT_FOUND, ...children) : link("", documentLink(env.document, heading), ...children);
-  if (file && !file.isImage) return link("", documentLink(file.path, heading), ...children);
-  if (!path || !env.found) return el("span", "", ...children);
-  return lost(kind === "note" && !file || isMarkdown(path) ? NOT_FOUND : NOT_A_DOCUMENT, ...children);
+  if (!path || !file) return el("span", "", ...children);
+  if (file.path && !file.isImage) return link("", documentLink(file.path, heading), ...children);
+  const isOther = file.isImage || file.isMissing && kind === "path" && !isMarkdown(path);
+  return lost(isOther ? NOT_A_DOCUMENT : file.why, ...children);
 }
 
 function placeImage({outside: address, path}, kind, env, name, width = 0) {
   if (address) return el("span", "picture", name ? name + ": " : "", outside(link("", address, address)));
-  const file = env.found?.[kind].get(path);
-  const shownName = name || folder(decoded(path || "Image"));
-  if (file?.isImage && !file.isLarge) return pictureBox(file, shownName, width);
-  const node = lost(file?.isLarge ? TOO_LARGE : path ? NOT_FOUND : "not shown", path ? folder(decoded(path)) : shownName);
+  return placeWhenKnown(env, kind, path, () => imageAt(path, kind, env, name, width));
+}
+
+function imageAt(path, kind, env, name, width) {
+  const file = path ? env.found[kind].get(path) : {why: "not shown"};
+  const shownName = name || folder(decoded(path || "Image")), fileName = path ? folder(decoded(path)) : shownName;
+  if (!file) return el("span", "picture", fileName);
+  if (file.isImage && !file.isLarge) return pictureBox(file, shownName, width);
+  const node = lost(file.isLarge ? TOO_LARGE : file.why || NOT_FOUND, fileName);
   node.classList.add("picture");
   return node;
 }
@@ -210,6 +267,68 @@ const dataAddress = blob => new Promise((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
+const CSS_ADDRESS = /url\(\s*(?:"([^"]*)|'([^']*)|([^)"'\s]*))/gi;
+const withoutEscapes = css => css.replace(/\\([0-9a-f]{1,6})\s?|\\/gi, (whole, code) => code ? String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff)) : "");
+
+// The names of the parts that an element draws again, or null when that cannot
+// be said for sure.
+function partsDrawnBy(element) {
+  const {localName, attributes, textContent} = element, isSheet = localName === "style";
+  const values = isSheet ? [{localName: "", value: textContent}] : [...attributes];
+  const isAnimation = /^(animate|set)/i.test(localName);
+  const names = [];
+  for (const {localName: attribute, value} of values) {
+    const plain = value.includes("\\") ? withoutEscapes(value) : value;
+    const addresses = [...plain.matchAll(CSS_ADDRESS)].map(found => found[1] ?? found[2] ?? found[3]);
+    if (/data:[^,]*(svg|css)/i.test(plain.replace(/\s/g, ""))) return null;
+    if (addresses.length && (isAnimation || plain !== value || /--[^;]*url\(/i.test(plain))) return null;
+    if (isAnimation && /href/i.test(value)) return null;
+    if (attribute === "href" && !isAnimation && localName !== "a") addresses.push(value);
+    names.push(...addresses.filter(address => address.includes("#")).map(address => decoded(address.slice(address.indexOf("#") + 1).trim())));
+  }
+  return names;
+}
+
+// A few lines of SVG can draw a part of a part of a part a billion times. So a
+// part that is drawn again may hold no other such part, and all copies count.
+function drawsTooMuch(elements) {
+  const places = new Map(elements.map((element, i) => [element, i])), named = new Map(), sizes = elements.map(() => 1);
+  for (let i = elements.length - 1; i > 0; i--) sizes[places.get(elements[i].parentNode)] += sizes[i];
+  elements.forEach(({id}, i) => { if (id && !named.has(id)) named.set(id, i); });
+  const isGradient = i => /gradient$/i.test(elements[i].localName);
+  const hasFewGradients = elements.reduce((sum, _, i) => sum + (isGradient(i) ? sizes[i] : 0), 0) <= MAX_GRADIENT_PARTS;
+  const copies = [];
+  for (const [from, element] of elements.entries()) {
+    const names = partsDrawnBy(element);
+    if (!names) return true;
+    const parts = names.map(name => named.get(name)).filter(to => to !== undefined && !(hasFewGradients && isGradient(to)));
+    if (parts.length && element.localName === "style") return true;
+    copies.push(...parts.map(to => ({from, to})));
+  }
+  const isCopied = elements.map(() => 0), weights = elements.map(() => 1);
+  for (const {from, to} of copies) {
+    isCopied[to] = 1;
+    if (elements[from].localName === "use") weights[from] += sizes[to];
+  }
+  const copiedUpTo = sumsOf(isCopied), drawnUpTo = sumsOf(weights);
+  const inside = (sums, i) => sums[i + sizes[i]] - sums[i];
+  let end = 0;
+  const isInCopied = elements.map((_, i) => i < (end = Math.max(end, isCopied[i] && i + sizes[i])));
+  let drawn = drawnUpTo.at(-1);
+  for (const {from, to} of copies) {
+    // The parts inside an element can take its fill and its markers from it.
+    if (isInCopied[from] || inside(copiedUpTo, from)) return true;
+    if (elements[from].localName !== "use") drawn += inside(drawnUpTo, from) * sizes[to];
+  }
+  return drawn > MAX_DRAWN;
+}
+
+function sumsOf(numbers) {
+  const sums = [0];
+  for (const number of numbers) sums.push(sums.at(-1) + number);
+  return sums;
+}
+
 async function showPicture(box, {file, name, wanted, width}) {
   const {path} = file;
   const image = el("img");
@@ -224,7 +343,12 @@ async function showPicture(box, {file, name, wanted, width}) {
   try {
     const answer = await readData(BASE + "api/images" + pathAddress(path));
     if (!answer.ok) return say(WHY_NO_IMAGE[answer.status] || "cannot be shown");
-    address = await dataAddress(await answer.blob());
+    const blob = await answer.blob();
+    const drawing = blob.type === SVG ? new DOMParser().parseFromString(await blob.text(), SVG) : null;
+    if (drawing?.querySelector("parsererror")) return say("cannot be shown");
+    if (drawing && drawsTooMuch([...drawing.querySelectorAll("*")])) return say("too complex to show");
+    // Only what was checked goes on: not the encoding or a style sheet that the file names before it.
+    address = await dataAddress(drawing ? new Blob([new XMLSerializer().serializeToString(drawing.documentElement)], {type: SVG}) : blob);
   } catch {
     say("not loaded");
     return box.append(" ", button("Try again", () => box.replaceWith(pictureBox(file, name, wanted))));
@@ -244,23 +368,24 @@ async function showPicture(box, {file, name, wanted, width}) {
   scrollBackToSought();
 }
 
-let leaving = null;
-
 document.addEventListener("click", event => {
   const to = event.target.closest?.('.reading a[href^="#/documents/"]');
   if (!to || event.metaKey || event.ctrlKey || event.shiftKey) return;
-  if (to.hash !== location.hash) {
-    leaving = {to: to.hash, title: app.querySelector("h1").textContent};
-    return;
-  }
-  // The address stays, so the browser would do nothing.
   event.preventDefault();
-  showHeading(route().heading);
+  if (to.hash === location.hash) return showHeading(route().heading);
+  // The address can be ahead of the page, so the entry says itself what is before it.
+  history.pushState({from: titleOfAddress()}, "", to.hash);
+  dispatchEvent(new HashChangeEvent("hashchange"));
 });
 
+const titles = new Map();
+
+function titleOfAddress() {
+  const {document} = route();
+  return titles.get(document) || folder(document).replace(/\.[^.]*$/, "");
+}
+
 function backFromDocument() {
-  if (leaving?.to === location.hash) history.replaceState({from: leaving.title}, "");
-  leaving = null;
   const from = history.state?.from;
   const back = link("back", "#/documents", "‹ " + (from || "Documents"));
   if (from) back.addEventListener("click", event => {
@@ -290,9 +415,12 @@ document.addEventListener("scroll", event => {
 }, {capture: true, passive: true});
 
 function showPlace({document, heading}) {
-  visit = leaving = null;
+  visit = null;
   stopScrollingBack();
   if (!document) return;
+  const title = app.querySelector("h1")?.textContent;
+  if (title) titles.set(document, title);
+  app.querySelector(".back")?.replaceWith(backFromDocument());
   const known = history.state?.visit;
   visit = known || Math.random();
   if (!known) history.replaceState({...history.state, visit}, "");

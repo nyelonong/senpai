@@ -1761,8 +1761,10 @@ async function detailOf(open) {
     const answer = await readOnce(viewOf(open), documentAddress(open.document));
     const data = JSON.parse(answer.body);
     if (answer.status !== 200) return {body: answer.body, parts: () => [backFromDocument(), el("p", "none", data.error)]};
-    data.reading = answer.reading ||= await readLinks(open.document, data);
-    return {body: answer.body + data.reading.key, parts: () => documentView(data)};
+    const reading = data.reading = await readingOf(answer, open.document, data, shown.pick === viewOf(open) && shown.body?.startsWith(answer.body));
+    if (reading.key) return {body: answer.body + reading.key, parts: () => documentView(data)};
+    reading.done.then(() => { if (shown.body === answer.body) shown.body += reading.key; });
+    return {body: answer.body, parts: () => documentView(data)};
   }
   if (showsFolders(open)) return foldersDetail();
   if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
