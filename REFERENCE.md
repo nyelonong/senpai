@@ -330,11 +330,33 @@ review → approve → senpai commit
 "$SENPAI" commit --repo "$TARGET" --message "Describe the verified change"
 ```
 
-`commit` takes the scope from the approval. It stages the reviewed files, commits
-every approved repository, checks that each commit holds the approved tree, and
-retires the approval. If a Git hook fails before the first commit, the index and
-the approval stay as they were. `verify` and `consume` remain for range and pull
-request reviews.
+`commit` takes the scope from the approval. It stages the reviewed files and runs
+`git commit` in every approved repository, with your hooks, your signing and an open merge
+as usual. If a Git hook fails before the first commit, the index and the approval stay as
+they were. `verify` and `consume` remain for range and pull request reviews.
+
+### What the approval covers
+
+- **Content.** The fingerprint names the tree that Git will store and the parents of the commit.
+  The page takes its diff from that tree, also for a new file that a Git filter changes. It sends the
+  fingerprint back with the decision, and the client refuses an approval of other content.
+- **The last check.** Git asks senpai when the commit exists and the branch is locked, but has not
+  moved. Another tree or parent, a `revoke` or a new review stops the commit there. So a hook
+  that changes a staged file commits nothing: review the changed file, then commit again.
+- **One commit.** The last check writes `consumed` with the id of the commit before the branch moves.
+  Two commands at once, a kill or an undone commit never give a second commit. When a kill
+  comes before Git finishes, the next `senpai commit` says so: review again, then commit.
+- **`revoke`.** After the last check its `reason` says that it is too late, and names the commit.
+- **An older approval.** An approval of uncommitted changes from senpai 0.7.0 or older needs a new review.
+
+What remains open:
+
+- A program that runs as you can change `.git`, the ledger or the senpai program itself, or commit with
+  `--no-verify`; senpai finds a changed commit at best afterwards.
+- The approval trusts the service and the browser to show what the page process sent.
+- The page does not say that a merge is open, and a submodule shows only its commit.
+- A repository inside the reviewed one, which Git does not track, is on the page but not in the commit.
+- Reviews of a range or a pull request have no last check, because senpai does not make their commit.
 
 `preflight` and `review` of uncommitted changes run the checks before the page opens.
 Before it stages anything, `commit` runs them again: the checks of the global config and
@@ -438,6 +460,10 @@ senpai:
 | --- | --- |
 | **HTML** | Default; `TASK_REVIEW_REVIEWER=html`; loopback browser and bundled assets, no editor/CDN |
 | Custom | `TASK_REVIEW_REVIEWER` command; trusted process: one JSON request argument → one JSON result line |
+
+- A custom reviewer can add `fingerprint` to its result: the one that `senpai status` prints for the content that it
+  showed. The client then refuses an approval of other content. Without it, as before, the client only
+  knows that the files were the same before and after the review.
 
 - Surface choice never relaxes protocol/fingerprint rules. Client/reviewer own timeout/parent-loss handling; runtime owns async waiting/wake-up/cancellation integration.
 

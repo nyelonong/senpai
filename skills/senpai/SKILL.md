@@ -468,7 +468,8 @@ the captured state.
   not waived. If you staged new files after the approval,
   unstage them with `git restore --staged FILE` and try again.
 - Exit 2 names the problem, such as a failed Git hook. When no repository was
-  committed, the approval still stands.
+  committed, the approval still stands, unless the message says that it is used up.
+  A hook that changes a staged file also stops the commit: review the changed file.
 - For a range or pull request review, which has nothing left to commit, use
   `verify`, then `consume`.
 - A repository can have `senpai gate` as its Git pre-commit hook. It refuses each
