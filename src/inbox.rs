@@ -43,6 +43,7 @@ const SURFACE_ENV: &str = "SENPAI_SURFACE";
 const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 const IDLE_SECONDS: f64 = 600.0;
 const START_WAIT: Duration = Duration::from_secs(10);
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const PAGE_ALIVE: Duration = Duration::from_secs(8);
 /// Chrome runs the timers of a background tab only once a minute.
 const QUIET_PAGE_ALIVE: Duration = Duration::from_secs(75);
@@ -305,11 +306,18 @@ fn wait_for_exit() {
 /// address always starts the build that set it up, so after two restarts this
 /// build starts a service of its own.
 fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
+    exchange_within(message, None)
+}
+
+fn exchange_within(message: Object, wait: Option<Duration>) -> Result<(BufReader<UnixStream>, Object)> {
     let message = Value::Object(message.with("build", build_id()));
     let mut last = String::from("the senpai service closed the connection before accepting the request");
     let mut restarts = 0;
     for _ in 0..4 {
         let stream = connect_or_start(restarts < 2)?;
+        if let Some(wait) = wait {
+            set_wait(&stream, wait);
+        }
         let mut writer = stream.try_clone().map_err(|e| Error::Launcher(e.to_string()))?;
         if let Err(error) = write_message(&mut writer, &message) {
             last = format!("unable to reach the senpai service: {}", os_error(&error, None));
@@ -330,6 +338,7 @@ fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
                 }
             }
             Ok(Some(_)) => return Err(Error::Launcher("the senpai service sent a malformed reply".into())),
+            Err(error) if is_timeout(&error) => return Err(no_answer()),
             Ok(None) | Err(_) => thread::sleep(Duration::from_millis(200)),
         }
     }
@@ -339,6 +348,24 @@ fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
 /// One request that needs no further reply, such as the terminal UI's.
 pub fn request(message: Object) -> Result<Object> {
     exchange(message).map(|(_, reply)| reply)
+}
+
+pub(crate) fn request_in_time(message: Object) -> Result<Object> {
+    exchange_within(message, Some(ANSWER_WAIT)).map(|(_, reply)| reply)
+}
+
+/// macOS refuses this only for a connection that the service closed, and a read
+/// there ends at once.
+fn set_wait(stream: &UnixStream, wait: Duration) {
+    let _ = stream.set_read_timeout(Some(wait));
+}
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+}
+
+fn no_answer() -> Error {
+    Error::Launcher("the senpai service does not answer; end its process `senpai serve`, then try again".into())
 }
 
 /// Where a new item is brought to the person's attention.
@@ -861,6 +888,7 @@ struct PhoneCode {
 
 struct NewPhone {
     id: String,
+    code: String,
     code_made: Instant,
 }
 
@@ -965,6 +993,17 @@ impl Service {
     fn can_get_passkey(&self, phone: &phone::Phone) -> bool {
         let is_new = |new: &NewPhone| new.id == phone.id() && new.can_get_passkey(Instant::now());
         phone.passkey().is_none() && self.lock().new_phone.as_ref().is_some_and(is_new)
+    }
+
+    /// A page on another port of the same computer name gets the cookie of the
+    /// phone, but not the code. One wrong try ends the chance, so nobody can guess.
+    fn knows_code(&self, typed: &str) -> bool {
+        let new = &mut self.lock().new_phone;
+        let is_right = new.as_ref().is_some_and(|new| html::constant_time_eq(&new.code, &typed.trim().to_ascii_uppercase()));
+        if !is_right {
+            *new = None;
+        }
+        is_right
     }
 
     fn create_challenge(&self, phone: &phone::Phone) -> String {
@@ -1180,7 +1219,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             };
             let _ = reply(&mut writer, answer);
         }
-        "phone-door" => {
+        "phone-door" | "phone-end" => {
+            if op == "phone-end" {
+                service.lock().phone_code = None;
+            }
             let door = service.phone_port.map(|port| Object::new().with("port", Value::Int(port.into())));
             let _ = reply(&mut writer, door.unwrap_or_default());
         }
@@ -1485,6 +1527,10 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
     if !challenge.is_some_and(|challenge| passkey::is_new_for(sent, &challenge, host)) {
         return html::fail(request, 403, NOT_CONFIRMED);
     }
+    let code = sent.get("code").and_then(Value::as_pystr).map(PyStr::display).unwrap_or_default();
+    if !service.knows_code(&code) {
+        return html::fail(request, 403, phone::ONLY_LOOKS);
+    }
     match phone::add_passkey(phone.id(), passkey) {
         Ok(()) => html::respond(request, 204, Vec::new(), ""),
         Err(error) => html::fail(request, 500, &error.message()),
@@ -1558,7 +1604,7 @@ fn add_phone(service: &Service, mut request: tiny_http::Request) {
     match service.use_phone_code(&code.display()) {
         Some(used) => match phone::add(&used.name) {
             Ok(added) => {
-                service.lock().new_phone = Some(NewPhone { id: added.id, code_made: used.made });
+                service.lock().new_phone = Some(NewPhone { id: added.id, code: used.code, code_made: used.made });
                 html::respond_with_cookie(request, &added.cookie);
             }
             Err(error) => html::fail(request, 500, &error.message()),
@@ -1689,8 +1735,12 @@ fn idle_limit() -> Duration {
 
 pub(crate) fn stop_when_idle() -> Result<()> {
     let Ok(mut stream) = connect(&socket_path()?) else { return Ok(()) };
+    set_wait(&stream, ANSWER_WAIT);
     let asked = Object::new().with("op", "yield").with("build", build_id());
     let answer = write_message(&mut stream, &Value::Object(asked)).and_then(|()| read_message(&mut BufReader::new(stream)));
+    if answer.as_ref().is_err_and(is_timeout) {
+        return Err(no_answer());
+    }
     match answer.ok().flatten().as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_pystr) {
         Some(error) if error != "restart" => Err(Error::Other(error.display())),
         _ => {
@@ -1823,7 +1873,7 @@ fn run_service(activated: bool) -> Result<()> {
 
 fn ask_same_build_service(socket: &std::path::Path, message: Object) -> Option<Object> {
     let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream.set_read_timeout(Some(ANSWER_WAIT)).ok()?;
     write_message(&mut stream, &Value::Object(message.with("build", build_id()))).ok()?;
     match read_message(&mut BufReader::new(stream)) {
         Ok(Some(Value::Object(reply))) if reply.get("error").is_none() => Some(reply),
@@ -2111,7 +2161,7 @@ mod tests {
         assert!(code(0).is_alive(made) && code(4).is_alive(last));
         assert!(!code(0).is_alive(last + Duration::from_secs(1)));
         assert!(!code(5).is_alive(made));
-        let phone = NewPhone { id: "pocket".into(), code_made: made };
+        let phone = NewPhone { id: "pocket".into(), code: "ABC234".into(), code_made: made };
         assert!(phone.can_get_passkey(last) && !phone.can_get_passkey(last + Duration::from_secs(1)));
     }
 

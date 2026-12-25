@@ -146,7 +146,10 @@ pub(crate) fn activated_listeners() -> Result<Listeners> {
     if page.is_empty() {
         (page, phone) = (launchd_sockets(SOCKET_NAME), launchd_sockets(PHONE_SOCKET_NAME));
     }
-    let listeners = Listeners { page: own(page), phone: own(phone).pop() };
+    // launchd passes a socket without an address when another program has the port.
+    let is_door = |address: SocketAddr| address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0;
+    let phone = own(phone).into_iter().find(|listener| listener.local_addr().is_ok_and(is_door));
+    let listeners = Listeners { page: own(page), phone };
     if listeners.page.is_empty() {
         return Err(other("only the system starts this; set it up with `senpai address`"));
     }
@@ -259,6 +262,12 @@ fn turn_away(listeners: &Listeners, title: &str, text: &str) {
     }
 }
 
+enum Door {
+    Keep,
+    Open,
+    Close,
+}
+
 struct Agent {
     home: PathBuf,
     label: String,
@@ -280,7 +289,7 @@ impl Agent {
         Ok(Self { home, label, path })
     }
 
-    fn text(&self, port: u16) -> Result<String> {
+    fn text(&self, port: u16, has_door: bool) -> Result<String> {
         let exe = std::env::current_exe().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
         let utf8 = |path: &Path| path.to_str().map(xml).ok_or_else(|| other(format!("the path is not UTF-8: {}", path.display())));
         let mut environment = String::new();
@@ -297,7 +306,7 @@ impl Agent {
             )
         };
         let sockets = HOSTS.map(|host| socket(host, port)).concat();
-        let phone_door = match phone::is_set_up(&self.home) {
+        let phone_door = match has_door {
             true => format!("<key>{PHONE_SOCKET_NAME}</key><array>{}</array>", socket(Ipv4Addr::LOCALHOST.into(), door_for(port)?)),
             false => String::new(),
         };
@@ -330,13 +339,6 @@ impl Agent {
         Ok(text)
     }
 
-    fn phone_door(&self) -> Result<Option<u16>> {
-        let Some(text) = self.installed()? else { return Ok(None) };
-        let Some((_, sockets)) = text.split_once(&format!("<key>{PHONE_SOCKET_NAME}</key>")) else { return Ok(None) };
-        let port = sockets.split_once("<key>SockServiceName</key><string>").and_then(|(_, rest)| rest.split_once('<')?.0.parse().ok());
-        port.map(Some).ok_or_else(|| other(format!("{} is damaged; run `senpai address` to write it again", self.path.display())))
-    }
-
     fn target(&self) -> String {
         format!("{}/{}", domain(), self.label)
     }
@@ -361,9 +363,10 @@ impl Agent {
 
     fn state(&self) -> Result<(&'static str, Option<u16>)> {
         let (installed, port) = (self.installed()?, saved_port(&self.home));
+        let has_door = phone::is_set_up(&self.home) && installed.as_deref().and_then(asked_door).is_some();
         Ok(match (installed, port) {
             (None, None) => ("missing", None),
-            (Some(text), Some(port)) if text == self.text(port)? && self.is_loaded() => {
+            (Some(text), Some(port)) if text == self.text(port, has_door)? && self.is_loaded() => {
                 let works = inbox::wait_for_address(&url(port)).is_ok() || inbox::is_running();
                 (if works { "current" } else { "blocked" }, Some(port))
             }
@@ -371,15 +374,21 @@ impl Agent {
         })
     }
 
-    fn install(&self, wanted: Option<u16>) -> Result<()> {
-        let before = self.installed()?.zip(saved_port(&self.home));
-        let door = self.phone_door().ok().flatten();
-        let old = saved_port(&self.home).or(door.and_then(|door| door.checked_sub(1)));
+    fn install(&self, wanted: Option<u16>, door: Door) -> Result<()> {
+        let installed = self.installed()?;
+        let asked = installed.as_deref().and_then(asked_door);
+        let before = installed.zip(saved_port(&self.home));
+        let old = saved_port(&self.home).or(asked.and_then(|door| door.checked_sub(1)));
         let port = wanted.or(old).unwrap_or(DEFAULT_PORT);
-        if (phone::is_set_up(&self.home) || door.is_some()) && old.is_some_and(|old| old != port) {
+        if (phone::is_set_up(&self.home) || asked.is_some()) && old.is_some_and(|old| old != port) {
             return Err(other("your phones use this port; run `senpai phone remove --all` first, and add them again after the change"));
         }
-        let text = self.text(port)?;
+        let has_door = match door {
+            Door::Keep => phone::is_set_up(&self.home) && asked.is_some() && asked == port.checked_add(1),
+            Door::Open => true,
+            Door::Close => false,
+        };
+        let text = self.text(port, has_door)?;
         let _no_other_start = inbox::lock_start(&inbox::ensure_home()?)?;
         let worked = match &before {
             Some((_, old)) => self.is_loaded() && inbox::wait_for_address(&url(*old)).is_ok(),
@@ -418,17 +427,24 @@ impl Agent {
     }
 
     fn remove(&self) -> Result<()> {
-        let door = self.phone_door()?;
-        let left = match phone::is_set_up(&self.home) || door.is_some() {
-            true => phone::end_sharing(&self.home, door.or_else(|| phone_port().ok()))?,
-            false => None,
-        };
+        self.installed()?;
         self.unload()?;
         for path in [&self.path, &self.home.join(PORT_FILE), &self.home.join(LOGIN_FILE)] {
             remove_optional(path)?;
         }
-        left.map_or(Ok(()), Err)
+        Ok(())
     }
+}
+
+/// The port for phones that launchd was asked for. Only the service knows
+/// whether senpai got it.
+fn asked_door(text: &str) -> Option<u16> {
+    let (_, sockets) = text.split_once(&phone_socket_key())?;
+    sockets.split_once("<key>SockServiceName</key><string>")?.1.split_once('<')?.0.parse().ok()
+}
+
+fn phone_socket_key() -> String {
+    format!("<key>{PHONE_SOCKET_NAME}</key>")
 }
 
 fn door_for(port: u16) -> Result<u16> {
@@ -446,18 +462,21 @@ pub(crate) fn add_phone_door() -> Result<()> {
     if used {
         return Err(other(format!("another program uses port {door}, which the page for phones needs; end that program, or choose another port with `senpai address --port`")));
     }
-    Agent::new()?.install(None)
+    Agent::new()?.install(None, Door::Open)
 }
 
-pub(crate) fn phone_door() -> Result<Option<u16>> {
-    Agent::new()?.phone_door()
+pub(crate) fn may_have_phone_door() -> bool {
+    match Agent::new().and_then(|agent| agent.installed()) {
+        Ok(text) => text.is_some_and(|text| text.contains(&phone_socket_key())),
+        Err(_) => true,
+    }
 }
 
-pub(crate) fn remove_phone_door() -> Result<()> {
+pub(crate) fn remove_phone_door(is_held: bool) -> Result<()> {
     let agent = Agent::new()?;
-    match agent.phone_door()? {
-        Some(_) => agent.install(None),
-        None => Ok(()),
+    match agent.installed()? {
+        Some(text) if is_held || text.contains(&phone_socket_key()) => agent.install(None, Door::Close),
+        _ => Ok(()),
     }
 }
 
@@ -513,17 +532,21 @@ fn run(action: Action) -> Result<i32> {
         }
         Action::Install(port) => {
             let _no_other_setup = phone::lock_setup(&inbox::ensure_home()?)?;
-            agent.install(port)?;
+            agent.install(port, Door::Keep)?;
+            if phone::is_set_up(&agent.home) && matches!(phone::door_of_service(), Ok(None)) {
+                diag::write("senpai address: your phones cannot open the page now; run `senpai phone add` to add them again\n");
+            }
             diag::write("senpai address: run `senpai open` to sign your browser in, then bookmark the address\n");
         }
-        Action::Remove if agent.installed()?.is_some() || saved_port(&agent.home).is_some() => {
-            let home = inbox::ensure_home()?;
-            let _no_other_setup = phone::lock_setup(&home)?;
-            let _no_other_start = inbox::lock_start(&home)?;
-            inbox::stop_when_idle()?;
-            agent.remove()?;
-        }
-        Action::Remove | Action::Check => {}
+        Action::Remove => phone::remove_with(
+            || !matches!(agent.installed(), Ok(None)) || saved_port(&agent.home).is_some(),
+            |_| {
+                let _no_other_start = inbox::lock_start(&agent.home)?;
+                inbox::stop_when_idle()?;
+                agent.remove()
+            },
+        )?,
+        Action::Check => {}
     }
     let (state, port) = agent.state()?;
     let mut answer = Object::new();

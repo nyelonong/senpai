@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::json::{self, Object, Value};
 use crate::os;
+use crate::phone::Host;
 use crate::pystr::PyStr;
 
 /// The start of each P-256 key in the form that a browser gives (RFC 5480).
@@ -30,12 +31,12 @@ impl Challenge {
         Self(digest.finalize().into())
     }
 
-    fn is_answered(&self, client: &[u8], kind: &str, host: &str) -> bool {
+    fn is_answered(&self, client: &[u8], kind: &str, host: &Host) -> bool {
         let Some(client) = std::str::from_utf8(client).ok().and_then(|text| json::loads_str(text).ok()) else { return false };
         let says = |name: &str, value: &str| client.get(name).is_some_and(|said| said.is_str(value));
         says("type", kind)
             && says("challenge", &os::base64url(&self.0))
-            && says("origin", &format!("https://{host}"))
+            && says("origin", &host.origin())
             && matches!(client.get("crossOrigin"), None | Some(Value::Bool(false)))
     }
 }
@@ -67,11 +68,11 @@ impl Passkey {
 
     /// Passkeys that a phone shares through its cloud always count 0, so the
     /// counter says nothing.
-    pub(crate) fn has_signed(&self, challenge: &Challenge, host: &str, proof: &str) -> bool {
+    pub(crate) fn has_signed(&self, challenge: &Challenge, host: &Host, proof: &str) -> bool {
         let parts = proof.split('.').map(unhex).collect::<Option<Vec<_>>>();
         let Some([data, client, signature]) = parts.as_deref() else { return false };
         let is_person = data.len() >= SHORTEST_DATA
-            && data.starts_with(&Sha256::digest(host))
+            && data.starts_with(&Sha256::digest(host.name()))
             && data[FLAGS_AT] & IS_PRESENT != 0
             && data[FLAGS_AT] & IS_VERIFIED != 0;
         let Ok(signature) = Signature::from_der(signature) else { return false };
@@ -81,7 +82,7 @@ impl Passkey {
     }
 }
 
-pub(crate) fn is_new_for(sent: &Value, challenge: &Challenge, host: &str) -> bool {
+pub(crate) fn is_new_for(sent: &Value, challenge: &Challenge, host: &Host) -> bool {
     let client = text(sent, "client").and_then(|client| unhex(&client));
     client.is_some_and(|client| challenge.is_answered(&client, "webauthn.create", host))
 }

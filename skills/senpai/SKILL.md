@@ -81,8 +81,9 @@ Write a space in the name as `%20` and a `%` as `%25`. Markdown opens there with
 diagrams. `#WORK/TASK` alone opens the task with its sketch.
 `senpai phone add` lets a phone look at the page through Tailscale, and prints an address and a
 code for the user to type there. Run it only when the user asks for it: it shows their work on
-one more device. With Face ID on, the user can also decide and answer there, and your command gets
-that answer like any other.
+one more device. When it says to choose another port with `--port`, let the user choose a free one,
+and run it with `--port PORT`; do not end the other page. With Face ID on, the user can also
+decide and answer there, and your command gets that answer like any other.
 
 # Sessions
 
