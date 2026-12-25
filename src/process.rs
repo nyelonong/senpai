@@ -49,6 +49,21 @@ pub(crate) fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
     if unsafe { libc::kill(pid, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// Ends a child that nobody waited for, and all that it started. A stopped
+/// process starts nothing more, and its number stays its own.
+pub(crate) fn end_tree(child: u32) {
+    let mut tree = vec![child];
+    let mut at = 0;
+    while let Some(&parent) = tree.get(at) {
+        let _ = signal(parent, libc::SIGSTOP);
+        tree.extend(children(parent));
+        at += 1;
+    }
+    for pid in tree {
+        let _ = signal(pid, libc::SIGKILL);
+    }
+}
+
 pub(crate) use details::*;
 
 /// One process of any user. The system never uses `unique` again.
@@ -168,6 +183,10 @@ mod details {
             Some((pid, Entry { parent: info[1], unique, first_parent, is_frozen: info[3] == libc::SSTOP, name: String::from_utf8_lossy(&name).into_owned() }))
         };
         Some(ids(PROC_ALL_PIDS, 0)?.into_iter().filter_map(entry).collect())
+    }
+
+    pub(crate) fn children(pid: u32) -> Vec<u32> {
+        ids(PROC_ALL_PIDS, 0).unwrap_or_default().into_iter().filter(|id| parent(*id) == Some(pid)).collect()
     }
 
     /// The memory that Activity Monitor shows, in bytes.
@@ -323,6 +342,11 @@ mod details {
 
     pub(crate) fn parent(_: u32) -> Option<u32> {
         None
+    }
+
+    pub(crate) fn children(pid: u32) -> Vec<u32> {
+        let ids = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+        ids.filter(|id| super::find(*id).is_some_and(|process| process.parent == pid)).collect()
     }
 
     pub(crate) fn memory(_: u32) -> u64 {

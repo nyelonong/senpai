@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
 use crate::passkey::Passkey;
 use crate::pystr::PyStr;
-use crate::{address, diag, html, inbox, os, phone_page, phone_setup};
+use crate::{address, diag, html, inbox, os, phone_page, phone_setup, process};
 
 const LIST_FILE: &str = "phones";
 const LOCK_FILE: &str = "phones.lock";
@@ -369,10 +369,12 @@ fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `tailscale` can be a script that starts the real program. Both stay in the
+/// group of this process, so what ends senpai ends them too.
 fn tailscale(args: &[&str]) -> Result<String> {
     let program = os::programs("tailscale").next().ok_or_else(|| other("Tailscale is not installed on this computer: https://tailscale.com/download"))?;
     let name = format!("tailscale {}", args.join(" "));
-    let (ok, output, errors) = inbox::run_within(Command::new(program).args(args).stderr(Stdio::piped()), &name, TAILSCALE_LIMIT).map_err(other)?;
+    let (ok, output, errors) = inbox::run_within(Command::new(program).args(args).stderr(Stdio::piped()), &name, TAILSCALE_LIMIT, process::end_tree).map_err(other)?;
     if !ok {
         return Err(other(format!("{name} failed: {}", String::from_utf8_lossy(&errors).trim())));
     }
@@ -535,12 +537,12 @@ fn open_door(host: &Host) -> Result<()> {
     if matches!(page_at(&shared_pages()?, host.port, door), Page::Free) {
         tailscale(&["serve", "--bg", &format!("--https={}", host.port), &proxy(door)])?;
     }
-    Ok(require_private(host, door)?)
+    Ok(require_private(host, door, false)?)
 }
 
 /// Fails when a request for `host` would not come here, or could come from
 /// outside the private network.
-fn require_private(host: &Host, door: u16) -> Checked<()> {
+fn require_private(host: &Host, door: u16, can_choose: bool) -> Checked<()> {
     let port = host.port;
     match page_at(&shared_pages()?, port, door) {
         Page::Free => Ok(()),
@@ -550,7 +552,7 @@ fn require_private(host: &Host, door: u16) -> Checked<()> {
         Page::Door { site, .. } if site.eq_ignore_ascii_case(&format!("{}:{port}", host.name)) => Ok(()),
         Page::Door { .. } => Err(renamed().into()),
         Page::Other => {
-            let (kind, choice) = if is_set_up(&inbox::home()?) { ("other", "") } else { ("port", ", or choose another port with `senpai phone add --port PORT`") };
+            let (kind, choice) = if can_choose { ("port", ", or choose another port with `senpai phone add --port PORT`") } else { ("other", "") };
             Err(Trouble::new(kind, format!("Tailscale shows another page on port {port} of this computer; see `tailscale serve status`, and end that one first{choice}")))
         }
     }
@@ -570,13 +572,28 @@ fn port_from(typed: &str) -> Result<u16> {
     typed.parse().ok().filter(|port| *port > 0).ok_or_else(|| other("the port must be a number from 1 to 65535"))
 }
 
-fn plan(list: Option<&Phones>, port: Option<u16>) -> Checked<Host> {
-    let port = list.map(|list| list.host.port).or(port).unwrap_or(HTTPS_PORT);
-    let host = Host { name: network_name()?, port };
-    if list.is_some_and(|list| list.host != host) {
+/// A setup that was killed leaves a list that no phone uses and that Tailscale
+/// does not share.
+fn is_bound(list: &Phones, held: Option<u16>) -> Result<bool> {
+    Ok(!list.phones.is_empty() || held.map_or(Ok(false), is_shared)?)
+}
+
+struct Plan {
+    host: Host,
+    is_first: bool,
+}
+
+fn plan(home: &Path, port: Option<u16>, held: Option<u16>) -> Checked<Plan> {
+    let name = network_name()?;
+    let list = match Phones::read(home)? {
+        Some(list) if is_bound(&list, held)? => Some(list),
+        _ => None,
+    };
+    let port = list.as_ref().map(|list| list.host.port).or(port).unwrap_or(HTTPS_PORT);
+    let host = Host { name, port };
+    if list.as_ref().is_some_and(|list| list.host != host) {
         return Err(renamed().into());
     }
-    let held = door_of_service()?;
     let door = held.map_or_else(address::phone_port, Ok)?;
     // Until senpai holds the door, a page that sends requests to it can belong
     // to another program, and this setup would take that page for its own.
@@ -590,15 +607,15 @@ fn plan(list: Option<&Phones>, port: Option<u16>) -> Checked<Host> {
             format!("Tailscale shows a page that uses port {door}, which the page for phones needs; see `tailscale serve status`, end that page, {next}"),
         ));
     }
-    require_private(&host, door)?;
-    Ok(host)
+    require_private(&host, door, list.is_none())?;
+    Ok(Plan { host, is_first: list.is_none() })
 }
 
 fn set_up<T>(_no_other_setup: &std::fs::File, home: &Path, port: Option<u16>, then: impl FnOnce() -> Result<T>) -> Result<(Host, T)> {
-    let host = plan(Phones::read(home)?.as_ref(), port)?;
+    let Plan { host, is_first } = plan(home, port, door_of_service()?)?;
     let is_first = change(home, |list| match list {
-        Some(_) => Ok(false),
-        None => Phones { host: host.clone(), phones: Vec::new() }.write(home).map(|()| true),
+        Some(list) if !is_first || !list.phones.is_empty() => Ok(false),
+        _ => Phones { host: host.clone(), phones: Vec::new() }.write(home).map(|()| true),
     })?;
     let done = open_door(&host).and_then(|()| then()).map_err(|error| match is_first.then(|| take_down(home, address::remove_phone_door)) {
         Some(Err(more)) => other(format!("{}; and the setup is not taken back: {}; run `senpai phone remove --all`", error.message(), more.message())),
@@ -623,19 +640,17 @@ fn free_port(shared: &Value) -> Option<u16> {
     (OTHER_HTTPS_PORT..OTHER_HTTPS_PORT + 100).find(|port| matches!(page_at(shared, *port, 0), Page::Free))
 }
 
-fn is_working(host: &Host) -> Checked<bool> {
-    let Some(door) = door_of_service()? else { return Ok(false) };
-    Ok(matches!(page_at(&shared_pages()?, host.port, door), Page::Door { .. }))
-}
-
-fn check_setup(port: Option<u16>) -> Result<()> {
+/// The service that asks can be of an older build, and would end for a question
+/// of this one. So it says its `door` itself.
+fn check_setup(door: &str, port: Option<u16>) -> Result<()> {
+    let held = door.parse().ok();
     let checked = || -> Checked<Object> {
         if os::programs("tailscale").next().is_none() {
             return Err(Trouble::new("missing", "Tailscale is not installed on this computer"));
         }
-        let list = Phones::read(&inbox::home()?)?;
-        let host = plan(list.as_ref(), port)?;
-        let state = if list.is_some() && is_working(&host)? { "ready" } else { "off" };
+        let Plan { host, is_first } = plan(&inbox::home()?, port, held)?;
+        let is_shared = |door| Ok::<_, Error>(matches!(page_at(&shared_pages()?, host.port, door), Page::Door { .. }));
+        let state = if !is_first && held.map_or(Ok(false), is_shared)? { "ready" } else { "off" };
         Ok(Object::new().with("state", state).with("address", format!("{}/", host.origin())))
     };
     inbox::print_json(match checked() {
@@ -656,7 +671,9 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     if let Some(list) = &list {
         refuse_used_name(list, name)?;
         let used = list.host.port;
-        if let Some(port) = port.filter(|port| *port != used) {
+        let other_port = port.filter(|port| *port != used);
+        let is_fixed = other_port.is_some() && is_bound(list, door_of_service()?)?;
+        if let Some(port) = other_port.filter(|_| is_fixed) {
             return Err(other(format!(
                 "the page for phones is on port {used}, and your phones open it there; to move it, run `senpai phone remove --all`, then add them again with `--port {port}`"
             )));
@@ -745,8 +762,10 @@ fn remove_all() -> Result<()> {
     list_phones()
 }
 
+/// Marks that change the direction of a line can make one name look like another.
 fn is_name(name: &str) -> bool {
-    !name.trim().is_empty() && name.chars().count() <= 60 && !name.starts_with('-') && !name.chars().any(char::is_control)
+    let is_mark = |letter: char| matches!(letter, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    !name.trim().is_empty() && name.chars().count() <= 60 && !name.starts_with('-') && !name.chars().any(|letter| letter.is_control() || is_mark(letter))
 }
 
 pub fn main(argv: &[PyStr]) -> i32 {
@@ -762,11 +781,11 @@ pub fn main(argv: &[PyStr]) -> i32 {
         ["add", name, "--port", port] if is_name(name) => port_from(port).and_then(|port| add_phone(name, Some(port))),
         ["turn-on"] => turn_on(None),
         ["turn-on", "--port", port] => port_from(port).and_then(|port| turn_on(Some(port))),
-        ["turn-on", "--check"] => check_setup(None),
-        ["turn-on", "--check", "--port", port] => port_from(port).and_then(|port| check_setup(Some(port))),
+        ["turn-on", "--check", door] => check_setup(door, None),
+        ["turn-on", "--check", door, "--port", port] => port_from(port).and_then(|port| check_setup(door, Some(port))),
         ["list"] => list_phones(),
         ["remove", "--all"] => remove_all(),
-        ["remove", name] if is_name(name) => remove(name).and_then(|()| list_phones()),
+        ["remove", name] if !name.is_empty() && !name.starts_with('-') => remove(name).and_then(|()| list_phones()),
         _ => {
             eprintln!("{USAGE}senpai phone: error: unrecognized arguments");
             return crate::EXIT_ERROR;

@@ -93,7 +93,7 @@ case "$*" in
   "serve status --json") cat serve.json ;;
   "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
-    if [ -e asks ]; then exec sleep 60; fi
+    if [ -e asks ]; then echo $$ > asking; exec sleep 60; fi
     exec EXE ROLE "$@" ;;
   "serve --https="*" off") exec EXE ROLE "$@" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -101,6 +101,22 @@ esac
 "#;
         script(&fake.0.join("tailscale"), &body.replace("EXE", &exe).replace("ROLE", &format!("{}tailscale", crate::fakes::ROLE_FLAG)));
         fake
+    }
+
+    /// The program of the Tailscale app comes with a script like this one.
+    pub fn is_started_by_a_script(&self) {
+        std::fs::rename(self.0.join("tailscale"), self.0.join("real")).unwrap();
+        script(&self.0.join("tailscale"), "#!/bin/sh\n\"$(dirname \"$0\")/real\" \"$@\"\n");
+    }
+
+    pub fn asks_the_person(&self) {
+        write(&self.0.join("asks"), "");
+    }
+
+    pub fn is_asking(&self) -> bool {
+        let pid: libc::pid_t = wait_for(10.0, "the question", || std::fs::read_to_string(self.0.join("asking")).ok()?.trim().parse().ok());
+        // SAFETY: signal 0 only asks if the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
     }
 
     /// The commands that match the shell pattern `calls` fail from now on.
@@ -128,7 +144,7 @@ esac
         run(self.command(desk, &[&["phone"], args].concat()))
     }
 
-    fn command<'a>(&self, desk: &Desk, args: &[&str]) -> &'a mut Command {
+    pub fn command<'a>(&self, desk: &Desk, args: &[&str]) -> &'a mut Command {
         let path = format!("{}:/usr/bin:/bin", self.0.display());
         let command = Box::leak(Box::new(desk.command(args)));
         command.env("PATH", path).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1")
@@ -970,6 +986,9 @@ fn wrong_arguments_are_refused() {
         let refused = tailscale.phone(&desk, args);
         assert_eq!(refused.code, EXIT_ERROR, "{args:?}");
         assert!(refused.stderr.starts_with("usage: senpai phone"), "{refused:?}");
+    }
+    for name in ["till\u{202e}", "\u{2066}till", "\u{200f}till", "ti\u{061c}ll", "till\u{85}", "till\u{2028}"] {
+        assert!(tailscale.phone(&desk, &["add", name]).stderr.starts_with("usage: senpai phone"), "{name:?}");
     }
     for port in ["", "0", "65536", "-1", "https", "8443.5"] {
         let refused = tailscale.phone(&desk, &["add", "pocket", "--port", port]);

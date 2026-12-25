@@ -11,6 +11,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("turn_on_gives_an_address_and_opens_no_card", turn_on_gives_an_address_and_opens_no_card),
     ("a_setup_that_fails_leaves_nothing_and_says_why", a_setup_that_fails_leaves_nothing_and_says_why),
     ("a_setup_that_hangs_is_taken_back", a_setup_that_hangs_is_taken_back),
+    ("a_hung_command_ends_with_all_that_it_started", a_hung_command_ends_with_all_that_it_started),
+    ("an_interrupted_setup_leaves_no_command", an_interrupted_setup_leaves_no_command),
+    ("a_service_of_the_build_before_answers", a_service_of_the_build_before_answers),
+    ("a_setup_that_was_killed_can_choose_another_port", a_setup_that_was_killed_can_choose_another_port),
     ("a_report_of_a_setup_lets_nobody_in", a_report_of_a_setup_lets_nobody_in),
     #[cfg(target_os = "macos")]
     ("the_setup_survives_the_restart_that_it_makes", the_setup_survives_the_restart_that_it_makes),
@@ -163,6 +167,77 @@ fn a_setup_that_hangs_is_taken_back() {
     assert!(!phones.list().exists() && phones.tailscale.served().trim() == "{}");
     std::fs::remove_file(phones.tailscale.0.join("asks")).unwrap();
     phones.new_code("pocket");
+}
+
+fn a_hung_command_ends_with_all_that_it_started() {
+    let phones = Phones::new();
+    let key = phones.service.sign_in();
+    phones.tailscale.is_started_by_a_script();
+    phones.tailscale.asks_the_person();
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    assert!(phones.tailscale.is_asking());
+    assert!(report(&phones, &key)["error"].as_str().unwrap().contains("did not answer"));
+    assert!(!phones.tailscale.is_asking(), "it could still share the page");
+}
+
+fn an_interrupted_setup_leaves_no_command() {
+    use std::os::unix::process::CommandExt;
+    let phones = Phones::new();
+    phones.tailscale.is_started_by_a_script();
+    phones.tailscale.asks_the_person();
+    let mut add = spawn(phones.tailscale.command(&phones.service.desk, &["phone", "add"]).process_group(0));
+    assert!(phones.tailscale.is_asking());
+    // SAFETY: nobody waited for the child yet, so the group is still its own.
+    unsafe { libc::killpg(add.id() as libc::pid_t, libc::SIGINT) };
+    add.wait().unwrap();
+    wait_for(5.0, "the end of the command", || (!phones.tailscale.is_asking()).then_some(()));
+}
+
+fn a_service_of_the_build_before_answers() {
+    let mut phones = Phones::new();
+    phones.service.stop();
+    let program = phones.service.desk.tmp.path().join("senpai-program");
+    let install = |time| {
+        let new = program.with_extension("new");
+        std::fs::copy(binary(), &new).unwrap();
+        std::fs::File::options().write(true).open(&new).unwrap().set_modified(time).unwrap();
+        std::fs::rename(new, &program).unwrap();
+    };
+    install(std::fs::metadata(binary()).unwrap().modified().unwrap());
+    phones.service.program = program.clone();
+    phones.service.start();
+    assert_eq!(phones.service.get("/", None).status, 200);
+    let key = phones.service.sign_in();
+    phones.new_code("pocket");
+    install(std::time::SystemTime::now());
+    let opened = click(&phones.service, &key, "open", &json!({}));
+    assert_eq!(opened.status, 204, "{}", opened.text());
+    assert_eq!(phones.service.get("/api/phones", Some(&key)).json()["card"]["asks"], json!([]));
+}
+
+fn a_setup_that_was_killed_can_choose_another_port() {
+    for has_door in [false, true] {
+        let desk = Desk::new();
+        let tailscale = Tailscale::new(&desk);
+        let door = has_door.then(|| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let service = ActivatedService::at(desk, door);
+        let key = service.sign_in();
+        write(&service.desk.home().join("address"), &format!("{}\n", service.port()));
+        write(&service.desk.home().join("phones"), &json!({"host": HOST, "phones": []}).to_string());
+        let other = page_of_program(443, 3000);
+        tailscale.serves(other.clone());
+        let ask = |body: Value| click(&service, &key, "open", &body).json()["setup"].clone();
+        let used = ask(json!({}));
+        assert_eq!((&used["trouble"], &used["free"]), (&json!("port"), &json!(8443)), "{has_door} {used}");
+        assert_eq!(ask(json!({"port": 8443})), json!({"state": "off", "address": format!("https://{HOST}:8443/")}), "{has_door}");
+        if has_door {
+            let added = tailscale.phone(&service.desk, &["add", "till", "--port", "8443"]);
+            assert_eq!(added.json()["address"], json!(format!("https://{HOST}:8443/")), "{added:?}");
+            let served: Value = serde_json::from_str(&tailscale.served()).unwrap();
+            assert_eq!(served["TCP"]["443"], other["TCP"]["443"]);
+            assert_eq!(click(&service, &key, "open", &json!({})).status, 204);
+        }
+    }
 }
 
 fn a_report_of_a_setup_lets_nobody_in() {

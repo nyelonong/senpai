@@ -38,6 +38,7 @@ pub struct ActivatedService {
     pub desk: Desk,
     pub listeners: Vec<TcpListener>,
     pub phone_door: Option<TcpListener>,
+    pub program: PathBuf,
     child: Option<Child>,
 }
 
@@ -59,7 +60,7 @@ impl ActivatedService {
     }
 
     pub fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
-        let mut service = Self { desk, listeners: both_loopbacks(), phone_door, child: None };
+        let mut service = Self { desk, listeners: both_loopbacks(), phone_door, program: binary(), child: None };
         service.start();
         wait_for(10.0, "the service", || service.desk.home().join("senpai.sock").exists().then_some(()));
         service
@@ -68,7 +69,7 @@ impl ActivatedService {
     pub fn start(&mut self) {
         let program = self.desk.command(&[]);
         let mut command = std::process::Command::new("/bin/sh");
-        command.args(["-c", "LISTEN_PID=$$ LISTEN_FDS=$1 LISTEN_FDNAMES=$2 exec \"$0\" serve --activated"]).arg(binary());
+        command.args(["-c", "LISTEN_PID=$$ LISTEN_FDS=$1 LISTEN_FDNAMES=$2 exec \"$0\" serve --activated"]).arg(&self.program);
         let mut names = vec!["senpai"; self.listeners.len()];
         names.extend(self.phone_door.iter().map(|_| "senpai-phone"));
         command.arg(names.len().to_string()).arg(names.join(":"));
@@ -304,7 +305,7 @@ fn an_answer_needs_the_key() {
 fn the_fixed_address_replaces_an_idle_service() {
     let desk = Desk::new();
     let before = desk.ok(&["open"])["url"].clone();
-    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, child: None };
+    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, program: binary(), child: None };
     service.start();
     assert_eq!(service.get("/", None).status, 200, "the new service answers");
     assert_ne!(json!(service.new_sign_in_path()), before);
@@ -316,7 +317,7 @@ fn the_fixed_address_waits_for_a_busy_service() {
     let mut asked = spawn(command.env(INBOX_ENV, "1").env(NO_BROWSER_ENV, "1"));
     let waiting = || desk.ok(&["inbox", "--json"])["items"].as_array().unwrap().len();
     wait_for(10.0, "the question", || (waiting() == 1).then_some(()));
-    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, child: None };
+    let mut service = ActivatedService { desk, listeners: both_loopbacks(), phone_door: None, program: binary(), child: None };
     service.start();
     let refused = service.get("/", None);
     assert_eq!(refused.status, 503);
@@ -334,7 +335,7 @@ fn half_of_the_address_is_refused() {
     let login = desk.home().join("login");
     std::fs::create_dir_all(desk.home()).unwrap();
     std::fs::write(&login, "A".repeat(43)).unwrap();
-    let mut service = ActivatedService { desk, listeners, phone_door: None, child: None };
+    let mut service = ActivatedService { desk, listeners, phone_door: None, program: binary(), child: None };
     service.start();
     let refused = service.get("/", None);
     assert!(!login.exists(), "the other program can know the key");

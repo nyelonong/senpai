@@ -34,10 +34,10 @@ fn trouble(kind: &str, text: &str) -> Object {
 }
 
 /// The commands of Tailscale can hang, and only a process can be ended.
-fn check(port: Option<u16>) -> Object {
+fn check(door: Option<u16>, port: Option<u16>) -> Object {
     let Ok(exe) = std::env::current_exe() else { return trouble("other", "senpai did not find its own program.") };
     let mut command = Command::new(exe);
-    command.args(["phone", "turn-on", "--check"]).process_group(0);
+    command.args(["phone", "turn-on", "--check", &door.map_or("none".to_string(), |door| door.to_string())]).process_group(0);
     if let Some(port) = port {
         command.args(["--port", &port.to_string()]);
     }
@@ -66,13 +66,13 @@ const BAD_PORT: &str = "the port must be a number from 1 to 65535";
 pub(crate) struct Computer<'a> {
     pub(crate) asks: &'a Asks,
     pub(crate) setup: &'a Setup,
-    pub(crate) has_door: bool,
+    pub(crate) door: Option<u16>,
     pub(crate) waiting: usize,
 }
 
 impl Computer<'_> {
     fn is_busy(&self) -> bool {
-        !self.has_door && self.waiting > 0
+        self.door.is_none() && self.waiting > 0
     }
 
     pub(crate) fn open(&self, request: tiny_http::Request, body: &[u8]) {
@@ -80,9 +80,9 @@ impl Computer<'_> {
         if let Err(error) = inbox::home().and_then(|home| Phones::read(&home)) {
             return html::fail(request, 500, &error.message());
         }
-        let answer = check(port);
+        let answer = check(self.door, port);
         let is = |name: &str| answer.get("state").is_some_and(|state| state.is_str(name));
-        if is("ready") && self.has_door {
+        if is("ready") {
             return phone_ask::serve_open(self.asks, request);
         }
         let setup = match is("off") && self.is_busy() {

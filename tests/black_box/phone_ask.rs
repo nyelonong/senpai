@@ -12,6 +12,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_replayed_request_never_comes_in", a_replayed_request_never_comes_in),
     ("a_phone_without_a_new_passkey_cannot_ask", a_phone_without_a_new_passkey_cannot_ask),
     ("the_number_of_requests_has_a_limit", the_number_of_requests_has_a_limit),
+    ("two_addresses_of_a_device_are_one_phone", two_addresses_of_a_device_are_one_phone),
     ("a_refused_or_stopped_phone_is_out", a_refused_or_stopped_phone_is_out),
     ("a_restart_refuses_the_phones_that_ask", a_restart_refuses_the_phones_that_ask),
     ("a_damaged_list_lets_no_new_phone_in", a_damaged_list_lets_no_new_phone_in),
@@ -336,6 +337,23 @@ fn the_number_of_requests_has_a_limit() {
     assert_eq!(send(TABLET, 15), 204, "a new card starts again");
 }
 
+fn two_addresses_of_a_device_are_one_phone() {
+    let shop = Shop::new();
+    let device = |name: &str, ips: [&str; 2]| json!({"DNSName": format!("{name}.example.ts.net."), "OS": "iOS", "UserID": 1, "TailscaleIPs": ips});
+    let (four, six) = ("100.64.1.4", "fd7a:115c:a1e0::4");
+    shop.phones.tailscale.status(json!({"BackendState": "Running", "Self": {"DNSName": format!("{HOST}.")}, "CertDomains": [HOST],
+        "Peer": {"a": device("pocket", [POCKET, "fd7a:115c:a1e0::7"]), "b": device("strange", [four, six])}}));
+    shop.open();
+    wait_for(5.0, "the devices", || shop.card()["online"].is_array().then_some(()));
+    let send = |ip: &str, seed: u8| shop.from(ip, "", ASK, &shop.passkey(&new_key(seed))).status;
+    assert_eq!([send(four, 1), send(six, 2), send(four, 3), send(six, 4), send(four, 5), send(six, 6)], [204, 204, 204, 204, 204, 429]);
+    assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1);
+    let mine = shop.ask("fd7a:115c:a1e0::7", 7);
+    let again = shop.ask(POCKET, 8);
+    assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 2);
+    assert_eq!((shop.allow(&mine, "Old").status, shop.allow(&again, "Mine").status), (409, 204));
+}
+
 fn a_refused_or_stopped_phone_is_out() {
     let shop = Shop::new();
     shop.open();
@@ -404,7 +422,7 @@ fn a_new_phone_needs_a_name_of_its_own() {
     shop.open();
     let asker = shop.ask(POCKET, 7);
     let long = "x".repeat(61);
-    for (name, status) in [("", 400), ("  ", 400), ("-x", 400), ("a\nb", 400), (long.as_str(), 400), ("till", 409)] {
+    for (name, status) in [("", 400), ("  ", 400), ("-x", 400), ("a\nb", 400), ("till\u{202e}", 400), ("\u{2067}Kasir", 400), (long.as_str(), 400), ("till", 409)] {
         let answer = shop.allow(&asker, name);
         assert_eq!(answer.status, status, "{name}: {}", answer.text());
         assert!(shop.is_out(&asker));

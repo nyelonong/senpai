@@ -268,6 +268,16 @@ enum Door {
     Close,
 }
 
+/// A service with a folder of its own gets `HOME` too: it can set up the
+/// phones, and must then find this file again. launchd gives any service the
+/// `HOME` of the account.
+fn environment(value: impl Fn(&str) -> Option<String>) -> String {
+    let value = |name: &str| value(name).filter(|value| !value.is_empty());
+    let home = value(inbox::HOME_ENV).map(|_| "HOME");
+    let names = [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV].into_iter().chain(home);
+    names.filter_map(|name| Some(format!("<key>{name}</key><string>{}</string>", xml(&value(name)?)))).collect()
+}
+
 struct Agent {
     home: PathBuf,
     label: String,
@@ -292,15 +302,7 @@ impl Agent {
     fn text(&self, port: u16, has_door: bool) -> Result<String> {
         let exe = std::env::current_exe().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
         let utf8 = |path: &Path| path.to_str().map(xml).ok_or_else(|| other(format!("the path is not UTF-8: {}", path.display())));
-        let mut environment = String::new();
-        // The service can set up the phones, and must then find this file again.
-        // launchd gives it the `HOME` of the account.
-        let person = std::env::var_os(inbox::HOME_ENV).filter(|v| !v.is_empty()).map(|_| "HOME");
-        for name in [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV].into_iter().chain(person) {
-            if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
-                environment.push_str(&format!("<key>{name}</key><string>{}</string>", xml(&value)));
-            }
-        }
+        let environment = environment(|name| std::env::var(name).ok());
         let socket = |host: IpAddr, port: u16| {
             let family = if host.is_ipv4() { "IPv4" } else { "IPv6" };
             format!(
@@ -574,4 +576,18 @@ pub fn main(argv: &[PyStr]) -> i32 {
         diag::write(&format!("senpai address: {}\n", error.message()));
         crate::EXIT_ERROR
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_service_with_its_own_folder_gets_the_home_of_the_person() {
+        let person = |name: &str| (name == "HOME").then(|| "/home/ada".to_string());
+        assert_eq!(environment(person), "");
+        assert_eq!(environment(|name| if name == inbox::HOME_ENV { Some(String::new()) } else { person(name) }), "");
+        let own = environment(|name| if name == inbox::HOME_ENV { Some("/shop".to_string()) } else { person(name) });
+        assert_eq!(own, "<key>SENPAI_HOME</key><string>/shop</string><key>HOME</key><string>/home/ada</string>");
+    }
 }

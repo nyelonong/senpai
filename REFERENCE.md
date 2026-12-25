@@ -812,7 +812,8 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
   refuses to start and drops the key. A browser can show the page of that program then.
 - `--check` reports `current`, `stale`, `blocked` or `missing`, with exit 1 when it is not
   `current`. It starts the service to see whether the address answers. After you move the binary
-  it is `stale`; run `senpai address` again. It is `blocked` when the service cannot answer,
+  it is `stale`; run `senpai address` again. An address of an older version in a `SENPAI_HOME` is
+  `stale` too, because its agent file has no `HOME` yet. It is `blocked` when the service cannot answer,
   such as when another program holds the port; end that program, then run `senpai address`.
 - Setup makes a new key when the address did not work before, so each browser signs in again.
 - When a senpai of another build has an item waiting, an open page says that it cannot be
@@ -876,7 +877,8 @@ number from 10 to 99. The computer shows the same number with the device and its
 - A request holds the passkey of the phone and a key in its cookie. The file `phones` gets both only at
   **Allow**, in one step, so no phone is in the list without Face ID. **Allow** adds one phone and refuses
   the others.
-- One device has one request at a time, and a new one replaces the old one with another number. A card
+- One device has one request at a time, also when it uses its IPv4 and its IPv6 address, and a new one
+  replaces the old one with another number. A card
   takes 5 requests from one device, 20 in all, and shows at most 4 at the same time.
 - The phone asks for the answer every 2 seconds, only while its number is in front.
 - A click on **Add a phone** first checks that Tailscale is on and has HTTPS certificates and a free

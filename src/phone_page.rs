@@ -40,7 +40,8 @@ struct Visit {
 }
 
 pub(crate) struct Caller {
-    pub(crate) ip: Option<IpAddr>,
+    ip: Option<IpAddr>,
+    other_ips: Vec<IpAddr>,
     agent: String,
     login: String,
 }
@@ -48,15 +49,20 @@ pub(crate) struct Caller {
 impl Caller {
     /// Tailscale sets `X-Forwarded-For` to the address of the device, and
     /// drops the one that the sender wrote.
-    pub(crate) fn of(request: &tiny_http::Request) -> Self {
+    fn of(request: &tiny_http::Request) -> Self {
         let short = |name| address::header(request, name).unwrap_or_default().chars().take(MAX_AGENT_CHARS).collect();
         let ip = address::header(request, "X-Forwarded-For").and_then(|ip| ip.parse().ok());
-        Self { ip, agent: short("User-Agent"), login: short(phone::USER_HEADER) }
+        Self { ip, other_ips: Vec::new(), agent: short("User-Agent"), login: short(phone::USER_HEADER) }
+    }
+
+    pub(crate) fn is_same_device(&self, other: &Self) -> bool {
+        let has = |one: &Self, ip: Option<IpAddr>| ip.is_some_and(|ip| one.other_ips.contains(&ip));
+        self.ip == other.ip || has(self, other.ip) || has(other, self.ip)
     }
 
     #[cfg(test)]
     pub(crate) fn at(ip: IpAddr) -> Self {
-        Self { ip: Some(ip), agent: String::new(), login: String::new() }
+        Self { ip: Some(ip), other_ips: Vec::new(), agent: String::new(), login: String::new() }
     }
 }
 
@@ -149,6 +155,13 @@ impl Visits {
 
     fn look(&self) -> MutexGuard<'_, Look> {
         self.look.lock().expect("the look at Tailscale")
+    }
+
+    /// A device has an address of each kind, IPv4 and IPv6.
+    pub(crate) fn caller_of(&self, request: &tiny_http::Request) -> Caller {
+        let caller = Caller::of(request);
+        let other_ips = self.look().network.device(caller.ip).map(|device| device.ips.clone()).unwrap_or_default();
+        Caller { other_ips, ..caller }
     }
 
     pub(crate) fn note(&self, request: &tiny_http::Request, phone: &Phone) {
@@ -331,15 +344,17 @@ fn known_network(status: &Value) -> Network {
 }
 
 /// An iPad says that it is a Mac, and Tailscale calls both of Apple's `iOS`.
-fn kind(agent: &str, system: Option<&str>) -> Option<String> {
+/// A device can report any text as its system, so only known ones are shown.
+fn kind(agent: &str, system: Option<&str>) -> Option<&'static str> {
     let said = ["iPhone", "iPad", "Android"].into_iter().find(|name| agent.contains(name));
-    let known = said.or(match system {
+    said.or(match system {
         Some("iOS") => Some("iPhone or iPad"),
         Some("android") => Some("Android"),
         Some("macOS") => Some("Mac"),
+        Some("windows") => Some("Windows"),
+        Some("linux") => Some("Linux"),
         _ => None,
-    });
-    known.or(system).map(str::to_string)
+    })
 }
 
 fn browser(agent: &str) -> Option<String> {
@@ -429,10 +444,11 @@ mod tests {
             (ipad, Some("iOS"), Some("iPhone or iPad"), Some("Safari 26")),
             (ipad, None, None, Some("Safari 26")),
             (android, None, Some("Android"), Some("Chrome 131")),
-            ("", Some("windows"), Some("windows"), None),
+            ("", Some("windows"), Some("Windows"), None),
+            ("", Some("iPhone 15 Pro · your Tailscale account"), None, None),
             ("", None, None, None),
         ] {
-            assert_eq!((kind(agent, system).as_deref(), browser(agent).as_deref()), (shown_kind, shown_browser), "{agent}");
+            assert_eq!((kind(agent, system), browser(agent).as_deref()), (shown_kind, shown_browser), "{agent}");
         }
     }
 }

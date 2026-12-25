@@ -501,11 +501,19 @@ fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
 /// succeeded and what it printed. At the limit, a command that has a process
 /// group of its own ends with all that it started.
 pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>), String> {
-    run_within(command.stderr(Stdio::null()), name, limit).map(|(ok, output, _)| (ok, output))
+    let end = |child: u32| {
+        // SAFETY: nobody waited for the child yet, so no other process or group
+        // can have its id. Without a group of its own this only returns ESRCH.
+        unsafe {
+            libc::killpg(child as libc::pid_t, libc::SIGKILL);
+        }
+    };
+    run_within(command.stderr(Stdio::null()), name, limit, end).map(|(ok, output, _)| (ok, output))
 }
 
-/// Like `run_helper`, and also returns the errors when `command` pipes them.
-pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
+/// Also returns the errors when `command` pipes them. At the limit, `end` gets
+/// the id of the child before anybody waits for it.
+pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration, end: impl Fn(u32)) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -522,11 +530,7 @@ pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration) -> 
     });
     let deadline = Instant::now() + limit;
     let gave_up = |child: &mut std::process::Child| {
-        // SAFETY: nobody waited for the child yet, so no other process or group
-        // can have its id. Without a group of its own this only returns ESRCH.
-        unsafe {
-            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-        }
+        end(child.id());
         let _ = child.kill();
         let _ = child.wait();
         Err(format!("{name} did not answer"))
@@ -1026,7 +1030,7 @@ impl Service {
     }
 
     fn for_setup(&self) -> phone_setup::Computer<'_> {
-        phone_setup::Computer { asks: &self.asks, setup: &self.setup, has_door: self.phone_port.is_some(), waiting: self.lock().items.len() }
+        phone_setup::Computer { asks: &self.asks, setup: &self.setup, door: self.phone_port, waiting: self.lock().items.len() }
     }
 
     fn keep_running(&self) {
@@ -1637,7 +1641,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let is_post = request.method() == &tiny_http::Method::Post;
     match parts[..] {
         ["phone", "code"] if is_post => return add_phone(service, request),
-        ["phone", "ask"] if is_post => return phone_ask::serve_ask(&service.asks, request),
+        ["phone", "ask"] if is_post => return phone_ask::serve_ask(&service.asks, &service.visits, request),
         ["phone", "ask", "start"] if is_post => return phone_ask::serve_start(&service.asks, request),
         ["phone", "ask", "wait"] if is_post => return phone_ask::serve_wait(&service.asks, request, &phones),
         ["phone", "ask", "stop"] if is_post => return phone_ask::serve_stop(&service.asks, request),

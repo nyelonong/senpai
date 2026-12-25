@@ -5,7 +5,7 @@ use crate::json::{self, Object, Value};
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone::{self, AddPage, Phones};
 use crate::phone_lock::Moment;
-use crate::phone_page::Caller;
+use crate::phone_page::{Caller, Visits};
 use crate::pystr::PyStr;
 use crate::{html, inbox, os};
 
@@ -84,7 +84,7 @@ impl Card {
         if self.asks.iter().any(|ask| ask.passkey.has_same_key(&passkey)) {
             return Err((409, "This request came in already. Try again."));
         }
-        let is_same_device = |ask: &Ask| ask.caller.ip == caller.ip;
+        let is_same_device = |ask: &Ask| ask.caller.is_same_device(&caller);
         if self.asks.len() >= MAX_ASKS || self.asks.iter().filter(|ask| is_same_device(ask)).count() >= MAX_ASKS_OF_DEVICE {
             return Err((429, "Too many requests came in. On your computer, click Cancel, then Add a phone."));
         }
@@ -219,7 +219,7 @@ pub(crate) fn serve_page(asks: &Asks, request: tiny_http::Request) {
     phone::serve_add_page(request, page);
 }
 
-pub(crate) fn serve_ask(asks: &Asks, mut request: tiny_http::Request) {
+pub(crate) fn serve_ask(asks: &Asks, visits: &Visits, mut request: tiny_http::Request) {
     let body = match inbox::read_body(&mut request, MAX_ASK_BYTES) {
         Ok(body) => body,
         Err((status, message)) => return html::fail(request, status, message),
@@ -236,7 +236,7 @@ pub(crate) fn serve_ask(asks: &Asks, mut request: tiny_http::Request) {
         return html::fail(request, 403, NOT_OPEN);
     };
     let new = phone::new_key();
-    match asks.ask(now, &nonce, new.id, passkey, Caller::of(&request)) {
+    match asks.ask(now, &nonce, new.id, passkey, visits.caller_of(&request)) {
         Ok(()) => html::respond_with_cookie(request, &new.cookie),
         Err((status, message)) => html::fail(request, status, message),
     }
