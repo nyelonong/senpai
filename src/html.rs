@@ -1318,8 +1318,9 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
     }
 }
 
-/// The address opens the review, so it goes only into a file that this process
-/// made. A folder that takes no new name gets it in the file that is there.
+/// The address opens the review, so it goes into a file that this process made.
+/// A link, a device, or a folder that takes no new name gets it in what is
+/// there, with the mode that it has.
 pub(crate) fn publish_url(path: Option<&[u8]>, url: &str) {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
         return;
