@@ -1937,7 +1937,7 @@ fn every_helper_the_page_needs_is_defined() {
         "saveComment", "openDialog", "closeDialog", "approve", "confirmApprove",
         "requestChanges", "cancelReview", "jumpToThread",
         "threadLocation", "renderThreads", "renderFooter", "cycleThread",
-        "stepFile", "loadReview",
+        "loadReview",
     ] {
         let pattern = format!(r"(?:function|async function) {}\(", fancy_regex::escape(name));
         assert!(matches(&pattern, &script), "name={name}: the page does not define it");

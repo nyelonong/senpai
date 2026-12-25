@@ -12,13 +12,27 @@ body{margin:0;background:var(--sunken);color:var(--fg);font:15px/1.5 var(--font)
 #page{height:100%;display:grid;grid-template:auto minmax(0,1fr)/clamp(300px,29vw,380px) minmax(0,1fr)}
 #page>.notice{grid-column:1/-1;margin:8px 8px 0 0}
 #list,#detail{grid-row:2}
-#list{overflow:auto;padding:16px 8px 30px;background:var(--bg);border-radius:20px 0 0 20px;margin:8px 0;border-right:1px solid var(--line-soft);overflow-wrap:anywhere}
+#list{overflow:auto;padding:20px 8px 30px;background:var(--bg);border-radius:20px 0 0 20px;margin:8px 0;border-right:1px solid var(--line-soft);overflow-wrap:anywhere}
 #detail{overflow:auto;padding:24px 28px 40px;background:var(--bg);border-radius:0 20px 20px 0;margin:8px 8px 8px 0;container-type:inline-size;overflow-wrap:anywhere}
 [data-place=running] #list,[data-place=problem] #list{display:none}
 :is([data-place=running],[data-place=problem]) #detail{grid-column:1/-1;border-radius:20px}
-#list .head{padding:0 12px 8px;margin:0}
-#list h1{font-size:22px}
-#list h2,#list summary{font-size:13px;font-weight:500;color:var(--faint);margin:16px 12px 4px}
+#list .head{padding:0 12px 6px;margin:0}
+#list h1{font-size:18px;line-height:1.3;letter-spacing:-.01em}
+#list h2{font-size:13px;font-weight:500;color:var(--faint);margin:22px 12px 4px}
+.about{margin:0}
+#list .about summary{display:flex;align-items:baseline;gap:8px;width:auto;margin:0;padding:0;color:var(--fg);list-style:none}
+.about p{font-size:14px}
+.about summary::-webkit-details-marker,.fold summary::-webkit-details-marker{display:none}
+.chevron{flex:none;align-self:center;width:7px;height:7px;margin:0 3px;border:solid var(--faint);border-width:0 1.6px 1.6px 0;transform:rotate(-45deg)}
+details[open]>summary>.chevron{transform:rotate(45deg)}
+.sum{display:flex;align-items:center;gap:12px;margin-top:10px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.sum .bar{flex:1;height:4px}
+.folds{margin-top:22px;border-top:1px solid var(--line-soft);padding-top:8px}
+#list .fold>summary{display:flex;align-items:center;gap:8px;width:auto;min-height:36px;margin:0;padding:8px 12px;border-radius:12px;color:var(--muted);font-size:14px;font-weight:450;list-style:none}
+#list .fold>summary:hover{background:var(--raised)}
+.fold>summary .chevron{margin:0 5px 0 0}
+.fold>summary span:last-child{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums}
+.fold[open]{padding-bottom:10px}
 .it{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;padding:9px 12px;border-radius:14px;color:inherit;text-decoration:none}
 a.it:hover:not([aria-current]){background:var(--raised)}
 .it[aria-current]{background:var(--accent-soft)}
@@ -28,6 +42,10 @@ a.it:hover:not([aria-current]){background:var(--raised)}
 .it.now b::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--hot);margin-right:7px;vertical-align:2px}
 .it.over b{color:var(--muted);font-weight:500}
 .it .logo{display:inline-block;width:14px;height:14px;font-size:12px;line-height:14px;vertical-align:-2px;margin-right:6px}
+#list .it{gap:0 12px;padding:8px 12px;border-radius:12px}
+#list .it b{display:block;font-weight:450;line-height:1.4;white-space:nowrap;text-overflow:ellipsis}
+#list .it:is(.strong,.now) b{font-weight:600}
+#list .it.strong p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;margin-top:3px;line-height:1.45;white-space:normal}
 .question{max-width:720px}
 .question h1{white-space:pre-wrap}
 .answers{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
@@ -114,8 +132,9 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .head p{margin:6px 0 0;color:var(--muted)}
 .card{background:var(--surface);border:1px solid var(--line-soft);border-radius:18px;padding:18px 22px;margin-bottom:16px}
 .card h2{margin:0;font-size:17px}
-#app .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:0 0 14px}
-#app .head p{margin:0}
+#app .head{margin:0 0 20px}
+#app .head p{max-width:100ch;margin:8px 0 0}
+#app :is(.head,.question) h1{font-size:22px;line-height:1.25;letter-spacing:-.012em}
 .head b{font-weight:600;color:var(--fg)}
 .head .ok{color:var(--ok)}
 .head .red{color:var(--hot)}
@@ -170,7 +189,9 @@ code{font-family:var(--mono);font-size:.88em}
   #detail{padding:calc(10px + env(safe-area-inset-top)) 16px 30px}
   .shows-list #detail,.shows-detail #list{display:none}
   h1{font-size:23px}
-  #list h1{font-size:28px}
+  #list h1{font-size:22px}
+  #app :is(.head,.question) h1{font-size:20px}
+  #list .it b{font-size:16px}
   .it{padding:11px 12px}
   .it p{font-size:15px}
   #list .it[aria-current],a.it:hover:not([aria-current]){background:none}
@@ -275,33 +296,50 @@ function section(title, rows) {
   return rows.length ? el("section", "", el("h2", "", title), ...rows) : null;
 }
 
-function foldedList(key, label, rows) {
+const chevron = () => el("span", "chevron");
+
+function fold(key, label, rows) {
   if (!rows.length) return null;
-  const node = el("details", "", el("summary", "", label + " " + rows.length), ...rows);
+  const node = el("details", "fold", el("summary", "", chevron(), label, " ", el("span", "", String(rows.length))), ...rows);
   node.dataset.key = key;
   return node;
 }
 
-function listRow({pick, href, className = "", title, end = "", sub = "", mark = null}) {
+function folds(...groups) {
+  const filled = groups.filter(Boolean);
+  return filled.length ? el("div", "folds", ...filled) : null;
+}
+
+function listRow({pick, href, className = "", title, name = "", end = "", sub = "", mark = null}) {
   const to = href || pick;
   const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", "end", end), sub || mark ? el("p", "", mark, sub) : null);
   if (to) node.href = to;
+  if (name) node.title = name;
   if (pick) node.dataset.pick = node.dataset.key = pick;
   return node;
 }
 
 const isAtFixedAddress = BASE === "/";
 
-function waitingRow(row) {
+function waitingRow(row, names) {
   const isReview = row.item?.url;
-  const node = listRow({...row, href: isReview ? row.item.url : "", className: row.task ? "" : "now", end: row.minutes === null ? "" : age(row.minutes), sub: row.sub || "No note"});
+  const title = row.item ? row.title : shortName(row.title, names);
+  const saysWhyInDetail = Boolean(row.task);
+  const node = listRow({...row, href: isReview ? row.item.url : "", title, name: row.title, className: row.task ? "strong" : "now",
+    end: row.minutes === null ? "" : age(row.minutes), sub: saysWhyInDetail ? "" : row.sub || "No note"});
   if (isReview && !isAtFixedAddress) outside(node);
   return node;
 }
 
-const workTaskRow = work => task => {
+const NEEDS_PERSON = ["damaged", "you", "blocked"];
+const OPEN_GROUPS = [...NEEDS_PERSON, "doing"];
+const firstSentence = text => text.split(/(?<=;)\s|(?<=\.)\s+(?=\p{Lu})/u)[0].replace(/[.;]$/, "");
+
+const workTaskRow = (work, names) => task => {
   const row = taskRow(work, task);
-  return listRow({...row, className: isDone(task) ? "over" : "", end: row.minutes === null ? "" : age(row.minutes), sub: isDone(task) ? "" : row.sub});
+  const isNeeded = NEEDS_PERSON.includes(task.group);
+  return listRow({...row, title: shortName(task.name, names), name: task.name, className: isNeeded ? "strong" : isDone(task) ? "over" : "",
+    end: isNeeded && row.minutes !== null ? age(row.minutes) : "", sub: isNeeded ? firstSentence(row.sub) : ""});
 };
 
 function stateText(work) {
@@ -320,7 +358,7 @@ function workRow(work) {
     : number("you") ? el("span", "red", number("you") + " for you")
     : isReached ? el("span", "green", "Ready to close")
     : number("doing") ? number("doing") + " in progress" : work.label || work.goal || "";
-  return listRow({pick: "#" + work.id, title: work.title, end: work.tasks.filter(isDone).length + " of " + work.tasks.length, sub: state});
+  return listRow({pick: "#" + work.id, title: work.title, name: work.title, end: work.tasks.filter(isDone).length + " of " + work.tasks.length, sub: state});
 }
 
 const AGENT_STATES = {asking: "Needs you", working: "Working", done: "Your turn", ready: "Not started"};
@@ -329,23 +367,28 @@ const QUIET_MINUTES = 24 * 60;
 function agentRow(agent, start) {
   const tone = {asking: "red", done: "green"}[agent.state] || "";
   const row = askingRow(agent, start);
-  return listRow({...row, end: age(agent.minutes), mark: logo(agent.agent), sub: el("span", "", el("span", tone, AGENT_STATES[agent.state]), " · " + agent.project + " · " + agent.agent)});
+  return listRow({...row, title: shortName(row.title, [row.title]), name: row.title, end: age(agent.minutes), mark: logo(agent.agent),
+    sub: el("span", "", el("span", tone, AGENT_STATES[agent.state]), " · " + agent.project + " · " + agent.agent)});
 }
 
-function agentParts(agents, start) {
+function agentFolds(agents, start) {
   const isQuiet = agent => agent.minutes >= QUIET_MINUTES;
   const order = Object.keys(AGENT_STATES);
   const others = agents.filter(agent => !isAsking(agent));
   const active = others.filter(agent => !isQuiet(agent)).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
-  return [section("Agents", active.map(agent => agentRow(agent, start))), foldedList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agent => agentRow(agent, start)))];
+  return [fold("agents", "Agents", active.map(agent => agentRow(agent, start))),
+    fold("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agent => agentRow(agent, start)))];
 }
 
 function youList(data) {
   const waiting = waitingCount(data);
   return [
     el("div", "head", heading(!waiting ? data.error ? "No review or question waits for you" : "Nothing waits for you" : waiting === 1 ? "1 thing for you" : waiting + " things for you")),
-    ...forYou(data).map(group => section(group.title, group.rows.map(waitingRow))),
-    ...agentParts(data.agents),
+    ...forYou(data).map(group => {
+      const names = group.rows.map(row => row.title);
+      return section(group.title, group.rows.map(row => waitingRow(row, names)));
+    }),
+    folds(...agentFolds(data.agents)),
   ];
 }
 
@@ -356,23 +399,34 @@ function worksList(data) {
     el("div", "head", heading("Works")),
     ...[...data.works.filter(work => work.error), ...inState("active")].map(workRow),
     section("Parked", inState("parked").map(workRow)),
-    foldedList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
+    folds(fold("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow))),
   ];
+}
+
+function about(work) {
+  if (!work.goal) return heading(work.title);
+  const node = el("details", "about", el("summary", "", heading(work.title), chevron()), el("p", "", work.goal));
+  node.dataset.key = "about";
+  return node;
 }
 
 function workList(work, agents) {
   const back = link("back", "#/works", "‹ Works");
   const asking = section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
-  if (work.error) return [back, el("div", "head", heading(work.id), el("p", "red", work.error)), asking, ...agentParts(agents, "#")];
+  if (work.error) return [back, el("div", "head", heading(work.id), el("p", "red", work.error)), asking, folds(...agentFolds(agents, "#"))];
   const done = work.tasks.filter(isDone);
-  const rows = tasks => tasks.map(workTaskRow(work));
-  const groups = work.state === "closed" ? [section("Not done", rows(work.tasks.filter(task => !isDone(task))))]
-    : GROUPS.map(([group]) => section(LABELS[group], rows(work.tasks.filter(task => task.group === group))));
+  const names = work.tasks.map(task => task.name);
+  const rows = tasks => tasks.map(workTaskRow(work, names));
+  const inGroup = group => rows(work.tasks.filter(task => task.group === group));
+  const isClosed = work.state === "closed";
+  const open = isClosed ? [section("Not done", rows(work.tasks.filter(task => !isDone(task))))]
+    : GROUPS.filter(([group]) => OPEN_GROUPS.includes(group)).map(([group, label]) => section(label, inGroup(group)));
+  const closed = isClosed ? [] : GROUPS.filter(([group]) => !OPEN_GROUPS.includes(group)).map(([group, label]) => fold(group, label, inGroup(group)));
   return [
     back,
-    el("div", "head", heading(work.title), work.goal ? el("p", "", work.goal) : null, stateText(work) ? el("p", "", stateText(work)) : null,
-      el("p", "", done.length + " of " + work.tasks.length + " tasks done"), bar(work.tasks)),
-    asking, ...groups, ...agentParts(agents, "#"), foldedList("done", "Done", rows(done)),
+    el("div", "head", about(work), stateText(work) ? el("p", "", stateText(work)) : null,
+      el("div", "sum", bar(work.tasks), el("span", "", done.length + " of " + work.tasks.length + " done"))),
+    asking, ...open, folds(...closed, fold("done", "Done", rows(done)), ...agentFolds(agents, "#")),
   ];
 }
 
@@ -929,10 +983,17 @@ function filesCard({files, work, id}) {
     others.length ? el("ul", "files", ...others) : null, shots.length ? el("div", "shots", ...shots) : null);
 }
 
+const sinceChange = time => " · changed " + changedAgo(Date.parse(time) / 1000);
+
 function taskView(task) {
   const reason = taskNote(task);
   const facts = el("p", "", el("b", "", LABELS[task.group]), " · " + task.work.title + " · Task " + task.id + (reason ? " · " + reason : ""));
   if (task.sketch) facts.append(" · ", sketchState(task.sketch));
+  if (task.updated) {
+    const changed = el("span", "", sinceChange(task.updated));
+    changed.dataset.since = task.updated;
+    facts.append(changed);
+  }
   return [
     route().place === "you" ? link("back", "#", "‹ For you") : link("back", "#" + task.work.id, "‹ " + task.work.title),
     el("div", "head", heading(task.name), facts,
@@ -943,7 +1004,6 @@ function taskView(task) {
 }
 
 const route = () => pageRoute(location.hash);
-const isRunningShown = () => route().place === "running";
 
 let shown = {key: null, body: null};
 let works = null;
@@ -1022,9 +1082,16 @@ const pickOf = here => here.item ? "#/item/" + here.item : here.task ? (here.pla
 
 function opened(here, moved) {
   if (isPicked(here) || !isWide.matches || !["you", "work"].includes(here.place)) return here;
-  const picks = [...list.querySelectorAll("[data-pick]")].map(node => node.dataset.pick).filter(pick => isPicked(pageRoute(pick)));
-  const pick = !moved && picks.includes(shown.pick) ? shown.pick : picks[0];
+  const rows = [...list.querySelectorAll("[data-pick]")].filter(node => isPicked(pageRoute(node.dataset.pick)));
+  const isKept = !moved && rows.some(node => node.dataset.pick === shown.pick);
+  const pick = isKept ? shown.pick : (rows.find(node => node.checkVisibility()) || rows[0])?.dataset.pick;
   return pick ? pageRoute(pick) : here;
+}
+
+function reveal(row) {
+  const group = row?.closest("details");
+  if (group) group.open = true;
+  row?.scrollIntoView({block: "nearest"});
 }
 
 let needsScan = false;
@@ -1096,7 +1163,7 @@ async function load(hash, isOld) {
   }
   const open = opened(here, moved);
   mark(pickOf(open));
-  if (moved && isPicked(here)) list.querySelector("[aria-current]")?.scrollIntoView({block: "nearest"});
+  if (moved && isPicked(here)) reveal(list.querySelector("[aria-current]"));
   const answer = await detailOf(open);
   if (!isOld()) showDetail(open, answer, {hash, listBody, moved});
 }
@@ -1157,7 +1224,12 @@ function showDetail(open, answer, {hash, listBody, moved}) {
     app.querySelectorAll(".diagram").forEach(drawDiagram);
     if (!isOpenedByPerson && (isNew || open.item)) hold();
   }
+  retellAgesWithoutRedraw();
   finish(moved, isNew);
+}
+
+function retellAgesWithoutRedraw() {
+  for (const node of app.querySelectorAll("[data-since]")) node.textContent = sinceChange(node.dataset.since);
 }
 
 const HOLD_MS = 700;
@@ -1259,22 +1331,9 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("keydown", event => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    openJump();
-    return;
-  }
-  if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector("dialog[open]") || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
-  const step = {j: 1, k: -1}[event.key];
-  if (!step || held.length || isRunningShown()) return;
-  const rows = [...list.querySelectorAll("[data-pick]")].filter(node => node.offsetParent && isPicked(pageRoute(node.dataset.pick)));
-  const picks = [...new Set(rows.map(node => node.dataset.pick))];
-  if (!picks.length) return;
-  const at = picks.indexOf(list.querySelector("[aria-current]")?.dataset.pick);
-  const next = picks[Math.max(0, Math.min(picks.length - 1, at + step))];
-  mark(next);
-  list.querySelector("[aria-current]").scrollIntoView({block: "nearest"});
-  location.hash = next;
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+  event.preventDefault();
+  openJump();
 });
 
 history.scrollRestoration = "manual";

@@ -441,6 +441,8 @@ senpai task list
 - A status is `todo`, `doing`, `waiting`, `blocked`, `later` or `done`. `waiting`
   needs `--waits`: a name, `me` for the person who reads the page, or `task 2`.
   `blocked` needs `--note` with the reason. A new status drops the old reason.
+- A name of more than 45 characters is saved with a warning on stderr, because the page lists each
+  task on one line.
 - The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
   `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
   `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
@@ -474,15 +476,23 @@ One page shows everything, on a laptop and on a phone. Its parts are on the left
 of a small screen:
 
 - **For you** lists the reviews and questions that an agent waits for, then the tasks of active works
-  that wait for you, then the agents that run. On a wide screen the first one is open.
-- **Works** lists every work. A work shows its tasks by state, and a task shows its sketch and files.
+  that wait for you, one line each with its age, under the name of their work. On a wide screen the
+  first one is open.
+- **Works** lists every work. A work shows one line for each task. The tasks that wait for you, are
+  blocked or are in progress are in view; each other state, **Done** too, is one row with its count
+  that opens its tasks. A task that waits for you or is blocked also shows the first sentence of its
+  reason or next step, and its age. A click on the title of the work shows its goal. A task shows
+  its reason, next step, age, sketch and files.
+- The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
 - **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
   its sketch.
 
 A question is answered on the page. Then the next item opens on a wide screen, and on a phone you are
 back at the list. An item that opened by itself takes no press for the first 0.7 seconds, so a double
-click does not answer it too. Text that you did not send yet stays while the page is open. A review has a page of its own. At the [fixed address](#an-address-that-stays-the-same)
+click does not answer it too. A long task name shows only the part before its `: ` or ` (`, or else
+ends with `…`; the whole name is in the detail and, with a mouse, on the row. A direct link to a task
+in a folded state opens that state, and a row that you opened stays open while the page updates. Text that you did not send yet stays while the page is open. A review has a page of its own. At the [fixed address](#an-address-that-stays-the-same)
 it opens in the same tab, and you are back at **For you** after the decision. At an address with a token
 it opens in a new tab.
 
@@ -490,7 +500,6 @@ it opens in a new tab.
 | --- | --- |
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
-| `j` `k` | Open the next or the previous item of the list |
 
 - The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
