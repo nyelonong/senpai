@@ -2048,6 +2048,7 @@ const pressIn = async (parts, label) => {
   buttonsIn(parts).find(node => textOf(node) === label).listeners.click();
   await new Promise(setImmediate);
 };
+const storageOf = kept => ({getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)});
 const refusedAt = {problem: 'this task got another answer in the meantime', status: 409};
 
 test('an answer that was refused stays on the page, also a lone choice', async () => {
@@ -2095,9 +2096,8 @@ test('an answer whose reply was lost is known after a reload, also on a task wit
   const at = new Date().toISOString();
   for (const label of ['I restarted it', 'Send only the note']) {
     const kept = new Map();
-    const sessionStorage = {getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)};
     const page = answerPage({problem: 'the service did not answer'});
-    page.sessionStorage = sessionStorage;
+    page.sessionStorage = storageOf(kept);
     const parts = page.taskView(askedTask({choices: ['I restarted it'], why: null}));
     const field = all(parts, node => node.tag === 'textarea')[0];
     field.value = 'The cart was empty';
@@ -2106,7 +2106,7 @@ test('an answer whose reply was lost is known after a reload, also on a task wit
     const option = label === 'I restarted it' ? label : null;
     const saved = {choices: ['I restarted it'], why: null, answer: {option, text: 'The cart was empty', at, read: null}};
     for (const more of [{group: 'answered', question: 'words.1.b'}, {group: 'doing', question: null, answer: {...saved.answer, read: {by: 'Pi', at}}}]) {
-      const reloaded = listPage({sessionStorage: {...sessionStorage, removeItem() {}}}).taskView(askedTask({...saved, ...more}));
+      const reloaded = listPage({sessionStorage: storageOf(new Map(kept))}).taskView(askedTask({...saved, ...more}));
       assert.doesNotMatch(textOf(reloaded[2]), /not sent/, label);
       assert.match(textOf(reloaded[2]), /^Your answer, /);
     }
@@ -2140,8 +2140,7 @@ test('an answer whose reply was lost does not fill the next question', async () 
 });
 
 test('words for a changed question wait for a button that says so, and stay in the tab', () => {
-  const kept = new Map();
-  const sessionStorage = {getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)};
+  const sessionStorage = storageOf(new Map());
   const page = listPage({sessionStorage});
   const field = all(page.taskView(askedTask()), node => node.tag === 'textarea')[0];
   field.value = 'Ask the buyer';
