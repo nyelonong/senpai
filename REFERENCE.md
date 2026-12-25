@@ -777,12 +777,16 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 ## Verification and release
 
 ```sh
-cargo clippy --release --all-targets -- -D warnings
-cargo test --release
+cargo clippy --profile fast --all-targets -- -D warnings
+cargo test --profile fast
 node --test tests/test_diff_view.js
 ```
 
-`cargo test --release` runs the unit tests in `src/` and the black-box suite
+The `fast` profile is `release` without LTO, so a rebuild takes a fraction of the
+time and the binary is larger. `cargo build --release` and `cargo install` keep
+the small LTO build.
+
+`cargo test --profile fast` runs the unit tests in `src/` and the black-box suite
 in `tests/black_box/`, which drives the built binary from the outside
 (`SENPAI_BINARY` overrides it) and checks its exit codes, JSON, ledger, pages and
 inbox. Every command it starts has the inbox, Rex, Tern and terminal-browser
@@ -792,8 +796,9 @@ from the last Python client live in `tests/golden/` and are replayed by the unit
 tests.
 
 Run these checks locally before a change. Pushing a `v*` tag runs them on macOS and
-Linux in GitHub Actions, then builds the release binaries and publishes them with
-their checksums (`.github/workflows/release.yml`).
+Linux in GitHub Actions, there with `--release` in place of `--profile fast`, then
+builds the release binaries and publishes them with their checksums
+(`.github/workflows/release.yml`).
 
 ## License and assets
 
