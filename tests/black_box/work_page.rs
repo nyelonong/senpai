@@ -13,6 +13,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_page_gets_the_goal_and_the_state_of_each_work", the_page_gets_the_goal_and_the_state_of_each_work),
     ("a_damaged_file_does_not_hide_the_other_tasks", a_damaged_file_does_not_hide_the_other_tasks),
     ("a_task_shows_its_sketch_and_files", a_task_shows_its_sketch_and_files),
+    ("an_attached_markdown_file_opens_on_the_page", an_attached_markdown_file_opens_on_the_page),
     ("an_unknown_task_is_not_found", an_unknown_task_is_not_found),
     ("a_sketch_is_approved_only_for_its_own_exact_text", a_sketch_is_approved_only_for_its_own_exact_text),
     ("a_used_approval_still_counts_and_an_unapproved_use_does_not", a_used_approval_still_counts_and_an_unapproved_use_does_not),
@@ -253,6 +254,34 @@ fn a_task_shows_its_sketch_and_files() {
 
     page.desk.sketch(1, &"line\n".repeat(61));
     assert_eq!(page.task(1)["sketch"]["long"], json!(true));
+}
+
+fn an_attached_markdown_file_opens_on_the_page() {
+    let page = Page::new();
+    page.desk.ok(&["task", "add", "Sell cups"]);
+    let text = "# Cups\n\n| Size | Price |\n| --- | --- |\n| Small | 12 |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n";
+    let files = page.desk.tmp.path();
+    write(&files.join("after 100% é.md"), text);
+    write(&files.join("Long.MD"), &"a line of cups\n".repeat(80_000));
+    write(&files.join("stock.txt"), "12");
+    page.desk.ok(&["task", "attach", "1", "after 100% é.md", "Long.MD", "stock.txt"]);
+    let file = |name: &str| page.get(&format!("api/works/build-with-ai/1/{name}"));
+    let shown = file("after%20100%25%20%C3%A9.md");
+    assert_eq!(shown.status, 200, "{}", shown.text());
+    let shown = shown.json();
+    assert_eq!((&shown["text"], &shown["name"]), (&json!(text), &json!("after 100% é.md")));
+    assert_eq!((&shown["task"], &shown["work"]), (&json!({"id": 1, "name": "Sell cups"}), &json!({"id": "build-with-ai", "title": "Build with AI"})));
+    assert_eq!(shown["path"], json!(page.desk.file("files/1/after 100% é.md")));
+    assert!(shown["changed"].as_u64().unwrap() > 1_700_000_000, "{shown}");
+
+    let long = file("Long.MD");
+    assert!(long.status == 413 && long.text().contains("1 MB"), "{}", long.text());
+    for name in ["stock.txt", "missing.md", "..%2f..%2fwork.yaml", "..%2f1%2fLong.MD", "Long.MD/more"] {
+        assert_eq!(file(name).status, 404, "{name}");
+    }
+    let address = "api/works/build-with-ai/1/after%20100%25%20%C3%A9.md";
+    assert_eq!(post(&format!("{}{address}", page.base()), &json!({})).status, 404);
+    assert_eq!(get(&format!("{}/wrong/{address}", page.host())).status, 404);
 }
 
 fn an_unknown_task_is_not_found() {

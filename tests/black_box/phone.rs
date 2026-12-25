@@ -12,6 +12,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_removed_phone_sees_nothing", a_removed_phone_sees_nothing),
     ("a_phone_can_only_look", a_phone_can_only_look),
     ("a_file_of_a_task_needs_an_address_of_its_phone", a_file_of_a_task_needs_an_address_of_its_phone),
+    ("a_phone_gets_no_attached_markdown_with_a_key", a_phone_gets_no_attached_markdown_with_a_key),
     ("a_look_from_a_phone_changes_nothing_on_the_computer", a_look_from_a_phone_changes_nothing_on_the_computer),
     ("the_two_doors_do_not_share_a_key", the_two_doors_do_not_share_a_key),
     ("a_damaged_list_of_phones_lets_nobody_in", a_damaged_list_of_phones_lets_nobody_in),
@@ -255,6 +256,32 @@ fn a_file_of_a_task_needs_an_address_of_its_phone() {
     assert!(!is_shown(&of_computer) && !phones.get(&kept, &of_computer).text().contains("cups"));
     assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
     assert!(!is_shown(&of_lost) && is_shown(&of_kept));
+}
+
+fn a_phone_gets_no_attached_markdown_with_a_key() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let desk = &phones.service.desk;
+    let key = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    for (name, text) in [("cups.md", "Sell cups.\n"), ("server.md", &format!("Sell cups.\n\n{key}\nabc\n"))] {
+        write(&desk.tmp.path().join(name), text);
+    }
+    desk.ok(&["task", "add", "Cups"]);
+    desk.ok(&["task", "attach", "1", "cups.md", "server.md"]);
+    let task = "/api/works/build-with-ai/1";
+    let signed_in = phones.service.sign_in();
+    for (name, on_phone) in [("cups.md", 200), ("server.md", 403)] {
+        let address = format!("{task}/{name}");
+        assert_eq!(phones.service.get(&address, None).status, 401, "{name}");
+        assert!(phones.service.get(&address, Some(&signed_in)).text().contains("Sell cups."), "{name}");
+        assert_eq!(phones.get("", &address).status, 401, "{name}");
+        let files = phones.get(&cookie, task).json()["files"].clone();
+        let raw = files.as_array().unwrap().iter().find(|file| file["name"] == name).unwrap()["url"].as_str().unwrap().to_string();
+        for answer in [phones.get(&cookie, &address), phones.get("", &raw)] {
+            assert_eq!((answer.status, answer.text().contains("Sell cups.")), (on_phone, on_phone == 200), "{name}");
+            assert_eq!(answer.text().contains("your computer"), on_phone == 403, "{}", answer.text());
+        }
+    }
 }
 
 pub fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {

@@ -4,10 +4,15 @@ const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)
 const isOpen = work => !work.error && !work.over && work.state === "active";
 const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/jump": "jump"};
 
+function decoded(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
 function pageRoute(hash) {
   const text = hash.replace(/^#/, "");
   if (!text.startsWith("/")) {
-    const [work, task] = text.split("/");
+    const [work, task, file] = text.split("/");
+    if (file) return {place: "work", work, task, file: decoded(file)};
     return work ? {place: "work", work, task} : {place: "you"};
   }
   const [, name, first, second] = text.split("/");

@@ -1395,7 +1395,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let first = parts.first().copied().unwrap_or_default();
     if html::constant_time_eq(first, &service.file_token) {
-        return work_page::serve_file(request, &parts[1..]);
+        return work_page::serve_file(request, &parts[1..], Visitor::Computer);
     }
     if !html::constant_time_eq(first, &service.token) {
         return match (service.session(first), &service.fixed) {
@@ -1425,7 +1425,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let Some(request) = html::diagram_asset(request, &path) else { return };
     let first = parts.first().copied().unwrap_or_default();
     if is_get && phones.owns_file_token(first, &service.file_token) {
-        return work_page::serve_file(request, &parts[1..]);
+        return work_page::serve_file(request, &parts[1..], Visitor::Phone { acts: false });
     }
     let Some(phone) = phones.signed_in(&request) else {
         return match is_get && !parts.contains(&"api") {
@@ -1613,6 +1613,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             let waiting = service.lock().items.len();
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
+        (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
                 service.close_page();

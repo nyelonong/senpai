@@ -503,6 +503,13 @@ it opens in a new tab.
   the inbox or change the label.
 - Of a sketch longer than 60 lines, the page shows the diagrams first and folds the
   text.
+- An attached Markdown file up to 1 MB opens on the page like a sketch, with its tables and diagrams.
+  The page reads it when you open it and when you come back to the tab, not every 3 seconds.
+- Each attached file has an address that stays the same while the page has one, such as
+  `http://senpai.localhost:7367/#shop-checkout/1/plan.md`: the id of the work, the number of the
+  task and the name of the file.
+- A Markdown file with text that looks like a key is not sent to a phone. senpai knows private key
+  blocks and the tokens of common services; a key of another shape can pass.
 - An attached HTML or SVG file opens in a sandbox: its scripts run, but cannot
   fetch data or reach the inbox. It can load images, styles and scripts from other attached
   files, and nothing from the internet.

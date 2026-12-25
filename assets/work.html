@@ -140,6 +140,10 @@ code{font-family:var(--mono);font-size:.88em}
 .shots{display:grid;gap:12px;margin-top:12px}
 .shots a{display:block;font-weight:500;font-size:14px}
 .shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:12px;margin-top:4px}
+.reading>*{max-width:860px}
+.reading .lead{margin-bottom:14px}
+.reading .text td{min-width:74px}
+.top{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
 .files{list-style:none;padding:0;margin:8px 0 0}
 .files a{display:block;padding:8px 0;font-weight:500}
 @container (min-width:900px){
@@ -172,6 +176,7 @@ code{font-family:var(--mono);font-size:.88em}
   #list .it[aria-current],a.it:hover:not([aria-current]){background:none}
   .card{padding:16px 14px}
   .back{display:inline-block}
+  .top button{display:none}
   .question .choices button{flex:1;min-height:50px;border-radius:25px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
@@ -425,6 +430,21 @@ function reviewView(row) {
   return el("section", "question", link("back", "#", "‹ For you"), heading(row.title), el("p", "lead", row.sub), open);
 }
 
+function otherFileView(task, name) {
+  const to = "#" + task.work.id + "/" + task.id;
+  const back = link("back", to, "‹ " + task.name);
+  const file = task.files.find(entry => entry.name === name);
+  if (!file) return [back, el("p", "none", "This task has no file with the name " + name + ".")];
+  const open = outside(link(file.image ? "" : "open", file.url, file.image ? "" : "Open the file"));
+  if (file.image) {
+    const image = el("img");
+    image.src = file.url;
+    image.alt = name;
+    open.append(image);
+  }
+  return [back, el("section", "question", heading(name), el("p", "lead", link("", to, task.name)), el("div", file.image ? "shots" : "", open))];
+}
+
 function toast(text) {
   document.getElementById("toast")?.remove();
   const node = el("div", "", text);
@@ -463,6 +483,11 @@ function age(minutes) {
   const [count, unit] = minutes < 60 ? [minutes, "min"] : minutes < QUIET_MINUTES ? [Math.floor(minutes / 60), "h"]
     : [Math.floor(minutes / QUIET_MINUTES), "day"];
   return count + " " + unit + (unit === "day" && count > 1 ? "s" : "");
+}
+
+function changedAgo(seconds) {
+  const text = age(Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60)));
+  return text + (text === "now" ? "" : " ago");
 }
 
 function size(bytes) {
@@ -854,9 +879,45 @@ function sketchState(sketch) {
   return sketch.approved ? el("span", "ok", "Sketch approved " + date(sketch.approved) + saved) : "Sketch not approved" + saved;
 }
 
-function filesCard(files) {
+const pageOfFile = (work, task, name) => "#" + [work, task, encodeURIComponent(name)].join("/");
+
+// Notes can start with a block of properties, which Markdown reads as a heading.
+function splitProperties(text) {
+  const [all, properties] = text.match(/^\uFEFF?---\r?\n(\S[\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/) || ["", ""];
+  return {properties, text: text.slice(all.length)};
+}
+
+async function copyPath(path) {
+  try {
+    await navigator.clipboard.writeText(path);
+    toast("Path copied.");
+  } catch { prompt("Copy this path:", path); }
+}
+
+function readingView(file, back, ...facts) {
+  const {properties, text} = splitProperties(file.text);
+  const env = {};
+  let tokens = md.parse(text, env);
+  let title = file.name;
+  if (tokens[0]?.type === "heading_open" && tokens[0].tag === "h1") {
+    title = markdown(tokens.slice(0, 3), env).textContent.trim() || title;
+    tokens = tokens.slice(3);
+  }
+  const changed = file.changed === null ? "" : " · changed " + changedAgo(file.changed);
+  const about = properties && el("details", "", el("summary", "", "Properties"), el("div", "text", el("pre", "", properties)));
+  if (about) about.dataset.key = "properties";
+  return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyPath(file.path))),
+    el("p", "lead", ...facts, changed), about, markdown(tokens, env))];
+}
+
+function attachedView(file) {
+  const to = "#" + file.work.id + "/" + file.task.id;
+  return readingView(file, link("back", to, "‹ " + file.task.name), link("", to, file.task.name), " · " + file.name);
+}
+
+function filesCard({files, work, id}) {
   if (!files.length) return null;
-  const open = (file, ...children) => outside(link("", file.url, file.name, ...children));
+  const open = (file, ...children) => isMarkdown(file.name) ? link("", pageOfFile(work.id, id, file.name), file.name) : outside(link("", file.url, file.name, ...children));
   const shots = files.filter(file => file.image).map(file => {
     const image = el("img");
     image.src = file.url;
@@ -877,7 +938,7 @@ function taskView(task) {
     el("div", "head", heading(task.name), facts,
       task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
     task.sketch ? sketchParts(task.sketch) : el("p", "none", "This task has no sketch yet."),
-    filesCard(task.files),
+    filesCard(task),
   ];
 }
 
@@ -935,6 +996,17 @@ async function scanPrograms() {
   }
 }
 
+const isMarkdown = name => /\.(md|markdown)$/i.test(name);
+let read = {};
+const lookAgain = () => { read = {}; };
+
+async function readOnce(view, path) {
+  if (read.view === view) return read.answer;
+  const answer = await ask(path);
+  if (answer.status === 200) read = {view, answer};
+  return answer;
+}
+
 const isWide = matchMedia("(min-width:821px)");
 
 function listParts(here) {
@@ -945,6 +1017,7 @@ function listParts(here) {
 }
 
 const isPicked = here => Boolean(here.item || here.task);
+const viewOf = here => (pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
 const pickOf = here => here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
 
 function opened(here, moved) {
@@ -1063,14 +1136,17 @@ async function detailOf(open) {
     return {body: "item " + item.id + " " + (item.key || item.url), parts: () => [item.kind === "question" ? questionView(item) : reviewView(itemRow(item, works.items))]};
   }
   if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
-  const {status, body} = await ask("works/" + open.work + "/" + open.task);
+  const task = "works/" + open.work + "/" + open.task;
+  const isText = open.file && isMarkdown(open.file);
+  const {status, body} = isText ? await readOnce(viewOf(open), task + "/" + encodeURIComponent(open.file)) : await ask(task);
   const data = JSON.parse(body);
-  const parts = () => status === 200 ? taskView(data) : [link("back", "#" + open.work, "‹ Back"), el("p", "none", data.error)];
+  const shownParts = () => isText ? attachedView(data) : open.file ? otherFileView(data, open.file) : taskView(data);
+  const parts = () => status === 200 ? shownParts() : [link("back", "#" + open.work + (open.file ? "/" + open.task : ""), "‹ Back"), el("p", "none", data.error)];
   return {body: JSON.stringify({...data, waiting: 0}), parts};
 }
 
 function showDetail(open, answer, {hash, listBody, moved}) {
-  const pick = pickOf(open) || open.place;
+  const pick = viewOf(open);
   const isNew = shown.pick !== pick;
   const before = shown.body;
   const isOpenedByPerson = moved && isPicked(pageRoute(hash));
@@ -1206,7 +1282,11 @@ list.addEventListener("scroll", () => { if (list.dataset.place) scrolls.set(list
 detail.addEventListener("scroll", () => { if (shown.pick) scrolls.set(shown.pick, detail.scrollTop); }, {passive: true});
 isWide.addEventListener("change", () => refresh());
 addEventListener("hashchange", refresh);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  lookAgain();
+  refresh();
+});
 const HIDDEN_SECONDS = 15;
 const LOADING_SECONDS = 30;
 const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;

@@ -1336,6 +1336,8 @@ test('an address of the page names one place', () => {
   assert.deepEqual(pageRoute('#'), {place: 'you'});
   assert.deepEqual(pageRoute('#shop'), {place: 'work', work: 'shop', task: undefined});
   assert.deepEqual(pageRoute('#shop/2'), {place: 'work', work: 'shop', task: '2'});
+  assert.deepEqual(pageRoute('#shop/2/after%20100%25.md'), {place: 'work', work: 'shop', task: '2', file: 'after 100%.md'});
+  assert.equal(pageRoute('#shop/2/100%.md').file, '100%.md', 'an address that a person typed');
   assert.deepEqual(pageRoute('#/you/shop/2'), {place: 'you', work: 'shop', task: '2'});
   assert.deepEqual(pageRoute('#/item/3'), {place: 'you', item: '3'});
   assert.equal(pageRoute('#/running').place, 'running');
@@ -1382,6 +1384,37 @@ function fakeShopPage(hash, isWide = true) {
   return {context, asked, opened, settle, run: code => vm.runInContext(code, context),
     answerAll: async () => { while (asked.length) { asked.splice(0).forEach(({address, answer}) => answer(address.includes('works?') ? shopData : {})); await settle(); } }};
 }
+
+test('an attached Markdown file is read once, and again when it could not be read', async () => {
+  const page = fakeShopPage('#shop/2/the%20cups.md');
+  const refresh = async (body, status) => {
+    page.context.refresh();
+    page.asked.splice(0)[0].answer(shopData);
+    await page.settle();
+    const asked = page.asked.map(({address}) => address);
+    page.asked.splice(0).forEach(({answer}) => answer(body, status));
+    await page.settle();
+    return asked;
+  };
+  const address = ['/api/works/shop/2/the%20cups.md'];
+  assert.deepEqual(await refresh({error: 'no file'}, 404), address);
+  assert.deepEqual(await refresh({text: '# Cups'}), address);
+  assert.deepEqual(await refresh(), []);
+  page.run('lookAgain()');
+  assert.deepEqual(await refresh({text: '# Cups'}), address);
+  page.context.location.hash = '#shop/2/after.png';
+  assert.deepEqual(await refresh({files: []}), ['/api/works/shop/2'], 'another kind of file keeps its own address');
+});
+
+test('the text before a document is not its title', () => {
+  const page = pageOf('work.html');
+  const context = vm.createContext({});
+  vm.runInContext(page.match(/function splitProperties\([\s\S]*?\n\}/)[0], context);
+  const split = text => plain(context.splitProperties(text));
+  assert.deepEqual(split('---\ntags: cups\n---\n# Cups\n'), {properties: 'tags: cups', text: '# Cups\n'});
+  assert.deepEqual(split('---\r\ntags: cups\r\n---\r\n# Cups'), {properties: 'tags: cups', text: '# Cups'});
+  for (const text of ['# Cups\n\n---\na\n---\n', '---\n\nNo end', '']) assert.deepEqual(split(text), {properties: '', text});
+});
 
 test('an answer for the address before the last one changes nothing', async () => {
   const page = fakeShopPage('#shop/1');

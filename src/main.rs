@@ -22,6 +22,7 @@ mod html;
 mod inbox;
 mod install;
 mod json;
+mod keys;
 mod ledger;
 mod lint;
 mod lint_comments;
