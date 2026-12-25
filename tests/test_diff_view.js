@@ -222,10 +222,9 @@ class Element {
 
 function page(lines, file = {}) {
   const ui = Object.fromEntries(['diff', 'files', 'current-file', 'current-file-path', 'current-file-position',
-    'view-inline', 'view-split', 'wrap-lines', 'file-filter', 'composer', 'composer-text', 'composer-where', 'help', 'message',
+    'view-inline', 'view-split', 'wrap-lines', 'file-filter', 'composer', 'composer-text', 'composer-where', 'message',
     'previous-change', 'next-change', 'change-position', 'tab-diff', 'tab-guided'].map(id => [id, new Element()]));
   ui.composer.hidden = true;
-  ui.help.hidden = true;
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
   const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
@@ -339,10 +338,6 @@ test('real frontend keyboard handling targets source lines and guards other cont
   context.onDiffKey(key('ArrowUp'));
   assert.equal(JSON.stringify(state.selection), selection);
   ui.composer.hidden = true;
-  ui.help.hidden = false;
-  context.onDiffKey(key('ArrowUp'));
-  assert.equal(JSON.stringify(state.selection), selection);
-  ui.help.hidden = true;
   context.boot.mode = 'document';
   context.onDiffKey(key('ArrowDown'));
   assert.equal(JSON.stringify(state.selection), selection);
@@ -363,9 +358,6 @@ test('Enter comments only in the focused diff pane and preserves parked drafts',
     assert.equal(context.onSelectionEnter(enter()), false);
     state[guard] = false;
   }
-  ui.help.hidden = false;
-  assert.equal(context.onSelectionEnter(enter()), false);
-  ui.help.hidden = true;
   ui.composer.hidden = false;
   ui['composer-text'].value = 'Keep draft';
   assert.equal(context.onSelectionEnter(enter()), false);
@@ -1233,7 +1225,7 @@ function linkedPage() {
       {...head, kind: 'reasons', reasons: [{part: 'fee', instead: 'No fee', source: 'guess'}], knobs: [{part: 'total', name: 'Price', value: '14'}]}],
     chapters: [{title: 'Core', summary: '', file_indices: [0]}]}};
   state.sections = [];
-  ['review-tabs', 'help-guide', 'review-pane'].forEach(id => { ui[id] = new Element(); });
+  ['review-tabs', 'review-pane'].forEach(id => { ui[id] = new Element(); });
   ui['review-tabs'].append(ui['tab-diff'], ui['tab-guided']);
   ui['tab-diff'].before = (...tabs) => { tabs.forEach(tab => { ui[tab.id] = tab; }); ui['review-tabs'].children.unshift(...tabs); };
   context.openLinkedGuide();
