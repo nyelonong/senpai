@@ -17,10 +17,12 @@ Keep the request/result JSON, exit codes, ledger file name and producer values, 
 Gate:
 
 ```sh
-cargo clippy --release --all-targets -- -D warnings
-cargo test --release
+cargo clippy --profile fast --all-targets -- -D warnings
+cargo test --profile fast
 node --test tests/test_diff_view.js
 ```
+
+`--profile fast` is `release` without LTO, for tests and clippy only. Install and publish only `release` builds.
 
 After changing the binary, run `cargo install --path .` so agents use the new build. To release, bump `version` in `Cargo.toml`, commit, and push a matching `v*` tag; `.github/workflows/release.yml` tests, builds and publishes. `skills/senpai/SKILL.md` is the agent skill; keep it in step with the commands it documents.
 

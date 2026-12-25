@@ -1713,6 +1713,13 @@ test('a review reports itself only while its rail has room', async () => {
   assert.deepEqual(wide.asked, ['/api/closed']);
 });
 
+test('the phones have a place of their own only when phones are set up', () => {
+  assert.deepEqual(pageRoute('#/phones'), {place: 'phones'});
+  const to = data => jumpHits(data, 'phones').map(hit => hit.to);
+  assert.deepEqual(to(shopData), []);
+  assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
+});
+
 function listPage() {
   const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
@@ -1824,4 +1831,34 @@ test('the item that opens by itself is one that the list shows', async () => {
   page.context.refresh();
   await page.answerAll();
   assert.deepEqual(page.opened, ['1']);
+});
+
+test('a phone without a record is not said to be unused', () => {
+  const page = pageOf('work.html');
+  const context = vm.createContext({});
+  vm.runInContext(page.slice(page.indexOf('function usedText('), page.indexOf('const disconnecting = ')), context);
+  const said = [...context.deviceTexts({name: 'Pocket phone', device: null}, {}), context.usedText(null)];
+  assert.deepEqual(said, ['Not known yet', 'No use recorded yet', 'No record yet']);
+});
+
+function disconnectPage(answer, refresh) {
+  const page = pageOf('work.html');
+  const seen = {drawn: 0, said: []};
+  const context = vm.createContext({location: {hash: '#/phones'}, shown: {key: '#/phones'}, drawnPhones: 'before', capital: text => text,
+    route: () => pageRoute(context.location.hash), app: {querySelectorAll: () => [], querySelector: () => null},
+    send: async () => { seen.drawn = 0; return answer; }, drawPhones: () => { seen.drawn += 1; }, toast: text => seen.said.push(text), refresh: async () => refresh(context)});
+  vm.runInContext(page.slice(page.indexOf('const disconnecting = '), page.indexOf('function phoneButton(')), context);
+  return {seen, press: () => context.disconnect('Pocket phone')};
+}
+
+test('a disconnect leaves the page of a problem as it is, and says that it failed', async () => {
+  const signedOut = disconnectPage({problem: 'Sign in again', status: 401}, context => { context.shown = {key: null, problem: 'Sign in again'}; });
+  await signedOut.press();
+  assert.deepEqual(signedOut.seen, {drawn: 0, said: ['Pocket phone is not disconnected.']}, 'the page itself says why');
+  const stopped = disconnectPage({problem: 'No answer'}, () => {});
+  await stopped.press();
+  assert.deepEqual(stopped.seen, {drawn: 1, said: []}, 'the list that stays loses its question');
+  const elsewhere = disconnectPage({problem: 'No answer'}, context => { context.location.hash = '#/running'; });
+  await elsewhere.press();
+  assert.deepEqual(elsewhere.seen, {drawn: 0, said: ['Pocket phone may still have access. No answer']});
 });

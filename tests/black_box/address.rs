@@ -78,6 +78,7 @@ impl ActivatedService {
             }
         }
         command.env("PATH", format!("{}:/usr/bin:/bin", self.desk.tmp.path().join("bin").display()));
+        command.env(TAILSCALE_ENV, self.desk.tmp.path().join("tailscale/tailscale"));
         let sockets: Vec<_> = self.listeners.iter().chain(&self.phone_door).map(AsRawFd::as_raw_fd).collect();
         // SAFETY: both calls are async-signal-safe and touch no Rust state. The
         // copies above 9 keep one socket from replacing another at 3, 4 and 5.

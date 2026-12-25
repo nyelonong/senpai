@@ -63,7 +63,7 @@ pub const TESTS: &[(&str, fn())] = &[
 pub const HOST: &str = "desk.example.ts.net";
 const ONLY_LOOKS: &str = "can only look";
 
-pub struct Tailscale(PathBuf);
+pub struct Tailscale(pub PathBuf);
 
 impl Tailscale {
     fn new(desk: &Desk) -> Self {
@@ -76,11 +76,15 @@ impl Tailscale {
         let body = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$*" >> calls
+if [ -e hangs ]; then sleep 60 & echo $! > hanging; wait; fi
 if [ -e fails ]; then
   case "$*" in $(cat fails)) echo "tailscaled does not answer" >&2; exit 1 ;; esac
 fi
 case "$*" in
-  "status --json") cat status.json ;;
+  "status --json")
+    echo "$TAILSCALE_BE_CLI" > as-command
+    if [ -e leaves ]; then sleep 60 & echo $! > hanging; fi
+    cat status.json ;;
   "serve status --json") cat serve.json ;;
   "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
@@ -94,7 +98,7 @@ esac
     }
 
     /// The commands that match the shell pattern `calls` fail from now on.
-    fn fails(&self, calls: Option<&str>) {
+    pub fn fails(&self, calls: Option<&str>) {
         let file = self.0.join("fails");
         match calls {
             Some(calls) => write(&file, calls),
@@ -102,7 +106,7 @@ esac
         }
     }
 
-    fn status(&self, value: Value) {
+    pub fn status(&self, value: Value) {
         write(&self.0.join("status.json"), &value.to_string());
     }
 
@@ -128,7 +132,7 @@ esac
 pub struct Phones {
     pub service: ActivatedService,
     pub host: String,
-    tailscale: Tailscale,
+    pub tailscale: Tailscale,
 }
 
 impl Phones {

@@ -89,7 +89,9 @@ added can read what is in them.
 code for the user to type there. Run it only when the user asks for it: it shows their work on
 one more device. When it says to choose another port with `--port`, let the user choose a free one,
 and run it with `--port PORT`; do not end the other page. With Face ID on, the user can also
-decide and answer there, and your command gets that answer like any other.
+decide and answer there, and your command gets that answer like any other. The user sees the phones
+under **Phones** on the page, at `#/phones`, and can disconnect one there. Run `senpai phone remove NAME`
+only when the user asks for it.
 
 # Sessions
 

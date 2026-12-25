@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
 use crate::passkey::Passkey;
 use crate::pystr::PyStr;
-use crate::{address, diag, html, inbox, os};
+use crate::{address, diag, html, inbox, os, phone_page};
 
 const LIST_FILE: &str = "phones";
 const LOCK_FILE: &str = "phones.lock";
@@ -52,7 +52,7 @@ fingerprint while you add it, it can also decide a review, answer a question and
 stop a program, and it asks for your face or finger each time.
 ";
 
-fn other(text: impl Into<String>) -> Error {
+pub(crate) fn other(text: impl Into<String>) -> Error {
     Error::Other(text.into())
 }
 
@@ -126,6 +126,11 @@ fn read_raw(home: &Path) -> Result<Option<String>> {
     }
 }
 
+pub(crate) fn write_private(path: &Path, value: Object) -> Result<()> {
+    os::write_atomic(path, format!("{}\n", json::dumps(&Value::Object(value), json::DEFAULT)).as_bytes()).map_err(other)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| other(format!("unable to protect {}: {e}", path.display())))
+}
+
 fn text(object: &Value, name: &str) -> Option<String> {
     object.get(name).and_then(Value::as_pystr).map(PyStr::display)
 }
@@ -143,7 +148,7 @@ impl Phones {
         Some(Self { host: Host::parse(&text(&list, "host")?)?, phones: phones.collect::<Option<_>>()? })
     }
 
-    fn read(home: &Path) -> Result<Option<Self>> {
+    pub(crate) fn read(home: &Path) -> Result<Option<Self>> {
         let damaged = || other(format!("the list of phones is damaged, or its removal is not complete: {}; run `senpai phone remove --all`, then add your phones again", list_path(home).display()));
         read_raw(home)?.map(|raw| Self::parse(&raw).ok_or_else(damaged)).transpose()
     }
@@ -159,9 +164,11 @@ impl Phones {
         // The port stays a part of `host`: an older senpai would ignore a field
         // of its own, and share the page on port 443.
         let list = Object::new().with("host", self.host.to_string().as_str()).with("phones", phones.collect::<Vec<_>>());
-        let path = list_path(home);
-        os::write_atomic(&path, format!("{}\n", json::dumps(&Value::Object(list), json::DEFAULT)).as_bytes()).map_err(other)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| other(format!("unable to protect {}: {e}", path.display())))
+        write_private(&list_path(home), list)
+    }
+
+    pub(crate) fn all(&self) -> &[Phone] {
+        &self.phones
     }
 
     /// Tailscale removes a user header that the sender wrote, and adds its own
@@ -199,6 +206,14 @@ impl Phone {
         &self.key
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn added(&self) -> &str {
+        &self.added
+    }
+
     pub(crate) fn passkey(&self) -> Option<&Passkey> {
         self.passkey.as_ref()
     }
@@ -232,9 +247,11 @@ pub(crate) fn forget_keys(home: &Path) -> Result<()> {
     }
     let _lock = lock(home)?;
     match read_raw(home)?.as_deref().and_then(Phones::parse) {
-        Some(list) if !list.phones.is_empty() => Phones { phones: Vec::new(), ..list }.write(home),
-        _ => Ok(()),
+        Some(list) if !list.phones.is_empty() => Phones { phones: Vec::new(), ..list }.write(home)?,
+        _ => {}
     }
+    phone_page::forget_removed(home);
+    Ok(())
 }
 
 fn saved_host(home: &Path) -> Option<Host> {
@@ -252,6 +269,7 @@ fn end_access(home: &Path) -> Result<bool> {
     let host = saved_host(home).map(|host| Object::new().with("host", host.to_string().as_str()));
     let list = json::dumps(&Value::Object(host.unwrap_or_default()), json::DEFAULT);
     os::write_atomic(&list_path(home), format!("{list}\n").as_bytes()).map_err(other)?;
+    phone_page::forget_removed(home);
     Ok(true)
 }
 
@@ -546,7 +564,7 @@ fn list_phones() -> Result<()> {
     Ok(())
 }
 
-fn remove_phone(name: &str) -> Result<()> {
+pub(crate) fn remove(name: &str) -> Result<()> {
     let home = inbox::home()?;
     if !is_set_up(&home) {
         return Err(other("no phone is added"));
@@ -561,7 +579,8 @@ fn remove_phone(name: &str) -> Result<()> {
         }
         list.write(&home)
     })?;
-    list_phones()
+    phone_page::forget_removed(&home);
+    Ok(())
 }
 
 /// Any program can take the port of the door once `rest` frees it, so Tailscale
@@ -624,7 +643,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
         ["add", name, "--port", port] if is_name(name) => port_from(port).and_then(|port| add_phone(name, Some(port))),
         ["list"] => list_phones(),
         ["remove", "--all"] => remove_all(),
-        ["remove", name] if is_name(name) => remove_phone(name),
+        ["remove", name] if is_name(name) => remove(name).and_then(|()| list_phones()),
         _ => {
             eprintln!("{USAGE}senpai phone: error: unrecognized arguments");
             return crate::EXIT_ERROR;

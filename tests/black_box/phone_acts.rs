@@ -72,8 +72,8 @@ impl Answer {
     }
 }
 
-struct FaceId {
-    cookie: String,
+pub struct FaceId {
+    pub cookie: String,
     key: SigningKey,
 }
 
@@ -92,7 +92,7 @@ fn new_passkey_from(answer: Answer, key: &SigningKey, nonce: &str, code: &str) -
 }
 
 impl FaceId {
-    fn add(phones: &Phones, name: &str, seed: u8) -> Self {
+    pub fn add(phones: &Phones, name: &str, seed: u8) -> Self {
         let (cookie, code) = phones.add_with_code(name);
         let phone = Self { cookie, key: new_key(seed) };
         let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), &code));
@@ -115,7 +115,7 @@ impl FaceId {
         phones.call_slowly(&headers, "POST", path, body, before_body)
     }
 
-    fn act(&self, phones: &Phones, path: &str, body: &str) -> Response {
+    pub fn act(&self, phones: &Phones, path: &str, body: &str) -> Response {
         let proof = Answer::from(phones).sign(&self.key, &self.nonce(phones), path, body);
         self.send(phones, path, body, &proof)
     }

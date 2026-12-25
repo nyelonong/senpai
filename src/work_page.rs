@@ -30,7 +30,7 @@ pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: 
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn serve_works(request: tiny_http::Request, items: Value) {
+pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>) {
     let waiting = items.as_array().map_or(0, |items| items.len());
     let works = root().and_then(|root| {
         let shown = |id: String| {
@@ -44,6 +44,9 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value) {
     let mut answer = Object::new().with("works", works.unwrap_or_default()).with("agents", agents.unwrap_or_default());
     if let Some(error) = error {
         answer.insert("error", error.into());
+    }
+    if let Some(phones) = phones {
+        answer.insert("phones", Value::Object(phones));
     }
     reply(request, Ok(answer.with("waiting", waiting).with("items", items)), 500);
 }
@@ -129,10 +132,7 @@ fn program_and_choice(body: &[u8], choice: &str) -> Option<(String, bool, Option
 
 fn reply(request: tiny_http::Request, answer: Outcome<Object>, failure: u16) {
     match answer {
-        Ok(value) => {
-            let body = json::dumps(&Value::Object(value), json::COMPACT).into_bytes();
-            html::respond(request, 200, body, "application/json; charset=utf-8");
-        }
+        Ok(value) => html::respond_json(request, value),
         Err(error) => html::fail(request, failure, &error),
     }
 }

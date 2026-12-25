@@ -1,4 +1,4 @@
-//! Black-box tests: they drive the release `senpai` binary from the outside and
+//! Black-box tests: they drive the built `senpai` binary from the outside and
 //! check its exit codes, JSON, ledger, pages and inbox, the way an agent or a
 //! person would meet them.
 //!
@@ -20,6 +20,7 @@ mod lint;
 mod page;
 mod phone;
 mod phone_acts;
+mod phone_page;
 mod running;
 mod session;
 mod skill;
@@ -38,7 +39,7 @@ fn main() {
     }
     let args = Arguments::from_args();
     let mut trials = Vec::new();
-    for (module, tests) in [("address", address::TESTS), ("agents", agents::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("lint", lint::TESTS), ("page", page::TESTS), ("phone", phone::TESTS), ("phone_acts", phone_acts::TESTS), ("inbox", inbox::TESTS), ("running", running::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
+    for (module, tests) in [("address", address::TESTS), ("agents", agents::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("lint", lint::TESTS), ("page", page::TESTS), ("phone", phone::TESTS), ("phone_acts", phone_acts::TESTS), ("phone_page", phone_page::TESTS), ("inbox", inbox::TESTS), ("running", running::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
         for &(name, test) in tests {
             trials.push(Trial::test(format!("{module}::{name}"), move || {
                 test();

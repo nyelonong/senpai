@@ -32,6 +32,7 @@ mod markdown;
 mod os;
 mod passkey;
 mod phone;
+mod phone_page;
 mod process;
 mod pystr;
 mod recovery;

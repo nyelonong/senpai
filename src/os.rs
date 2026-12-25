@@ -220,8 +220,23 @@ pub fn os_string(bytes: Vec<u8>) -> OsString {
 // ---------------------------------------------------------------------------
 
 /// `datetime.now(timezone.utc)` to whole seconds, ISO 8601 with a `Z`.
+pub fn unix_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn local_day(seconds: u64) -> (i32, i32) {
+    // SAFETY: `tm` holds only numbers and a pointer, so zeros are a valid one,
+    // and localtime_r writes nothing outside it.
+    let day = unsafe {
+        let mut day: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(seconds as libc::time_t), &mut day);
+        day
+    };
+    (day.tm_year, day.tm_yday)
+}
+
 pub fn utc_timestamp() -> String {
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let seconds = unix_seconds() as i64;
     let days = seconds.div_euclid(86_400);
     let rem = seconds.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);

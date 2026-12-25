@@ -14,8 +14,8 @@ body{margin:0;background:var(--sunken);color:var(--fg);font:15px/1.5 var(--font)
 #list,#detail{grid-row:2}
 #list{overflow:auto;padding:20px 8px 30px;background:var(--bg);border-radius:20px 0 0 20px;margin:8px 0;border-right:1px solid var(--line-soft);overflow-wrap:anywhere}
 #detail{overflow:auto;padding:24px 28px 40px;background:var(--bg);border-radius:0 20px 20px 0;margin:8px 8px 8px 0;container-type:inline-size;overflow-wrap:anywhere}
-[data-place=running] #list,[data-place=problem] #list{display:none}
-:is([data-place=running],[data-place=problem]) #detail{grid-column:1/-1;border-radius:20px}
+[data-place=running] #list,[data-place=phones] #list,[data-place=problem] #list{display:none}
+:is([data-place=running],[data-place=phones],[data-place=problem]) #detail{grid-column:1/-1;border-radius:20px}
 #list .head{padding:0 12px 6px;margin:0}
 #list h1{font-size:18px;line-height:1.3;letter-spacing:-.01em}
 #list h2{font-size:13px;font-weight:500;color:var(--faint);margin:22px 12px 4px}
@@ -121,6 +121,23 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 [data-phone=""] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
+.programs.phones{table-layout:fixed}
+.phones td{height:52px}
+.phones td:first-child{font-weight:450}
+.phones .strong td:first-child{font-weight:600}
+.phones th:nth-child(1){width:23%}
+.phones th:nth-child(2){width:28%}
+.phones .wide.soft,.phones .in-use{white-space:nowrap}
+.phones .device{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:400;color:var(--muted)}
+.phones .red{font-size:14px;font-weight:400}
+.new{margin-left:8px;font-size:13px;font-weight:650;color:var(--hot)}
+.in-use::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--ok);margin-right:7px;vertical-align:1px}
+.phones tr.asks td,.phones tbody tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
+.phones .choices{flex-wrap:wrap;align-items:center;gap:8px}
+.phones .choices span{flex:1 1 200px;color:var(--muted)}
+.phones .asks .choices button{background:var(--surface);color:var(--fg)}
+.phones .asks .choices .out{background:var(--hot);color:var(--bg)}
+.hint{margin:14px 12px;color:var(--muted);font-size:14px;max-width:80ch}
 .more{margin:8px 12px}
 .idle{margin:18px 0 0;color:var(--ok)}
 .notice{background:var(--raised);border-radius:14px;padding:10px 16px;margin:0 0 16px;font-weight:500}
@@ -174,6 +191,16 @@ code{font-family:var(--mono);font-size:.88em}
   .full .text>ul>li{break-inside:avoid}
 }
 @container (max-width:760px){
+  .phones,.phones tbody{display:block}
+  .phones tr{display:flex}
+  .phones td{flex:none;display:flex;flex-direction:column;justify-content:center;height:auto;min-height:52px}
+  .phones td:first-child{flex:1 1 0;display:block}
+  .phones .asks{flex-direction:column}
+  .phones .asks td{flex:none;display:block;min-height:0}
+  .phones .choices{justify-content:flex-end}
+  .phones .choices span{flex-basis:100%}
+  .phones .asks td:first-child{border-radius:10px 10px 0 0}
+  .phones .asks td:last-child{border-radius:0 0 10px 10px}
   .programs thead,.programs .wide{display:none}
   .programs small{display:block}
   .programs td,.programs .group th{padding-left:8px;padding-right:8px}
@@ -185,7 +212,7 @@ code{font-family:var(--mono);font-size:.88em}
   body{background:var(--bg);font-size:16px;display:flex;flex-direction:column;height:100dvh}
   #page{flex:1;min-height:0;display:flex;flex-direction:column}
   #page>.notice{margin:calc(8px + env(safe-area-inset-top)) 8px 0}
-  #list,#detail,[data-place=running] #detail{flex:1;min-width:0;min-height:0;margin:0;border:0;border-radius:0}
+  #list,#detail,:is([data-place=running],[data-place=phones]) #detail{flex:1;min-width:0;min-height:0;margin:0;border:0;border-radius:0}
   #list{padding:calc(14px + env(safe-area-inset-top)) 6px 16px}
   #detail{padding:calc(10px + env(safe-area-inset-top)) 16px 30px}
   .shows-list #detail,.shows-detail #list{display:none}
@@ -202,7 +229,7 @@ code{font-family:var(--mono);font-size:.88em}
   .question .choices button{flex:1;min-height:50px;border-radius:25px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
-  .shows-detail:not([data-place=running]) .tabs{display:none}
+  .shows-detail:not([data-place=running],[data-place=phones]) .tabs{display:none}
   .tabs a{flex:1;display:grid;justify-items:center;align-content:center;gap:1px;min-height:50px;position:relative;color:var(--muted);font-size:12.5px;font-weight:600;border-radius:14px;text-decoration:none}
   .tabs [aria-current]{color:var(--fg);background:var(--raised)}
   .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
@@ -625,7 +652,7 @@ let runningProblem = "";
 
 async function send(action, body) {
   try {
-    const answer = await postAction(BASE + "api/running/" + action, JSON.stringify(body), {headers: keyHeader()});
+    const answer = await postAction(BASE + "api/" + action, JSON.stringify(body), {headers: keyHeader()});
     const said = answer.status === 204 ? {} : await answer.json();
     return answer.ok ? said : {problem: said.error, status: answer.status};
   } catch (failure) {
@@ -651,7 +678,7 @@ function programButton(program, action, text, press) {
 function keepButton(program, keep) {
   return programButton(program, "keep", keep ? "Keep" : "Stop keeping", async event => {
     event.currentTarget.disabled = true;
-    runningProblem = (await send("keep", {id: program.id, keep})).problem || "";
+    runningProblem = (await send("running/keep", {id: program.id, keep})).problem || "";
     rescan();
   });
 }
@@ -697,7 +724,7 @@ function askToStop(project, program) {
     runningProblem = "";
     const wasAsked = stoppedPrograms.some(before => before.id === program.id);
     const asked = Date.now();
-    const answer = await send("stop", {id: program.id, force, rest});
+    const answer = await send("running/stop", {id: program.id, force, rest});
     if (answer.notSent && box.open) {
       unsent.textContent = answer.problem;
       unsent.hidden = false;
@@ -892,6 +919,148 @@ function runningView(data) {
     all.length && !rows.length ? el("p", "none", "No program matches this filter.") : null,
     hidden ? more : null,
   ];
+}
+
+const DAY_SECONDS = 86400;
+
+function dayText(time) {
+  const midnight = new Date(time).setHours(0, 0, 0, 0);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - midnight) / DAY_SECONDS / 1000);
+  return days < 1 ? "Today" : days === 1 ? "Yesterday" : days < 60 ? days + " days ago" : date(time);
+}
+
+function addedText(added) {
+  const time = new Date(added);
+  return dayText(time) === "Today" ? "Today, " + time.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}) : date(time);
+}
+
+function usedText(used) {
+  if (!used) return "No record yet";
+  if (used.day) return dayText(used.day * 1000);
+  return used.minutes < 1 ? "In use now" : age(used.minutes) + " ago";
+}
+
+const isInUse = phone => phone.used?.minutes === 0;
+const usedMark = phone => el("span", isInUse(phone) ? "in-use" : "", usedText(phone.used));
+const whatItDoes = phone => phone.acts ? "Can decide" : "Only looks";
+
+function deviceTexts({device}, data) {
+  if (!device) return ["Not known yet", "No use recorded yet"];
+  const isSure = !data.looking && !data.problem;
+  return [device.model || device.kind || "Not known", [isSure && device.kind && !device.model ? "Model not known" : "", device.name || (isSure ? "Not found in Tailscale" : ""), device.browser].filter(Boolean).join(" · ")];
+}
+
+const disconnecting = {name: "", asked: 0, isSent: false, failed: "", problem: ""};
+
+function changeDisconnecting(change, focused) {
+  Object.assign(disconnecting, change);
+  drawPhones();
+  [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused)?.focus({preventScroll: true});
+}
+
+async function disconnect(name) {
+  changeDisconnecting({isSent: true});
+  const {problem, status, notSent} = await send("phones/remove", {name});
+  const isRefused = Boolean(status || notSent);
+  const outcome = name + (isRefused ? " is not disconnected." : " may still have access.");
+  const failure = problem ? outcome + " " + capital(problem) : "";
+  Object.assign(disconnecting, {name: "", isSent: false, failed: failure && name, problem: failure});
+  if (!failure) toast(name + " is disconnected.");
+  drawnPhones = "";
+  await refresh();
+  const isListShown = route().place === "phones" && shown.key === location.hash;
+  if (!isListShown) {
+    if (failure) toast(shown.problem ? outcome : failure);
+    return;
+  }
+  if (!drawnPhones) drawPhones();
+  app.querySelector("h1")?.focus({preventScroll: true});
+}
+
+function phoneButton(name, action, text, press) {
+  const node = button(text, press);
+  node.dataset.key = action + " " + name;
+  node.setAttribute("aria-label", text + " " + name);
+  return node;
+}
+
+function askRow(name, title) {
+  const back = () => changeDisconnecting({name: ""}, "disconnect " + name);
+  const out = phoneButton(name, "out", disconnecting.isSent ? "Disconnecting…" : "Disconnect", () => { if (Date.now() - disconnecting.asked > HOLD_MS) disconnect(name); });
+  const cancel = phoneButton(name, "cancel", "Cancel", back);
+  out.className = "out";
+  out.disabled = cancel.disabled = disconnecting.isSent;
+  const text = el("span", "", "Its access ends now. To come back, it needs a new code.");
+  text.id = "disconnect-text";
+  cancel.setAttribute("aria-describedby", text.id);
+  const cell = el("td", "", el("div", "choices", text, out, cancel));
+  cell.colSpan = 5;
+  return el("tr", "asks strong", el("td", "", ...title), cell);
+}
+
+function phoneRow(phone, data) {
+  const [device, details] = deviceTexts(phone, data);
+  const small = PHONE ? [device, whatItDoes(phone)] : [device, whatItDoes(phone), usedText(phone.used)];
+  const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
+    phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
+  if (disconnecting.name === phone.name) return askRow(phone.name, title);
+  const ask = () => changeDisconnecting({name: phone.name, asked: Date.now(), failed: "", problem: ""}, "cancel " + phone.name);
+  const out = PHONE ? null : phoneButton(phone.name, "disconnect", "Disconnect", ask);
+  if (out) out.disabled = disconnecting.isSent;
+  const deviceLine = el("div", "device", details);
+  deviceLine.title = details;
+  return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
+    el("td", "wide", device, deviceLine), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
+    el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
+    out && el("td", "", el("div", "choices", out)));
+}
+
+function phonesLead(phones) {
+  const inUse = phones.filter(isInUse).length;
+  if (!phones.length) return null;
+  if (PHONE) return el("p", "", "Disconnect a phone on your computer.");
+  return el("p", "", inUse ? inUse + (inUse === 1 ? " is" : " are") + " in use now." : "None is in use now.");
+}
+
+function phonesView(data) {
+  const {phones} = data;
+  const command = data.set_up ? "senpai phone remove --all" : "senpai phone add";
+  const nobody = data.set_up ? "Its address still answers inside your Tailscale network, but shows only the question for a code. To close it too, run "
+    : "To look at your work from a phone, run ";
+  const hasModel = phones.some(phone => phone.device?.model);
+  const problem = disconnecting.problem ? el("p", "notice offline", disconnecting.problem) : null;
+  problem?.setAttribute("role", "alert");
+  return [
+    problem,
+    el("div", "head", heading(phones.length ? count(phones.length, "phone") + " can open senpai" : "No phone can open senpai"), phonesLead(phones)),
+    phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
+      el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : el("p", "none", nobody, el("code", "", command), "."),
+    data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
+  ];
+}
+
+let phonesAnswer = null;
+let drawnPhones = "";
+
+function drawPhones(moved = false) {
+  const {status, body} = phonesAnswer;
+  const data = JSON.parse(body);
+  const {failed} = disconnecting;
+  if (failed && status === 200 && !data.phones.some(phone => phone.name === failed)) {
+    Object.assign(disconnecting, {failed: "", problem: ""});
+    toast(failed + " is disconnected.");
+  }
+  draw(app, status === 200 ? phonesView(data) : [el("div", "head", heading("Phones")), el("p", "none", data.error)], moved);
+}
+
+function showPhones(answer, hash, moved) {
+  const drawing = answer.body + Math.floor(Date.now() / 60000);
+  shown = {key: hash};
+  phonesAnswer = answer;
+  if (moved && !disconnecting.isSent) Object.assign(disconnecting, {name: "", failed: "", problem: ""});
+  if (moved || drawing !== drawnPhones) drawPhones(moved);
+  drawnPhones = drawing;
+  finish(moved);
 }
 
 const md = markdownit({html: false, linkify: true}).disable("image");
@@ -1204,6 +1373,7 @@ async function load(hash, isOld) {
   isLoading = true;
   const here = pageRoute(hash);
   const isRunning = here.place === "running";
+  const isPhones = here.place === "phones";
   const moved = shown.key !== hash;
   if (moved && works) showPlaces(works, here);
   const isScan = isRunning && !document.hidden && (moved || needsScan || !isScanFresh());
@@ -1212,12 +1382,12 @@ async function load(hash, isOld) {
   if (here.place !== "documents") wantsDocuments = true;
   if (documents?.error && isStale(documents)) wantsDocuments = true;
   const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
-  const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null]);
+  const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null, isPhones && !document.hidden ? ask("phones") : null]);
   if (isOld()) {
     needsScan ||= isScan;
     return;
   }
-  const [{status, body}, programs] = answers;
+  const [{status, body}, programs, phones] = answers;
   if (status === 503 || programs?.status === 503) return pause();
   if (status !== 200) {
     showNotice(null);
@@ -1229,8 +1399,12 @@ async function load(hash, isOld) {
   if (wantsJump) openJump();
   wantsJump = false;
   document.body.dataset.place = here.place;
-  document.body.classList.toggle("shows-detail", isPicked(here) || isRunning);
-  document.body.classList.toggle("shows-list", !isPicked(here) && !isRunning);
+  document.body.classList.toggle("shows-detail", isPicked(here) || isRunning || isPhones);
+  document.body.classList.toggle("shows-list", !isPicked(here) && !isRunning && !isPhones);
+  if (isPhones) {
+    if (phones) showPhones(phones, hash, moved);
+    return;
+  }
   if (isRunning) {
     if (programs) showPrograms(programs, hash, moved);
     return;
