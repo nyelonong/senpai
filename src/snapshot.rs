@@ -50,7 +50,6 @@ pub struct StatusEntry {
     pub unstaged: Unstaged,
 }
 
-/// How the working tree differs from the index, as `git status` tells it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unstaged {
     No,

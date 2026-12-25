@@ -1,5 +1,4 @@
-//! Small random repositories, each committed once by plain Git and once by senpai.
-//! `SENPAI_TRIALS=0-2000 cargo test --profile fast --test black_box -- like_git` runs more of them.
+//! `SENPAI_TRIALS=0-2000 cargo test --profile fast --test black_box -- like_git` runs more of the random repositories.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,7 +46,6 @@ const HISTORIES: &[&str] = &[
 
 const SPARSE: &[&str] = &["", "", "", "git sparse-checkout set --cone d", "git sparse-checkout set --no-cone /a /d/", "git sparse-checkout set --no-cone '/*' '!/d/'"];
 
-/// Cases that went wrong once and are rare in the random ones.
 const FOUND: &[&str] = &[
     "fork 'echo other >> d/a'; git update-index --skip-worktree d/a; git merge -q --no-ff --no-commit other",
     "echo more >> d/a; git commit -qam more; git update-index --skip-worktree d/a; echo hidden >> d/a; git reset -q --soft HEAD~1",
@@ -61,7 +59,6 @@ const FOUND: &[&str] = &[
     "echo '* text=auto' > .gitattributes; echo '* text=auto' > rules; git add .; git commit -qm rules; ln -sf rules .gitattributes; printf '1\\r\\n' > +page",
 ];
 
-/// `$F` and `$G` are files, `$D` is a folder.
 const STEPS: &[&str] = &[
     "echo edit >> $F",
     "echo edit >> $F; git add $F",
@@ -199,6 +196,7 @@ fn bash(folder: &Path, part: &Path, script: &str) -> Run {
 /// Where senpai differs from `git add -A` on purpose:
 /// - A repository inside this one that Git does not track is on the page and not in the commit.
 /// - A new file outside a sparse checkout is on the page and in the commit.
+/// - A new file in the place of a folder with hidden files is refused, because the page cannot show that they go.
 /// - What `git status` hides is not on the page and stays as it is in the index: a file with the
 ///   skip-worktree or assume-unchanged flag that is a repository now, and a submodule under `diff.ignoreSubmodules all`.
 ///
@@ -287,8 +285,9 @@ fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Mutex<BTree
         return if is_refused && state(&ours, &part) == before { None } else { differs(&format!("a conflict or a file outside the review must stop it (unmerged {is_unmerged})\n{said}")) };
     }
 
-    // A new file in the place of a folder whose files are hidden by a sparse checkout.
-    if reviewed.stderr.contains("which is not part of the review") && state(&ours, &part) == before {
+    let hidden = bash(&ours, &part, "git ls-files -v | sed -n 's/^[Sa-z] //p'").stdout;
+    let is_hidden = |path: &str| reviewed.stderr.contains(&format!("the commit would also change {path}, which is not part of the review"));
+    if hidden.lines().any(is_hidden) && state(&ours, &part) == before {
         end("refused");
         return None;
     }
