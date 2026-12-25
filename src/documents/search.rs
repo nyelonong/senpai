@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::{find, home_names, is_only_in_cloud, open_real, title_in, Found, Listed};
+use super::{find, home_names, in_parts, is_only_in_cloud, open_real, title_in, Found, Listed};
 use crate::html::Visitor;
 use crate::json::{Object, Value};
 use crate::keys;
@@ -169,14 +169,18 @@ pub(crate) fn search(asked: &str, visitor: Visitor) -> Object {
     let _one = ONE_SEARCH_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let found = find();
     let (problems, Found { files, .. }) = (found.problems(), found);
-    let (mut hits, mut unsearched, mut bytes) = (Vec::new(), 0usize, Vec::new());
-    if let Some(query) = Query::new(asked) {
-        for Listed { path, home, .. } in &files {
-            match look_at(&query, path, home, visitor, &mut bytes) {
-                Looked::Hit(hit) => hits.push(hit),
-                Looked::Unsearched => unsearched += 1,
-                Looked::Without => {}
-            }
+    let looked = Query::new(asked).map(|query| {
+        in_parts(&files, |part| {
+            let mut bytes = Vec::new();
+            part.iter().map(|Listed { path, home, .. }| look_at(&query, path, home, visitor, &mut bytes)).collect()
+        })
+    });
+    let (mut hits, mut unsearched) = (Vec::new(), 0usize);
+    for looked in looked.unwrap_or_default() {
+        match looked {
+            Looked::Hit(hit) => hits.push(hit),
+            Looked::Unsearched => unsearched += 1,
+            Looked::Without => {}
         }
     }
     hits.sort_by(|a, b| a.place.cmp(&b.place).then_with(|| b.changed.cmp(&a.changed)).then_with(|| a.path.cmp(&b.path)));

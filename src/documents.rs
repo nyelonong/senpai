@@ -31,6 +31,9 @@ pub(crate) use search::search;
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
 const NONE_FOUND_ALIVE: Duration = Duration::from_secs(60);
+// With more threads macOS uses more CPU and does not answer sooner.
+const THREADS: usize = 3;
+const FOLDERS_AT_ONCE: usize = 256;
 const TITLE_BYTES: u64 = 4096;
 const MAX_ASKED: usize = 100;
 const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or its folder is not in the list.";
@@ -40,6 +43,19 @@ static FOUND: Mutex<Vec<(DocumentFolder, Instant, Vec<PathBuf>)>> = Mutex::new(V
 pub(crate) fn has_folders() -> bool {
     let folders = folders::read();
     !folders.listed.is_empty() || !folders.unread.is_empty()
+}
+
+/// A disk answers many reads at once, and a first look mostly waits for it.
+/// The answers keep the order of the items.
+fn in_parts<T: Sync, R: Send>(items: &[T], look: impl Fn(&[T]) -> Vec<R> + Sync) -> Vec<R> {
+    if items.len() < THREADS {
+        return look(items);
+    }
+    std::thread::scope(|scope| {
+        let look = &look;
+        let parts: Vec<_> = items.chunks(items.len().div_ceil(THREADS)).map(|part| scope.spawn(move || look(part))).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    })
 }
 
 fn is_skipped(name: &OsStr) -> bool {
@@ -184,18 +200,25 @@ fn walk(base: &Path, until: Option<Instant>, each: impl FnMut(&Path, &Seen) -> C
 }
 
 fn walk_for(is_kind: fn(&str) -> bool, base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
+    // A look with a limit is for the folder picker: macOS then asks a person
+    // about one protected folder at a time.
+    let at_once = if until.is_some() { 1 } else { FOLDERS_AT_ONCE };
     let mut next = vec![base.to_path_buf()];
-    while let Some(folder) = next.pop() {
-        let seen = match look_in(&folder, until, is_kind) {
-            Err(error) if folder == base || error.kind() == ErrorKind::TimedOut => return Err(error),
-            Err(_) => continue,
-            Ok(seen) if seen.is_worktree && folder != base => continue,
-            Ok(seen) => seen,
-        };
-        if each(&folder, &seen).is_break() {
-            break;
+    while !next.is_empty() {
+        let folders = next.split_off(next.len().saturating_sub(at_once));
+        let looked = in_parts(&folders, |part| part.iter().map(|folder| look_in(folder, until, is_kind)).collect());
+        for (folder, seen) in folders.iter().zip(looked) {
+            let seen = match seen {
+                Err(error) if folder == base || error.kind() == ErrorKind::TimedOut => return Err(error),
+                Err(_) => continue,
+                Ok(seen) if seen.is_worktree && folder != base => continue,
+                Ok(seen) => seen,
+            };
+            if each(folder, &seen).is_break() {
+                return Ok(());
+            }
+            next.extend(seen.folders.iter().filter(|name| !is_skipped(name)).map(|name| folder.join(name)));
         }
-        next.extend(seen.folders.iter().filter(|name| !is_skipped(name)).map(|name| folder.join(name)));
     }
     Ok(())
 }
@@ -306,15 +329,15 @@ fn title_in(start: &str) -> Option<String> {
     Some(title.trim().to_string()).filter(|title| !title.is_empty())
 }
 
-fn look_at(path: PathBuf, home: &Path, visitor: Visitor) -> Option<Document> {
-    let (file, about) = open_real(&path)?;
+fn look_at(listed: &Listed, visitor: Visitor) -> Option<Document> {
+    let (file, about) = open_real(&listed.path)?;
     let mut start = Vec::new();
     // The first read of a file that is only in iCloud downloads all of it.
     if !is_only_in_cloud(&about) {
         file.take(TITLE_BYTES).read_to_end(&mut start).ok()?;
     }
     let title = title_in(&String::from_utf8_lossy(&start)).filter(|title| visitor == Visitor::Computer || !keys::has_key(title));
-    Some(Document { path, home: home.to_path_buf(), title, changed: seconds_since_1970(&about).unwrap_or(0) })
+    Some(Document { path: listed.path.clone(), home: listed.home.clone(), title, changed: seconds_since_1970(&about).unwrap_or(0) })
 }
 
 fn last_names(path: &Path, count: usize) -> String {
@@ -497,7 +520,7 @@ pub(crate) fn list(visitor: Visitor, stopped_on_page: Option<Vec<String>>) -> Ob
     });
     let problems = found.problems();
     let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
-    let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
+    let mut documents: Vec<Document> = in_parts(&files, |part| part.iter().filter_map(|file| look_at(file, visitor)).collect());
     documents.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
     let homes: BTreeSet<&Path> = documents.iter().map(|document| document.home.as_path()).collect();
     let names = home_names(&homes);
@@ -562,6 +585,14 @@ mod tests {
         assert!(covers_all_of(&top, &folder, None));
         assert!(covers_all_of(&top, &folder, late), "it knows without a new search");
         fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn parts_keep_the_order_and_leave_nothing_out() {
+        for count in 0..20 {
+            let items: Vec<usize> = (0..count).collect();
+            assert_eq!(in_parts(&items, <[usize]>::to_vec), items);
+        }
     }
 
     #[test]
