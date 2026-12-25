@@ -8,6 +8,8 @@ use crate::html;
 use crate::json::Object;
 use crate::work_page::{is_markdown, Refusal};
 
+const MAX_TARGETS: usize = 200;
+
 fn can_be_target(name: &str) -> bool {
     is_markdown(name) || is_image(name)
 }
@@ -104,6 +106,9 @@ fn about(opened: Opened) -> Object {
 pub(crate) fn find(parts: &[&str], query: &str) -> Result<Object, Refusal> {
     let folders = folders::read();
     let note = open_address(&folders, parts, is_markdown)?.path;
+    if html::query_values(query, "path").chain(html::query_values(query, "note")).nth(MAX_TARGETS).is_some() {
+        return Err((400, format!("Ask for at most {MAX_TARGETS} links at a time.")));
+    }
     let open = |path: &Path| open_listed(&folders, path, can_be_target).map(about);
     let (mut paths, mut notes) = (Object::new(), Object::new());
     for asked in html::query_values(query, "path") {

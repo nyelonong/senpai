@@ -18,7 +18,7 @@ const SVG: &str = "image/svg+xml";
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
 
 static SVG_START: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)^\s*(?:<\?xml.*?\?>\s*)?(?:<!--.*?-->\s*|<!DOCTYPE svg[^>\[]*>\s*)*<svg(?=[\s>])[^>]*").expect("the start of an SVG compiles")
+    Regex::new(r"(?s)^\s*(?:<\?xml(?:(?!\?>).)*\?>\s*)?(?:<!--(?:(?!-->).)*-->\s*|<!DOCTYPE svg[^>\[]*>\s*)*<svg(?=[\s>])[^>]*").expect("the start of an SVG compiles")
 });
 static SVG_SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\s(width|height|viewBox)\s*=\s*["']([^"'%]*)["']"#).expect("the size of an SVG compiles"));
 
@@ -187,5 +187,12 @@ mod tests {
         for text in ["", "<svgx>", "<html><svg>", "# Cups\n<svg>", "<!DOCTYPE html><svg>", "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg>", "<script>"] {
             assert_eq!(look_at(text.as_bytes()), None, "{text}");
         }
+    }
+
+    #[test]
+    fn comments_without_an_svg_are_not_tried_in_every_order() {
+        let comments = "<!---->".repeat(500);
+        assert!(!SVG_START.is_match(&comments).expect("the search ends before the limit of the engine"));
+        assert!(SVG_START.is_match(&format!("{comments}<svg>")).unwrap());
     }
 }

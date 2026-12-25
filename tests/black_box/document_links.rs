@@ -9,6 +9,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_link_leads_to_a_listed_document", a_link_leads_to_a_listed_document),
     ("a_note_is_found_by_its_name_in_the_outer_listed_folder", a_note_is_found_by_its_name_in_the_outer_listed_folder),
     ("no_link_leads_out_of_the_listed_folders", no_link_leads_out_of_the_listed_folders),
+    ("a_way_through_an_outside_folder_does_not_tell_if_it_is_there", a_way_through_an_outside_folder_does_not_tell_if_it_is_there),
+    ("one_request_asks_for_a_limited_number_of_links", one_request_asks_for_a_limited_number_of_links),
     ("no_image_comes_from_outside_the_listed_folders", no_image_comes_from_outside_the_listed_folders),
     ("the_content_of_an_image_says_what_it_is", the_content_of_an_image_says_what_it_is),
     ("an_image_cannot_run_a_script_in_the_page", an_image_cannot_run_a_script_in_the_page),
@@ -135,6 +137,24 @@ fn no_link_leads_out_of_the_listed_folders() {
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(shop.links("notes/index.md", "path=../code/shop/docs/refund.md&path=../code/shop/docs/flow.png")["paths"], json!({}), "a folder that was stopped");
     shop.assert_refused("code/shop/docs/flow.png");
+}
+
+fn a_way_through_an_outside_folder_does_not_tell_if_it_is_there() {
+    let shop = Shop::new();
+    let paths = shop.links("notes/index.md", "path=../outside/../notes/till/cups.md&path=../gone/../notes/till/cups.md")["paths"].clone();
+    assert_eq!(paths["../outside/../notes/till/cups.md"], paths["../gone/../notes/till/cups.md"], "{paths}");
+    for (kind, name) in [("documents", "notes/index.md"), ("images", "notes/pics/cup.png")] {
+        let status = |folder: &str| shop.get(&format!("/api/{kind}{}/../{name}", shop.full(folder).display())).status;
+        assert_eq!(status("outside"), status("gone"), "{kind}");
+    }
+}
+
+fn one_request_asks_for_a_limited_number_of_links() {
+    let shop = Shop::new();
+    let ask = |count: usize| shop.get(&format!("/api/links{}?{}note=cups", shop.full("notes/index.md").display(), "path=till/cups.md&".repeat(count - 1)));
+    assert_eq!(ask(200).status, 200);
+    let answer = ask(201);
+    assert!(answer.status == 400 && answer.text().contains("at most 200 links"), "{} {}", answer.status, answer.text());
 }
 
 fn no_image_comes_from_outside_the_listed_folders() {

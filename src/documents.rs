@@ -5,7 +5,7 @@ use std::io::{Error, ErrorKind, Read};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -111,8 +111,22 @@ struct Opened {
     path: PathBuf,
 }
 
+/// Without the disk: a way through an outside folder would else tell that the
+/// folder is there.
+fn without_ways_up(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    plain
+}
+
 fn open_listed(folders: &Folders, asked: &Path, is_kind: fn(&str) -> bool) -> Option<Opened> {
-    let path = fs::canonicalize(asked).ok().filter(|path| path.to_str().is_some_and(is_kind))?;
+    let path = fs::canonicalize(without_ways_up(asked)).ok().filter(|path| path.to_str().is_some_and(is_kind))?;
     let (home, _) = homes_with(&folders.listed, &path).next()?;
     let (file, about) = open_real(&path)?;
     Some(Opened { file, about, home, path })
