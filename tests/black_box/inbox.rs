@@ -904,19 +904,21 @@ fn inbox_page_is_served() {
     let response = get(&inbox);
     assert_eq!(response.status, 200);
     let page = response.text();
-    assert!(page.contains("<title>Inbox · senpai</title>") && !page.contains("__SENPAI_"), "{page}");
+    assert!(page.contains("<title>senpai</title>") && !page.contains("__SENPAI_"), "{page}");
     let base_path = format!("/{}/", inbox.trim_end_matches('/').rsplit('/').next().expect("a token"));
-    for (name, path) in [("Work", format!("{base_path}work/")), ("Running", format!("{base_path}work/#/running")), ("Inbox", base_path.clone())] {
-        assert!(page.contains(&format!("href=\"{path}\"")) && page.contains(&format!(">{name}</a>")), "the menu opens {name}");
+    for (name, path) in [("For you", "#"), ("Running", "#/running")] {
+        assert!(page.contains(&format!("href=\"{path}\"><span>{name}</span></a>")), "the menu opens {name}");
     }
-    assert!(page.contains(r#""itemsUrl":"api/items""#), "{page}");
+    assert!(page.contains(&format!("const BASE = \"{base_path}\"")), "{page}");
+    let without_nonces = |page: &str| page.split("nonce=\"").map(|part| part.split_once('"').map_or(part, |(_, rest)| rest).to_string()).collect::<Vec<_>>();
+    assert_eq!(without_nonces(&page)[1..], without_nonces(&get(&format!("{inbox}work/")).text())[1..], "both addresses give one page");
     let policy = response.header("Content-Security-Policy").expect("a Content-Security-Policy");
     assert!(policy.contains("default-src 'none'"), "{policy}");
     let base = inbox.rsplitn(3, '/').nth(2).expect("a base URL");
     for path in ["/", "/wrong-token/", "/wrong-token/api/items", "/wrong-token/font/allo-latin-var.woff2"] {
         assert_eq!(get(&format!("{base}{path}")).status, 404, "{path}");
     }
-    assert!(page.contains(r#"src:url("font/allo-latin-var.woff2")"#), "the inbox loads the bundled font");
+    assert!(page.contains(&format!("src:url(\"{base_path}font/allo-latin-var.woff2\")")), "the inbox loads the bundled font");
     let font = get(&format!("{inbox}font/allo-latin-var.woff2"));
     assert_eq!(font.status, 200);
     assert_eq!(font.header("Content-Type"), Some("font/woff2"));

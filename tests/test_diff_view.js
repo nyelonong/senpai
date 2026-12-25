@@ -5,6 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios, markdownView} = require('../assets/review-diff.js');
 
+const {pageRoute, forYou, jumpHits} = require('../assets/rail.js');
+
 const line = (type, old_line, new_line, text = type) => ({type, old_line, new_line, text});
 
 test('context and unequal replacement blocks retain source row coordinates', () => {
@@ -1065,7 +1067,7 @@ test('a decision without an answer is maybe sent', async () => {
     el: () => ({value: ''}), say: text => said.push(text), postAction: async () => { throw new Error('lost'); }});
   vm.runInContext(pageOf('review-page.html').match(/async function sendDecision\(decision\) \{[\s\S]*?\n\}/)[0], context);
   assert.equal(await context.sendDecision('approve'), false);
-  assert.match(said[0], /maybe sent.*inbox/);
+  assert.match(said[0], /maybe sent.*For you/);
 });
 
 function fakeNode(tag, text, children) {
@@ -1081,7 +1083,7 @@ test('a stop that nobody confirmed can be tried again', async () => {
   const make = (tag, _, text, ...children) => { const node = fakeNode(tag, text, children); nodes.push(node); return node; };
   const context = vm.createContext({STOP_SECONDS: 5, stoppedPrograms: [], runningProblem: '', document: {body: {append() {}}}, app: {querySelectorAll: () => [], querySelector: () => null},
     el: make, button: (text, press) => { const node = make('button', '', text); node.press = press; return node; },
-    programName: program => program.name, stopText: () => '', alsoEnds: () => '', watchForRestart() {}, refresh: async () => {},
+    programName: program => program.name, stopText: () => '', alsoEnds: () => '', watchForRestart() {}, rescan: async () => {},
     send: async (action, body) => { sent.push({...body}); return answers.shift(); }});
   vm.runInContext(pageOf('work.html').match(/function askToStop\([\s\S]*?\n\}/)[0], context);
   context.askToStop({name: 'shop'}, {id: '40', name: 'server', kind: 'server'});
@@ -1125,7 +1127,7 @@ test('every page draws its greys without a warm tint', () => {
       }
     }
   }
-  for (const name of ['look.css', 'review-page.html', 'work.html', 'inbox.html']) {
+  for (const name of ['look.css', 'review-page.html', 'work.html']) {
     for (const [shade, red, blue] of pageOf(name).matchAll(/rgba?\((\d+)[ ,]+\d+[ ,]+(\d+)/g)) {
       assert.ok(Number(blue) >= Number(red), `${name} ${shade}`);
     }
@@ -1313,4 +1315,257 @@ test('a guide in the old format, or none, keeps the Diff and Guided tabs', () =>
   context.openLinkedGuide();
   assert.equal(state.reviewView, 'diff');
   assert.deepEqual(plain(context.reviewViews()), ['diff', 'guided']);
+});
+
+const shopTask = (id, group, more = {}) => ({id, name: 'Task ' + id, group, ...more});
+const shopData = {
+  waiting: 1,
+  items: [{id: 3, title: 'Which port?', kind: 'question', options: [], places: ['shop'], age: 130, key: 'k'}],
+  agents: [{state: 'asking', agent: 'claude', project: 'shop', minutes: 2, work: {id: 'shop', title: 'Shop'}, task: {id: 2, name: 'Task 2'}},
+    {state: 'working', agent: 'pi', project: 'shop', minutes: 1, work: null, task: null}],
+  works: [
+    {id: 'shop', title: 'Shop', state: 'active', over: false, goal: 'Sell cups',
+      tasks: [shopTask(1, 'you', {note: 'Pick a price'}), shopTask(2, 'doing'), shopTask(3, 'done', {next: 'Paint the cups'})]},
+    {id: 'old', title: 'Old shop', state: 'parked', over: false, tasks: [shopTask(1, 'you')]},
+    {id: 'bad', error: 'work.yaml cannot be read'},
+  ],
+};
+
+test('an address of the page names one place', () => {
+  assert.deepEqual(pageRoute(''), {place: 'you'});
+  assert.deepEqual(pageRoute('#'), {place: 'you'});
+  assert.deepEqual(pageRoute('#shop'), {place: 'work', work: 'shop', task: undefined});
+  assert.deepEqual(pageRoute('#shop/2'), {place: 'work', work: 'shop', task: '2'});
+  assert.deepEqual(pageRoute('#/you/shop/2'), {place: 'you', work: 'shop', task: '2'});
+  assert.deepEqual(pageRoute('#/item/3'), {place: 'you', item: '3'});
+  assert.equal(pageRoute('#/running').place, 'running');
+  assert.equal(pageRoute('#/constructor').place, 'you');
+});
+
+test('one list holds the items, the asking agents and the tasks of open works', () => {
+  const groups = forYou(shopData).map(group => [group.title, group.rows.map(row => [row.pick, row.sub])]);
+  assert.deepEqual(groups, [
+    ['An agent is waiting now', [['#/item/3', 'Question · shop'], ['#/you/shop/2', 'Needs you · shop · claude']]],
+    ['Shop', [['#/you/shop/1', 'Pick a price']]],
+  ]);
+  assert.deepEqual(forYou({items: [], agents: [], works: []}), []);
+  const [asked] = forYou({...shopData, agents: [], items: [{...shopData.items[0], places: ['/home/ada/cups', 'port 80']}]});
+  assert.equal(asked.rows[0].sub, 'Question · cups · port 80');
+});
+
+test('a jump finds names first and then the text', () => {
+  const to = (words, found) => jumpHits(shopData, words, found).map(hit => hit.to);
+  assert.deepEqual(to('shop'), ['#shop', '#old']);
+  assert.deepEqual(to('CUPS'), ['#shop', '#shop/3']);
+  assert.deepEqual(to('blue', [{work: 'shop', task: 2}]), ['#shop/2']);
+  assert.deepEqual(to('port'), ['#/item/3']);
+  assert.equal(to('').length, 8);
+  assert.deepEqual(to('nothing like this'), []);
+});
+
+function fakeShopPage(hash, isWide = true) {
+  const asked = [], opened = [];
+  const page = pageOf('work.html');
+  const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
+  const nodes = ['#/item/3', '#/you/shop/1'].map(pick => ({dataset: {pick}, scrollIntoView() {}}));
+  const context = vm.createContext({BASE: '/', JSON, Date, pageRoute, keyHeader: () => ({}), stoppedPrograms: [], WATCH_SCAN_SECONDS: 3, SCAN_SECONDS: 30,
+    location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
+    offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
+    document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null},
+    fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
+      answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
+    showPlaces() {}, mark() {}, draw() {}, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
+    showPrograms: () => opened.push('running'), showDetail: open => opened.push(open.item || open.task || open.place)});
+  vm.runInContext(part('const route = ', 'function showProblem(') + part('async function detailOf(', 'function showDetail('), context);
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  return {context, asked, opened, settle, run: code => vm.runInContext(code, context),
+    answerAll: async () => { while (asked.length) { asked.splice(0).forEach(({address, answer}) => answer(address.includes('works?') ? shopData : {})); await settle(); } }};
+}
+
+test('an answer for the address before the last one changes nothing', async () => {
+  const page = fakeShopPage('#shop/1');
+  page.context.refresh();
+  const [late] = page.asked.splice(0);
+  page.context.location.hash = '#shop/2';
+  late.answer(shopData);
+  await page.settle();
+  assert.deepEqual([page.opened, page.asked], [[], []]);
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['2']);
+  page.context.refresh();
+  page.context.location.hash = '#shop/3';
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['2', '3']);
+});
+
+test('a scan that comes too late is asked again', async () => {
+  const page = fakeShopPage('#/running');
+  page.run('shown = {key: "#/running"}');
+  page.context.refresh();
+  const [works, scan] = page.asked.splice(0);
+  assert.equal(scan.address, '/api/running');
+  page.context.refresh();
+  scan.answer({projects: []});
+  works.answer(shopData);
+  await page.settle();
+  await page.answerAll();
+  assert.deepEqual(page.opened, []);
+  page.context.refresh();
+  assert.ok(page.asked.some(({address}) => address === '/api/running'));
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['running']);
+});
+
+test('only a lost answer says that the service stopped', async () => {
+  const page = fakeShopPage('#shop/1');
+  const lost = page.context.refresh();
+  page.asked.splice(0)[0].lost();
+  await lost;
+  assert.equal(page.context.offline.hidden, false);
+  page.context.refresh();
+  await page.answerAll();
+  assert.equal(page.context.offline.hidden, true);
+  page.context.draw = () => { throw new TypeError('a mistake in the page'); };
+  const broken = page.context.refresh();
+  page.asked.splice(0)[0].answer(shopData);
+  await assert.rejects(broken, /a mistake in the page/);
+  assert.equal(page.context.offline.hidden, true);
+});
+
+test('the address of the jump opens it above the first item', async () => {
+  const page = fakeShopPage('#/jump');
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['jump', '3']);
+  assert.equal(page.context.location.hash, '');
+});
+
+test('the item that is open stays open when another one comes first', async () => {
+  const page = fakeShopPage('');
+  page.run('shown = {key: "", pick: "#/you/shop/1"}');
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['1']);
+  page.run('shown = {key: "", pick: "#/item/2"}');
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['1', '3']);
+});
+
+test('j and k reach every row, also when two rows open the same task', () => {
+  const page = pageOf('work.html');
+  const picks = ['#shop/3', '#shop/1', '#shop/3', '#shop/2'];
+  let on = picks[0];
+  const nodes = picks.map(pick => ({dataset: {pick}, offsetParent: {}, scrollIntoView() {}}));
+  let press;
+  const context = vm.createContext({pageRoute, isPicked: here => Boolean(here.item || here.task), isRunningShown: () => false, held: [], location: {}, openJump() {},
+    mark: pick => { on = pick; }, list: {querySelectorAll: () => nodes, querySelector: () => nodes.find(node => node.dataset.pick === on)},
+    document: {querySelector: () => null, addEventListener: (_, handler) => { press = handler; }}});
+  vm.runInContext(page.match(/document\.addEventListener\("keydown"[\s\S]*?\n\}\);/)[0], context);
+  const go = key => { press({key, target: {tagName: 'BODY'}}); return context.location.hash; };
+  assert.deepEqual([go('j'), go('j'), go('j'), go('k')], ['#shop/1', '#shop/2', '#shop/2', '#shop/1']);
+  context.held = [{}];
+  assert.equal(go('j'), '#shop/1', 'a question that just replaced another is not left by a letter');
+});
+
+test('works that cannot be read hide no item, and the page says so once', async () => {
+  const page = fakeShopPage('');
+  const broken = {...shopData, works: [], agents: [], error: 'work: Permission denied'};
+  for (let i = 0; i < 2; i++) {
+    page.context.refresh();
+    page.asked.splice(0)[0].answer(broken);
+    await page.settle();
+  }
+  assert.deepEqual(page.opened, ['3', '3']);
+  assert.equal(page.context.offline.hidden, false);
+  assert.deepEqual(page.context.offline.said, ['Works, tasks or agents can be missing here: work: Permission denied']);
+  page.context.refresh();
+  await page.answerAll();
+  assert.equal(page.context.offline.hidden, true);
+});
+
+test('a hidden page asks by the time since the last request, and says that it is hidden', () => {
+  const page = fakeShopPage('');
+  let now = 1000000;
+  page.context.Date = class extends Date { static now() { return now; } };
+  page.run(pageOf('work.html').match(/const HIDDEN_SECONDS = [\s\S]*?const isDue = .*\n/)[0]);
+  const isDue = () => page.run('isDue()');
+  page.context.refresh();
+  assert.equal(isDue(), true, 'a visible page asks each time');
+  page.context.document.hidden = true;
+  assert.equal(isDue(), true, 'a page that was just hidden says so soon');
+  page.context.refresh();
+  assert.deepEqual(page.asked.map(({address}) => address), ['/api/works?page=visible', '/api/works?page=hidden']);
+  now += 14000;
+  assert.equal(isDue(), false);
+  now += 1000;
+  assert.equal(isDue(), true);
+  page.context.refresh();
+  now += 60000;
+  assert.equal(isDue(), true, 'a browser that slows the timers down loses no turn');
+});
+
+test('an item that opened by itself takes no press at first', () => {
+  const nodes = [{}, {}], timers = [];
+  const context = vm.createContext({pageRoute, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, drawDiagram() {},
+    setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
+  const page = pageOf('work.html');
+  const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
+  vm.runInContext('let shown = {pick: "#/item/1", body: "item 1"};' + part('const isPicked = ', 'function opened(') + part('function showDetail(', 'let isFirst = '), context);
+  const show = (hash, item, moved, body = 'item ' + item) => context.showDetail({place: 'you', item}, {body, parts: () => []}, {hash, moved});
+  const isHeld = () => nodes.map(node => Boolean(node.inert));
+  show('', '2', true);
+  assert.deepEqual(isHeld(), [true, true], 'the next item after an answer');
+  assert.ok(timers.at(-1).ms >= 600);
+  show('#/item/2', '2', true);
+  assert.deepEqual(isHeld(), [false, false], 'a person opened it');
+  show('#/item/3', '3', true);
+  assert.deepEqual(isHeld(), [false, false], 'a person opened another one');
+  show('', '4', true);
+  show('', '5', false);
+  timers[0].run();
+  timers[1].run();
+  assert.deepEqual(isHeld(), [true, true], 'the item before was withdrawn, and its timer frees nothing');
+  timers.at(-1).run();
+  assert.deepEqual(isHeld(), [false, false]);
+  show('', '5', false);
+  assert.deepEqual(isHeld(), [false, false], 'an update of the same item');
+  show('#/item/5', '5', true);
+  show('#/item/5', '5', false, 'item 5 of a new service');
+  assert.deepEqual(isHeld(), [true, true], 'another question with the same number');
+});
+
+test('a review reports itself only while its rail has room', async () => {
+  const page = pageOf('review-page.html');
+  const code = page.slice(page.indexOf('const RAIL_SECONDS = '), page.indexOf('el("approve").addEventListener("click", approve);'));
+  const run = hasRoom => {
+    const asked = [], on = {};
+    const listen = target => ({addEventListener: (name, act) => { on[target + ' ' + name] = act; }});
+    const room = {matches: hasRoom, ...listen('room')};
+    const document = {hidden: false, ...listen('document')};
+    const context = vm.createContext({rail: {}, keyHeader: () => ({}), matchMedia: () => room, document,
+      fetch: async address => { asked.push(address); return {ok: false}; },
+      setTimeout: act => act(), setInterval: (act, ms) => { on.tick = act; on.every = ms; }});
+    vm.runInContext(code, context);
+    return {asked, on, room, document, leave: context.leaveRail};
+  };
+  const narrow = run(false);
+  narrow.on.tick();
+  narrow.on['document visibilitychange']();
+  narrow.leave();
+  assert.deepEqual(narrow.asked, []);
+  const wide = run(true);
+  assert.equal(wide.on.every, 60000);
+  wide.on.tick();
+  wide.document.hidden = true;
+  wide.on['document visibilitychange']();
+  assert.deepEqual(wide.asked.splice(0), ['/api/works?page=review', '/api/works?page=review', '/api/works?page=hidden']);
+  wide.room.matches = false;
+  wide.on['room change']();
+  wide.on.tick();
+  wide.leave();
+  assert.deepEqual(wide.asked, ['/api/closed']);
 });

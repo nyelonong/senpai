@@ -69,8 +69,9 @@ senpai work set shop-checkout --goal "A buyer can pay by card or transfer"
 - When `close` asks questions, get each `--answer` from the user or from a check that you ran.
   Never guess one.
 
-`senpai open` shows the works, tasks and sketches to the user. Run it once: an open page
-updates itself. When the user asks for the address again, `HTML_REVIEW_NO_BROWSER=1 senpai open`
+`senpai open` shows one page to the user: **For you** with the waiting reviews, questions and tasks,
+then the works with their sketches, and the running programs. Run it once: an open page updates
+itself. When the user asks for the address again, `HTML_REVIEW_NO_BROWSER=1 senpai open`
 prints it and opens nothing. When the answer has an `address`, tell the user that one: it stays the
 same, and `url` only signs a browser in, once. `senpai address` sets such an address up on macOS.
 It adds a service to the user's system, so run it only when the user asks for it.
@@ -479,7 +480,8 @@ approval. Range and pull request reviews need the bundled HTML reviewer.
 The bundled HTML reviewer puts every review in one local inbox that `senpai`
 starts on demand; the client still blocks and returns the same result. An
 interrupted, timed-out or killed client withdraws its item, and a stopped or
-crashed inbox fails the review closed (exit 2). `senpai inbox` reopens the page;
+crashed inbox fails the review closed (exit 2). `senpai inbox` reopens the page, where the
+review waits under **For you**;
 `SENPAI_INBOX=0` gives a review its own one-off page instead. Inside Tern, a new
 review opens the page in a browser block beside the agent's pane; inside Rex,
 a split there shows the page through terminal-browser, or `senpai tui` without it; `SENPAI_SURFACE=browser` keeps the browser.

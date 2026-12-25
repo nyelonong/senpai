@@ -169,7 +169,7 @@ fn a_phone_without_a_code_sees_nothing() {
         let page = phones.get(cookie, "/");
         assert_eq!(page.status, 200);
         assert!(page.text().contains("Add this phone") && !page.text().contains("id=\"app\""), "{}", page.text());
-        for path in ["/api/works", "/inbox/api/items", "/api/running", "/inbox/api/works/build-with-ai/1"] {
+        for path in ["/api/works", "/api/find/cups", "/inbox/api/items", "/api/running", "/inbox/api/works/build-with-ai/1"] {
             let refused = phones.get(cookie, path);
             assert_eq!(refused.status, 401, "{path}");
             assert!(!refused.text().contains("Build with AI"));
@@ -277,7 +277,7 @@ fn a_phone_can_only_look() {
     assert_eq!(phones.get(&cookie, "/inbox/api/items").json()["items"][0]["url"], json!(path));
     assert!(phones.get(&cookie, "/inbox/").text().contains("<html lang=\"en\" data-phone>"));
     let page = phones.get(&cookie, &path);
-    assert!(page.status == 200 && page.text().contains("data-phone") && page.text().contains("<nav class=\"top\""), "{}", page.text());
+    assert!(page.status == 200 && page.text().contains("data-phone") && page.text().contains("<nav class=\"rail\""), "{}", page.text());
     assert!(phones.get(&cookie, &format!("{path}api/doc")).text().contains("Sell cups."));
     assert_eq!(phones.get("", &format!("{path}api/doc")).status, 401, "the address of a review is not enough");
 
@@ -309,14 +309,17 @@ fn a_look_from_a_phone_changes_nothing_on_the_computer() {
     for opener in ["open", "xdg-open"] {
         script(&bin.join(opener), "#!/bin/sh\n");
     }
-    assert_eq!(phones.get(&cookie, "/api/open").status, 204);
+    let look = || ["visible", "hidden", "review"].map(|state| assert_eq!(phones.get(&cookie, &format!("/api/works?page={state}")).status, 200));
+    look();
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let open = || run(phones.service.desk.command(&["open"]).env(NO_BROWSER_ENV, "0").env("PATH", &path)).stderr;
     assert_eq!(open(), "", "a page on a phone is not the page on the computer");
     assert_eq!(phones.get(&cookie, "/api/closed").status, 204);
     assert!(open().contains("already open"), "and it does not close that one");
 
-    assert_eq!(phones.get(&cookie, "/inbox/api/items").status, 200);
+    let key = phones.service.sign_in();
+    assert_eq!(phones.service.get("/api/closed", Some(&key)).status, 204);
+    look();
     let desk = &phones.service.desk;
     let (note, opened) = (desk.tmp.path().join("plan.md"), desk.tmp.path().join("opened"));
     write(&note, "# Plan\n");

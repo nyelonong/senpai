@@ -44,8 +44,9 @@ const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
 const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
+const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
-pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
@@ -59,7 +60,7 @@ const FONTS: [(&str, &[u8]); 5] = [
     ("allo-latin-var.woff2", include_bytes!("../assets/fonts/allo-latin-var.woff2")),
 ];
 pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
-    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_SEND__", SEND).replace("__SENPAI_BASE__", asset_base)
+    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_SEND__", SEND).replace("__SENPAI_RAIL__", RAIL).replace("__SENPAI_BASE__", asset_base)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,10 +91,17 @@ impl Visitor {
     }
 }
 
-pub(crate) fn menu(work: &str, inbox: &str) -> String {
+pub(crate) fn menu(base: &str) -> String {
+    let link = |place: &str, hash: &str, name: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"><span>{name}</span></a>");
     format!(
-        "<nav class=\"top\" aria-label=\"Pages\"><b>senpai</b><a href=\"{work}\">Work</a><a href=\"{work}#/running\">Running</a><a href=\"{inbox}\">Inbox</a></nav>"
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}<div id=\"rail-works\"></div></nav>",
+        link("you", "", "For you"),
+        link("running", "/running", "Running"),
     )
+}
+
+pub(crate) fn review_menu() -> String {
+    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/"))
 }
 
 /// A bundled font by file name, for other pages served by senpai.
@@ -1228,7 +1236,7 @@ pub(crate) fn withdraw_url(path: Option<&[u8]>) {
     }
 }
 
-pub(crate) fn open_browser(url: &str) {
+pub(crate) fn start_browser(url: &str) -> Option<std::process::Child> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let spawned = std::process::Command::new(opener)
         .arg(url)
@@ -1236,12 +1244,18 @@ pub(crate) fn open_browser(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    match spawned {
-        Ok(mut child) => {
-            thread::spawn(move || child.wait());
-        }
-        Err(error) => crate::diag::write(&format!("{PRODUCER}: unable to open a browser ({error}); open the URL above\n")),
+    spawned
+        .inspect_err(|error| crate::diag::write(&format!("{PRODUCER}: unable to open a browser ({error}); open the URL above\n")))
+        .ok()
+}
+
+pub(crate) fn open_browser(url: &str) -> bool {
+    let started = start_browser(url);
+    let is_started = started.is_some();
+    if let Some(mut child) = started {
+        thread::spawn(move || child.wait());
     }
+    is_started
 }
 
 pub(crate) fn env_flag_enabled(name: &str) -> bool {

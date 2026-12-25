@@ -22,23 +22,41 @@ pub(crate) fn url(inbox: &str) -> String {
     format!("{inbox}work/")
 }
 
-pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, inbox_path: &str, visitor: html::Visitor) {
+pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: html::Visitor) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("", inbox_path)).replace("__SENPAI_INBOX__", inbox_path).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn serve_works(request: tiny_http::Request, waiting: usize) {
+pub(crate) fn serve_works(request: tiny_http::Request, items: Value) {
+    let waiting = items.as_array().map_or(0, |items| items.len());
+    let works = root().and_then(|root| {
+        let shown = |id: String| {
+            let shown = Work::read(&root, &id).and_then(|work| work_value(&work));
+            Value::Object(shown.unwrap_or_else(|error| Object::new().with("id", id).with("error", error)))
+        };
+        Ok(work_ids(&root)?.into_iter().map(shown).collect::<Vec<_>>())
+    });
+    let agents = root().and_then(|root| agents::list(&root));
+    let error = works.as_ref().err().or(agents.as_ref().err()).cloned();
+    let mut answer = Object::new().with("works", works.unwrap_or_default()).with("agents", agents.unwrap_or_default());
+    if let Some(error) = error {
+        answer.insert("error", error.into());
+    }
+    reply(request, Ok(answer.with("waiting", waiting).with("items", items)), 500);
+}
+
+pub(crate) fn serve_find(request: tiny_http::Request, words: &str) {
+    let words = html::percent_decode(words).trim().to_lowercase();
     let answer = root().and_then(|root| {
-        let works = work_ids(&root)?
-            .into_iter()
-            .map(|id| {
-                let shown = Work::read(&root, &id).and_then(|work| work_value(&work));
-                Value::Object(shown.unwrap_or_else(|error| Object::new().with("id", id).with("error", error)))
-            })
-            .collect::<Vec<_>>();
-        Ok(Object::new().with("works", works).with("agents", agents::list(&root)?).with("waiting", waiting))
+        let mut tasks = Vec::new();
+        for work in work_ids(&root)?.iter().filter_map(|id| Work::read(&root, id).ok()).filter(|_| !words.is_empty()) {
+            let has_words = |id: &u32| fs::read(work.sketch(*id)).is_ok_and(|text| String::from_utf8_lossy(&text).to_lowercase().contains(&words));
+            let found = work.ids().unwrap_or_default().into_iter().filter(has_words);
+            tasks.extend(found.map(|id| Value::Object(Object::new().with("work", work.id.as_str()).with("task", id))));
+        }
+        Ok(Object::new().with("tasks", tasks))
     });
     reply(request, answer, 500);
 }
