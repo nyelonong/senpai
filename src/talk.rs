@@ -15,6 +15,7 @@ const MAX_QUESTIONS: usize = 200;
 /// A page that went away keeps its thread until the request ends.
 const HOLD: Duration = Duration::from_secs(300);
 const KEPT_ENDS: usize = 50;
+const KEPT_BYTES: usize = 4 << 20;
 
 pub(crate) type Refusal = (u16, String);
 
@@ -70,22 +71,30 @@ pub(crate) enum Heard {
 
 /// What the pages of the last reviews showed at the end. A page that nobody
 /// looked at then asks later, and an agent that was told "the person has your
-/// answer" must be right.
+/// answer" must be right. The oldest go first, and the newest always stays.
 #[derive(Default)]
-pub(crate) struct Ends(Mutex<Vec<(String, Object)>>);
+pub(crate) struct Ends(Mutex<Vec<End>>);
+
+struct End {
+    token: String,
+    last: Object,
+    bytes: usize,
+}
 
 impl Ends {
     pub(crate) fn add(&self, token: &str, talk: &Talk) {
         let last = talk.page_value(None);
+        let bytes = json::dumps(&Value::Object(last.clone()), json::COMPACT).len();
         let mut ends = self.0.lock().expect("ends");
-        ends.push((token.into(), last));
-        let old = ends.len().saturating_sub(KEPT_ENDS);
-        ends.drain(..old);
+        ends.push(End { token: token.into(), last, bytes });
+        while ends.len() > 1 && (ends.len() > KEPT_ENDS || ends.iter().map(|end| end.bytes).sum::<usize>() > KEPT_BYTES) {
+            ends.remove(0);
+        }
     }
 
     pub(crate) fn of(&self, token: &str) -> Option<Object> {
         let ends = self.0.lock().expect("ends");
-        ends.iter().find(|(own, _)| constant_time_eq(own, token)).map(|(_, last)| last.clone())
+        ends.iter().find(|end| constant_time_eq(&end.token, token)).map(|end| end.last.clone())
     }
 }
 
@@ -356,6 +365,29 @@ impl Talk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_reviews_of_the_past_make_room() {
+        let ends = Ends::default();
+        let is_kept = |name: &str| ends.of(name).is_some();
+        let long = "n".repeat(MAX_TEXT);
+        for name in ["first", "second", "third"] {
+            let talk = Talk::new(Some("key".into()), &Value::Null);
+            talk.listen().unwrap();
+            for number in 1..=90 {
+                let sent = json::dumps(&Value::Object(Object::new().with("id", format!("q{number}")).with("text", long.as_str()).with("about", Object::new().with("scope", "review"))), json::COMPACT);
+                talk.ask(sent.as_bytes(), |_| Err("no line".into())).unwrap();
+            }
+            talk.end(&"approve".into());
+            ends.add(name, &talk);
+            assert!(is_kept(name), "the newest one stays");
+        }
+        assert_eq!(["first", "second", "third"].map(is_kept), [false, true, true]);
+        for _ in 0..KEPT_ENDS {
+            ends.add("short", &Talk::new(None, &Value::Null));
+        }
+        assert!(!is_kept("third"));
+    }
 
     #[test]
     fn nobody_answers_after_the_end() {
