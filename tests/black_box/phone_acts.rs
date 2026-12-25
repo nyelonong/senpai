@@ -25,6 +25,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_answers_the_question_that_it_shows", a_phone_answers_the_question_that_it_shows),
     ("a_phone_answers_a_task_with_face_id", a_phone_answers_a_task_with_face_id),
     ("a_phone_asks_for_programs_with_face_id", a_phone_asks_for_programs_with_face_id),
+    ("a_phone_asks_about_a_review_with_face_id", a_phone_asks_about_a_review_with_face_id),
+    ("a_phone_removed_while_it_waits_for_an_answer_gets_none", a_phone_removed_while_it_waits_for_an_answer_gets_none),
 ];
 
 const SPKI_P256: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
@@ -465,4 +467,72 @@ fn a_phone_asks_for_programs_with_face_id() {
         assert!(known.status != 403 && known.status != 204, "the request came through: {} {}", known.status, known.text());
         assert_eq!(phone.act(&phones, &path, "{}").status, 400, "{action}");
     }
+}
+
+/// A review whose agent takes questions, and the agent that waits for one.
+fn review_that_takes_questions(phones: &Phones, phone: &FaceId) -> (Child, Child, String) {
+    let desk = &phones.service.desk;
+    let plan = desk.tmp.path().join("plans/plan.md");
+    write(&plan, "# Plan\n\nSell cups.\n");
+    let folder = desk.tmp.path().join("recovery");
+    let started = |args: &[&str]| spawn(desk.command(args).env(INBOX_ENV, "1").env(NO_BROWSER_ENV, "1").env(REVIEWER_ENV, "html"));
+    let folder = folder.to_str().unwrap();
+    let review = started(&["review-doc", "--criterion", "clear", "--doc", plan.to_str().unwrap(), "--recovery-dir", folder]);
+    let agent = started(&["answer", "--recovery-dir", folder]);
+    let key = phones.service.sign_in();
+    let path = wait_for(10.0, "the review", || {
+        phones.service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    wait_for(10.0, "the agent", || (questions(phones, phone, &path)["listens"] == json!(true)).then_some(()));
+    (review, agent, path)
+}
+
+fn questions(phones: &Phones, phone: &FaceId, path: &str) -> Value {
+    phones.get(&phone.cookie, &format!("{path}api/questions")).json()
+}
+
+fn a_phone_asks_about_a_review_with_face_id() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let without_face_id = phones.add_without_face_id("tablet");
+    let (review, agent, path) = review_that_takes_questions(&phones, &phone);
+    let state = || questions(&phones, &phone, &path);
+
+    let ask = json!({"id": "a", "text": "Which cups?", "about": {"scope": "review"}}).to_string();
+    let address = format!("{path}api/ask");
+    for cookie in [&phone.cookie, &without_face_id] {
+        assert_eq!(phones.call(cookie, "POST", &address, &ask).status, 403);
+    }
+    let proof = Answer::from(&phones).sign(&phone.key, &phone.nonce(&phones), &address, "{}");
+    assert_eq!(phone.send(&phones, &address, &ask, &proof).status, 403, "Face ID was for another text");
+    assert_eq!(state()["questions"], json!([]));
+    let sent = phone.act(&phones, &address, &ask);
+    assert_eq!(sent.status, 200, "{}", sent.text());
+    let heard = finish(agent, 15);
+    assert_eq!(heard.json()["question"]["text"], json!("Which cups?"), "{heard:?}");
+    assert_eq!(phones.call(&phone.cookie, "POST", &format!("{path}api/take-back"), r#"{"number":1}"#).status, 403);
+    assert_eq!(phone.act(&phones, &format!("{path}api/take-back"), r#"{"number":1}"#).status, 200);
+    assert_eq!(state()["questions"], json!([]));
+    stop(review);
+    wait_for(10.0, "the end", || (state()["ended"] == json!("stopped")).then_some(()));
+    let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie), (UNLOCKED, "wrong")];
+    let locked = phones.call_as(&headers, "GET", &format!("{path}api/questions"), "");
+    assert!(locked.status == 423 && !locked.text().contains("stopped"), "{}", locked.text());
+}
+
+fn a_phone_removed_while_it_waits_for_an_answer_gets_none() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "lost", 7);
+    let (review, agent, path) = review_that_takes_questions(&phones, &phone);
+    let seen = questions(&phones, &phone, &path)["revision"].to_string();
+    let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie)];
+    let answer = phones.call_slowly(&headers, "GET", &format!("{path}api/questions?seen={seen}"), "", || {
+        remove_during_the_request(&phones, "lost");
+        let computer = &phones.service;
+        let ask = json!({"id": "a", "text": "Which cups?", "about": {"scope": "review"}}).to_string();
+        assert_eq!(computer.call("POST", &computer.host(), &format!("{path}api/ask"), None, &[], &ask).status, 200);
+    });
+    assert!(answer.status == 401 && !answer.text().contains("cups"), "{}", answer.text());
+    finish(agent, 15);
+    stop(review);
 }

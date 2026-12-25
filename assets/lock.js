@@ -138,21 +138,21 @@ const lock = (() => {
 
   const opened = () => new Promise(go => isShut() ? readers.push(go) : go());
 
-  async function read(url, limit) {
-    if (isShut()) return (await readWhenOpen(url, limit)).clone();
+  async function read(url, limit, until) {
+    if (isShut()) return (await readWhenOpen(url, limit, until)).clone();
     const sent = key;
-    const signal = limit ? AbortSignal.timeout(limit) : null;
+    const signal = limit ? AbortSignal.timeout(limit) : until;
     const answer = await fetch(url, {cache: "no-store", headers: header(), signal});
     if (answer.status === 401) location.reload();
     if (answer.status !== 423) return answer;
     if (sent === key) shut();
-    return read(url, limit);
+    return read(url, limit, until);
   }
 
-  function readWhenOpen(url, limit) {
+  function readWhenOpen(url, limit, until) {
     if (!waiting.has(url)) waiting.set(url, opened().then(() => {
       waiting.delete(url);
-      return read(url, limit);
+      return read(url, limit, until);
     }));
     return waiting.get(url);
   }

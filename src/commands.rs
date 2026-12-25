@@ -44,7 +44,9 @@ impl Launcher for ProcessLauncher<'_> {
     fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>> {
         let timed_out = if flag == "--review-doc" { DOCUMENT_TIMED_OUT } else { REVIEW_TIMED_OUT };
         let url_file = recovery.as_ref().map(|r| r.url_file());
-        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir, rex_block: self.rex_block };
+        let takes_questions = launcher == HTML_REVIEWER && crate::inbox::enabled();
+        let answer_key_file = recovery.as_ref().filter(|_| takes_questions).map(|r| r.create_answer_key()).transpose()?;
+        let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, answer_key_file, screenshot_dir, rex_block: self.rex_block };
         match recovery {
             Some(recovery) => reviewer::run_reviewer(&launch, |pid, argv| recovery.reviewer_started(pid, argv)),
             None => reviewer::run_reviewer(&launch, |_, _| Ok(())),
