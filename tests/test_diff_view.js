@@ -1723,7 +1723,7 @@ function fakeShopPage(hash, isWide = true) {
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
     list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
-    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
+    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readLinks: async () => ({key: ''}),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
     showPlaces() {}, mark() {}, draw() {}, hasDraft: () => false, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
@@ -2015,7 +2015,7 @@ test('a hidden page asks by the time since the last request, and says that it is
 
 test('an item that opened by itself takes no press at first', () => {
   const nodes = [{}, {}], timers = [];
-  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
+  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showPlace() {}, showSought() {}, drawDiagram() {},
     setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
@@ -2606,9 +2606,9 @@ function foldersPage({sources, stopped = [], unread = [], documents = 3, phones 
 const cellsIn = nodes => plain(all(nodes, node => node.tag === 'tr').slice(1).map(row => row.children.map(cell => textOf(cell))));
 
 test('no two scripts of a page declare the same name', () => {
-  for (const [name, count] of [['work.html', 5], ['review-page.html', 3]]) {
+  for (const [name, count] of [['work.html', 6], ['review-page.html', 3]]) {
     const page = pageOf(name);
-    const parts = ['send.js', 'lock.js', 'rail.js', 'find.js', 'folders.js'].filter(part => page.includes('\n__SENPAI_' + (part === 'lock.js' ? 'LOCK_SCRIPT' : part.slice(0, -3).toUpperCase()) + '__'));
+    const parts = ['send.js', 'lock.js', 'rail.js', 'find.js', 'folders.js', 'links.js'].filter(part => page.includes('\n__SENPAI_' + (part === 'lock.js' ? 'LOCK_SCRIPT' : part.slice(0, -3).toUpperCase()) + '__'));
     assert.equal(parts.length, count);
     const names = [...parts.map(pageOf), page].flatMap(script => [...script.matchAll(/^(?:(?:async )?function|const|let) (\w+)/gm)].map(([, name]) => name));
     assert.deepEqual(names.filter((name, at) => names.indexOf(name) !== at), [], name);
@@ -2758,4 +2758,88 @@ test('a search says what it did not show', () => {
   assert.deepEqual(hitsNote(found(50, 80), true), ['These are the first 50 of 80. Add a word to find the others.']);
   assert.deepEqual(hitsNote(found(0, 0, 1)), ['No document has these words.', '1 document is larger than 1 MB or only in iCloud, so its text was not searched.']);
   assert.match(hitsNote(found(1, 1, 3))[0], /^3 documents are .* their text/);
+});
+
+function linksPage(text, files = {}) {
+  const lines = [], node = (tag, className, ...children) => ({tag, className, dataset: {}, classList: {add() {}}, children: children.filter(child => child !== null && child !== '')});
+  const page = pageOf('work.html');
+  const context = vm.createContext({URL, location: {hash: ''}, document: {addEventListener() {}}, markdownit: require('../assets/vendor/markdown-it.min.js'), md: {renderer: {rules: {}}},
+    decoded: text => { try { return decodeURIComponent(text); } catch { return text; } }, folder: path => path.split('/').pop(), el: node,
+    link: (className, href, ...children) => ({...node('a', className, ...children), href}), outside: anchor => ({...anchor, target: '_blank', rel: 'noopener noreferrer'}),
+    ask: async address => { lines.push(address); return {status: files.status || 200, body: JSON.stringify({paths: files.paths || {}, notes: files.notes || {}})}; }});
+  vm.runInContext(page.match(/const documentAddress = .*\n/)[0] + page.match(/const isMarkdown = .*\n/)[0] + page.match(/function splitProperties\([\s\S]*?\n\}/)[0] + pageOf('links.js'), context);
+  return {asked: lines, context, read: () => context.readLinks('/home/ada/a b.md', {text, path: '/home/ada/a b.md'})};
+}
+
+test('the page asks where each target of a document leads, once and never for an address outside', async () => {
+  const text = '# Cups\n\n[a](b%20c.md#x) [again](<b c.md?raw>) [top](#cups) ![p](../p.png) ![](https://shop.example/l.png) [w](//shop.example) [m](mailto:a@shop.example)\n\n'
+    + '`[[no]]` [[1]](https://shop.example) [[Mugs|the mugs]] [[Mugs#Big]] [[#Cups]] ![[cup.png|80]] [[]] [[|x]]\n\n```\n[[code]]\n```\n\n| a |\n|---|\n| [[Pots\\|pots]] |\n';
+  const {asked, read} = linksPage(text);
+  await read();
+  assert.deepEqual(asked, ['links/home/ada/a%20b.md?path=b%2520c.md&path=..%2Fp.png&note=Mugs&note=cup.png&note=Pots']);
+  const plainText = linksPage('Only words, notes.md and https://shop.example\n');
+  await plainText.read();
+  assert.deepEqual(plainText.asked, [], 'a document without a link costs no question');
+});
+
+test('only a listed document and an address outside are links', async () => {
+  const files = {paths: {'b.md': {path: '/home/ada/#b?.md'}, 'p.png': {path: '/home/ada/p.png', isImage: true}, 'a%20b.md': {path: '/home/ada/a b.md'}}, notes: {Mugs: {path: '/home/ada/mugs.md'}}};
+  const {context, read} = linksPage('# Cups\n\n## Big cups\n\n[b](b.md) [[Mugs]]', files);
+  const {env} = await read();
+  const place = (address, kind = 'path') => {
+    const {tag, href, target, rel, dataset} = context.placeLink(kind === 'path' ? context.targetOf(address) : {path: address, heading: ''}, kind, env, ['text']);
+    return tag === 'a' ? [href, ...(target ? [target, rel] : [])] : dataset.why || 'text';
+  };
+  assert.deepEqual(place('b.md#Big%20one'), ['#/documents/home/ada/%23b%3F.md#Big%20one']);
+  assert.deepEqual(place('Mugs', 'note'), ['#/documents/home/ada/mugs.md']);
+  assert.deepEqual(place('#big-cups'), ['#/documents/home/ada/a%20b.md#big-cups']);
+  assert.deepEqual([place('#none'), place('a%20b.md#none'), place('gone.md'), place('Pots', 'note'), place('constructor', 'note'), place('__proto__', 'note')], Array(6).fill('not found'));
+  assert.deepEqual([place('p.png'), place('till.rs'), place('plans/')], Array(3).fill('not a document'));
+  for (const address of ['https://shop.example/a', 'HTTPS://shop.example/a', '//shop.example/a', '/\\shop.example/a', '\\\\shop.example/a', '\\/shop.example/a', 'https:shop.example/a']) {
+    assert.deepEqual(place(address), ['https://shop.example/a', '_blank', 'noopener noreferrer'], address);
+  }
+  for (const address of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,a', 'file:///etc/hosts', 'blob:https://shop.example/a', 'shop:open', 'mailto:a@shop.example', 'https://', '#', '']) {
+    assert.equal(place(address), 'text', address);
+  }
+  const unknown = await linksPage('[b](b.md)', {status: 500}).read();
+  assert.equal(unknown.env.found, null);
+  assert.equal(context.placeLink({path: 'b.md'}, 'path', unknown.env, ['text']).dataset.why, undefined, 'nothing is called missing when senpai cannot say it');
+});
+
+test('names in a document stay text', async () => {
+  const bad = '<img src=x onerror=alert(1)>';
+  const {context, read} = linksPage(`[[${bad}]] ![[${bad}.png]] ![${bad}](p.png) [${bad}](b.md)\n`);
+  const {tokens, env} = await read();
+  env.places = [];
+  const reader = context.markdownOfDocuments();
+  assert.equal(reader.renderer.render(tokens, reader.options, env).replace(/&lt;img src=x onerror=alert\(1\)&gt;/, 'BAD'),
+    '<p><i data-at="0"></i> <i data-at="1"></i> <i data-at="2"></i> <a href="b.md">BAD</a></p>\n');
+  assert.deepEqual(plain(context.placeWiki(env.places[0].wiki, env).children), [bad]);
+  assert.equal(env.places[2].alt, bad);
+});
+
+test('an image outside is not shown, and one that cannot be shown says why with its name', async () => {
+  const {context, read} = linksPage('![[a.png]]', {notes: {'a.png': {path: '/n/a.png', isImage: true, isLarge: true}}});
+  const {env} = await read();
+  const outside = context.placeImage({outside: 'https://shop.example/l.png'}, 'path', env, 'Logo');
+  assert.deepEqual([outside.children[0], outside.children[1].href, outside.children[1].children], ['Logo: ', 'https://shop.example/l.png', ['https://shop.example/l.png']]);
+  const said = (path, kind) => { const {dataset, children} = context.placeImage({path}, kind, env, 'A cup'); return [...children, dataset.why]; };
+  assert.deepEqual(plain(said('a.png', 'note')), ['a.png', 'larger than 10 MB']);
+  assert.deepEqual(plain(said('pics/b%20c.png', 'path')), ['b c.png', 'not found']);
+  assert.deepEqual(plain(said(undefined, 'path')), ['A cup', 'not shown']);
+});
+
+test('a link finds its heading by the name of GitHub or by its text', async () => {
+  const {context, read} = linksPage('---\na: b\n---\n# Cups & mugs\n\n## Size\n\n## Color\n\n### Size\n\n## Büro 2.0: `x_y`\n\n> ## In a quote\n');
+  const {env: {headings}, tokens} = await read();
+  const find = asked => context.findHeading(headings, asked);
+  assert.deepEqual(['cups--mugs', 'Cups & mugs', 'size', 'size-1', 'Color#Size', 'Size#Size', 'büro-20-x_y', 'Büro 2.0: x_y', 'in-a-quote'].map(find), [0, 0, 1, 3, 3, 3, 4, 4, 5]);
+  assert.deepEqual(['', 'gone', 'Color#gone', '^block', '&'].map(find), Array(5).fill(-1));
+  assert.deepEqual(tokens.filter(token => token.type === 'heading_open').map(token => token.attrGet('data-heading')), ['0', '1', '2', '3', '4', '5']);
+});
+
+test('the address of a document can name a heading', () => {
+  assert.deepEqual(pageRoute('#/documents/home/ada/%23a.md#Big%20one%23two'), {place: 'documents', document: '/home/ada/#a.md', heading: 'Big one#two'});
+  assert.deepEqual(pageRoute('#/documents/home/ada/a.md#'), {place: 'documents', document: '/home/ada/a.md'});
+  assert.deepEqual(pageRoute('#shop/2/a%23b.md'), {place: 'work', work: 'shop', task: '2', file: 'a#b.md'});
 });

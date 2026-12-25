@@ -1,0 +1,7 @@
+.lost{color:var(--muted)}
+.lost::after{content:" (" attr(data-why) ")";color:var(--faint);font-size:.88em}
+.picture{display:inline-block;max-width:100%;vertical-align:bottom;overflow-wrap:anywhere}
+.picture.waits{background:var(--raised);border-radius:8px}
+.picture.waits:not([style]){width:120px;height:120px}
+.picture img{display:block;max-width:100%;height:auto;border-radius:8px}
+[data-heading]{scroll-margin-top:calc(16px + env(safe-area-inset-top))}

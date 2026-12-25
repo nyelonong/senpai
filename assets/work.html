@@ -269,6 +269,7 @@ iframe.file{height:calc(100dvh - 190px);min-height:300px}
   .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
 }
 __SENPAI_FOLDERS_LOOK__
+__SENPAI_LINKS_LOOK__
 </style>
 </head>
 <body>
@@ -291,6 +292,7 @@ __SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 __SENPAI_FIND__
 __SENPAI_FOLDERS__
+__SENPAI_LINKS__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["answered", "Answered, not read yet"], ["blocked", "Blocked"], ["doing", "In progress"],
@@ -535,7 +537,7 @@ let documents = null;
 let wantsDocuments = true;
 let documentsShown = DOCUMENTS_STEP;
 
-const documentAddress = path => "documents" + path.split("/").map(encodeURIComponent).join("/");
+const documentAddress = path => "documents" + pathAddress(path);
 
 function documentGroups(rows, now) {
   const groupOf = row => DOCUMENT_GROUPS.findIndex(([, matches]) => matches(new Date(row.changed * 1000), new Date(now * 1000)));
@@ -1212,6 +1214,7 @@ addEventListener("message", event => {
 });
 
 function markdown(tokens, env) {
+  if (env.document) return documentText(tokens, env);
   const node = el("div", "text");
   node.innerHTML = md.renderer.render(tokens, md.options, env);
   for (const anchor of node.querySelectorAll("a")) {
@@ -1268,13 +1271,17 @@ async function copyText(text, name) {
   } catch { prompt("Copy this:", text); }
 }
 
-function readingView(file, back, ...facts) {
+function parsed(file) {
   const {properties, text} = splitProperties(file.text);
   const env = {};
-  let tokens = md.parse(text, env);
+  return {properties, tokens: md.parse(text, env), env};
+}
+
+function readingView(file, back, ...facts) {
+  let {properties, tokens, env} = file.reading || parsed(file);
   let title = folder(file.name);
   if (tokens[0]?.type === "heading_open" && tokens[0].tag === "h1") {
-    title = markdown(tokens.slice(0, 3), env).textContent.trim() || title;
+    title = titleOf(markdown(tokens.slice(0, 3), env)) || title;
     tokens = tokens.slice(3);
   }
   const changed = file.changed === null ? null : changedSpan(new Date(file.changed * 1000).toISOString());
@@ -1290,7 +1297,8 @@ function attachedView(file) {
 }
 
 function documentView(file) {
-  return readingView(file, link("back", "#/documents", "‹ Documents"), file.folder + " · " + file.name);
+  headingsShown = file.reading.env.headings;
+  return readingView(file, backFromDocument(), file.folder + " · " + file.name);
 }
 
 function filesCard({files, work, id}) {
@@ -1750,9 +1758,11 @@ async function detailOf(open) {
     return {body: "item " + item.id + " " + (item.key || item.url), parts: () => [item.kind === "question" ? questionView(item) : reviewView(itemRow(item, works.items))]};
   }
   if (open.document) {
-    const {status, body} = await readOnce(viewOf(open), documentAddress(open.document));
-    const data = JSON.parse(body);
-    return {body, parts: () => status === 200 ? documentView(data) : [link("back", "#/documents", "‹ Documents"), el("p", "none", data.error)]};
+    const answer = await readOnce(viewOf(open), documentAddress(open.document));
+    const data = JSON.parse(answer.body);
+    if (answer.status !== 200) return {body: answer.body, parts: () => [backFromDocument(), el("p", "none", data.error)]};
+    data.reading = answer.reading ||= await readLinks(open.document, data);
+    return {body: answer.body + data.reading.key, parts: () => documentView(data)};
   }
   if (showsFolders(open)) return foldersDetail();
   if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
@@ -1784,6 +1794,7 @@ function showDetail(open, answer, {hash, listBody, moved}) {
   }
   retellAgesWithoutRedraw();
   finish(moved, isNew);
+  if (moved || isNew) showPlace(open);
   showSought(open, app);
 }
 
