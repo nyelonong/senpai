@@ -73,7 +73,11 @@ pub struct ReviewResult {
     pub decision: String,
     pub annotations: Vec<Value>,
     pub review_id: PyStr,
+    /// The fingerprint of the content on the page, from a reviewer that says it.
+    pub shown: Option<String>,
 }
+
+const SHOWN: &str = "fingerprint";
 
 impl ReviewResult {
     pub fn exit_code(&self) -> i32 {
@@ -81,13 +85,20 @@ impl ReviewResult {
     }
 
     pub fn to_value(&self) -> Value {
-        Value::Object(
-            Object::new()
-                .with("version", PROTOCOL_VERSION)
-                .with("review_id", &self.review_id)
-                .with("decision", self.decision.as_str())
-                .with("annotations", Value::Array(self.annotations.clone())),
-        )
+        Value::Object(self.to_object())
+    }
+
+    /// The result of a reviewer that says what it showed.
+    pub fn to_value_with(&self, shown: &str) -> Value {
+        Value::Object(self.to_object().with(SHOWN, shown))
+    }
+
+    fn to_object(&self) -> Object {
+        Object::new()
+            .with("version", PROTOCOL_VERSION)
+            .with("review_id", &self.review_id)
+            .with("decision", self.decision.as_str())
+            .with("annotations", Value::Array(self.annotations.clone()))
     }
 }
 
@@ -114,7 +125,12 @@ pub fn parse_review_result(stdout: &[u8], review_id: &PyStr, check: &dyn Fn(&Val
         Some(Value::Array(items)) if items.iter().all(check) => items.clone(),
         _ => return Err(fail("the reviewer returned malformed annotations".into())),
     };
-    Ok(ReviewResult { decision, annotations, review_id: review_id.clone() })
+    let shown = match object.get(SHOWN) {
+        None | Some(Value::Null) => None,
+        // Any other value stays one that matches no content.
+        Some(value) => Some(value.as_pystr().map(PyStr::display).unwrap_or_default()),
+    };
+    Ok(ReviewResult { decision, annotations, review_id: review_id.clone(), shown })
 }
 
 pub fn validate_decision_semantics(result: &ReviewResult) -> Result<()> {

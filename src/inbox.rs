@@ -755,9 +755,12 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
     let Some(result) = reply.get("result").and_then(Value::as_object) else {
         return Err(stopped());
     };
+    if text_field(result, "review_id").as_ref() != Some(&prepared.review_id) {
+        return Err(Error::Result("the senpai service sent the decision of another review; no approval was returned".into()));
+    }
     let decision = text_field(result, "decision").map(|d| d.display()).ok_or_else(stopped)?;
     let annotations = result.get("annotations").and_then(Value::as_array).cloned().ok_or_else(stopped)?;
-    Ok(ReviewResult { decision, annotations, review_id: prepared.review_id.clone() })
+    Ok(ReviewResult { decision, annotations, review_id: prepared.review_id.clone(), shown: None })
 }
 
 // ---------------------------------------------------------------------------

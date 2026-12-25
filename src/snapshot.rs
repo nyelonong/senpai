@@ -1,8 +1,10 @@
 //! The reviewed state: which files changed, and a fingerprint of exactly that.
+//! For a review that `senpai commit` can use, it also names the tree and the
+//! parents that the commit will have, and the patches come from that tree. So
+//! the person sees what Git will store, and not what a file held for a moment.
 //!
-//! Every byte hashed here must match the Python client's, or approvals that it
-//! recorded stop verifying. Paths are kept as Python strings so they sort and
-//! hash exactly as they did there.
+//! Paths are kept as Python strings so they sort and hash as they did in the
+//! Python client.
 
 use std::fs;
 use std::io::Read;
@@ -17,6 +19,7 @@ use crate::github::PullRequest;
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{covers, encode_path, Repository};
+use crate::tree::{self, PlannedTree};
 
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -63,7 +66,16 @@ pub struct RepositorySnapshot {
     pub head: Option<String>,
     pub scope_paths: Option<Vec<PyStr>>,
     pub files: Vec<FileSnapshot>,
+    /// None for a range, which `senpai commit` does not commit.
+    pub plan: Option<CommitPlan>,
     pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitPlan {
+    /// Or why Git cannot store the reviewed files, so the review still opens.
+    pub tree: std::result::Result<String, String>,
+    pub parents: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +182,11 @@ pub fn mode_for_path(path: &[u8]) -> &'static str {
     } else {
         "100644"
     }
+}
+
+/// The hash that `hash_working_path` gives a file with this content.
+pub fn hash_of_file(data: &[u8]) -> String {
+    hex(&Sha256::new().chain_update(b"file\0").chain_update(data).finalize())
 }
 
 /// Hashes a working-tree path, tagging the kind so kinds cannot collide.
@@ -296,6 +313,64 @@ pub fn absolute_path(root: &[u8], path: &PyStr) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+const SUBMODULE: &str = "160000";
+
+/// The content of a file in the planned tree, or None when the tree has no such file.
+pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Result<Option<Vec<u8>>> {
+    let blob = match planned.changes.get(path) {
+        Some(change) if !non_zero(&change.mode_worktree) => return Ok(None),
+        Some(change) => change.blob.clone(),
+        None => {
+            let mut spec = format!("{}:", planned.id).into_bytes();
+            spec.extend(encode_path(path)?);
+            let mut args = git::args(&["rev-parse", "--verify", "--quiet"]);
+            args.push(os::os_string(spec));
+            tree::line(&planned.git.run(root, &args, &[0, 1, 128])?)
+        }
+    };
+    if blob.is_empty() {
+        return Ok(None);
+    }
+    // A Git filter makes the two differ, such as one for line ends or for large files.
+    let on_disk = fs::read(os::os_path(&absolute_path(root, path)?)).ok().filter(|data| git_blob_hash(data) == blob);
+    on_disk.map_or_else(|| planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]), Ok).map(Some)
+}
+
+/// Git shortens the ids in the `index` line by the size of the repository, so
+/// the same patch gets another one after a while. The id of the tree covers them.
+fn planned_patch_hash(patch: &[u8]) -> String {
+    let head = patch.windows(4).position(|bytes| bytes == b"\n@@ ").unwrap_or(patch.len());
+    let index = patch[..head].windows(7).position(|bytes| bytes == b"\nindex ").map(|at| at + 1);
+    let end = index.map(|start| patch[start..].iter().position(|&byte| byte == b'\n').map_or(patch.len(), |length| start + length + 1));
+    match index.zip(end) {
+        Some((start, end)) => sha256_hex(&[&patch[..start], &patch[end..]].concat()),
+        None => sha256_hex(patch),
+    }
+}
+
+fn planned_patch(git: &dyn Git, planned: &PlannedTree, root: &[u8], range: &Range, entry: &StatusEntry) -> Result<Vec<u8>> {
+    if entry.kind == EntryKind::Untracked {
+        // Git ends the path of a repository inside this one with a slash, and stores nothing for it.
+        if entry.path.as_wtf8().ends_with(b"/") {
+            return entry_patch(git, root, range, entry);
+        }
+        let Some(data) = planned_content(planned, root, &entry.path)? else {
+            return Err(Error::Result(format!("{} changed while senpai read it; try again", entry.path.display())));
+        };
+        let mode = planned.changes.get(&entry.path).map(|change| change.mode_worktree.display()).unwrap_or_default();
+        return synthesize_added_patch(&entry.path, &mode, &data);
+    }
+    let mut args = git::args(&["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=none"]);
+    args.extend(git::args(&[&range.baseline, &planned.id, "--"]));
+    args.push(os::os_string(encode_path(&entry.path)?));
+    let patch = planned.git.run(root, &args, &[0])?;
+    // A submodule with uncommitted files changes nothing in the tree, but the person should know.
+    if patch.is_empty() && (entry.mode_worktree == SUBMODULE || entry.mode_index == SUBMODULE) {
+        return entry_patch(git, root, range, entry);
+    }
+    Ok(patch)
 }
 
 pub fn entry_patch(git: &dyn Git, root: &[u8], range: &Range, entry: &StatusEntry) -> Result<Vec<u8>> {
@@ -566,6 +641,23 @@ pub fn fingerprint_range(head: &str, inner: &str) -> String {
     sha256_hex(format!("senpai-range-v1\0{head}\0{inner}").as_bytes())
 }
 
+/// Without a tree there is no commit, so any mark that is not an object id does.
+fn fingerprint_commit(plan: &CommitPlan, inner: &str) -> String {
+    let tree = plan.tree.as_deref().unwrap_or("-");
+    sha256_hex(format!("senpai-commit-v1\0{tree}\0{}\0{inner}", plan.parents.join(" ")).as_bytes())
+}
+
+/// The commits that an open merge will add as parents.
+pub fn merge_heads(git: &dyn Git, root: &[u8]) -> Result<Vec<String>> {
+    let path = git::run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"])?;
+    let path = path.strip_suffix(b"\n").unwrap_or(&path);
+    match fs::read_to_string(os::os_path(path)) {
+        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Error::Other(crate::error::os_error(&e, Some(path)))),
+    }
+}
+
 /// A review with staged paths hashes under its own label and binds their
 /// names, so it can never share a fingerprint with a working-tree review.
 fn fingerprint_staged(staged: &[PyStr], inner: &str) -> Result<String> {
@@ -678,41 +770,93 @@ pub fn range_files(git: &dyn Git, repository: &Repository, range: &Range) -> Res
     range_entries(git, repository, range)?.into_iter().map(file).collect()
 }
 
-pub fn collect_repository(git: &dyn Git, repository: &Repository) -> Result<RepositorySnapshot> {
+fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry]) -> Result<PlannedTree> {
+    let planned = PlannedTree::build(git, root, &range.baseline, entries)?;
+    let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
+    match planned.changes.values().find(|change| !is_reviewed(change, sides())) {
+        None => Ok(planned),
+        Some(change) => Err(Error::Result(format!(
+            "the commit would also change {}, which is not part of the approval; review it too",
+            change.path.display()
+        ))),
+    }
+}
+
+/// One reviewed file with the bytes that its part of the fingerprint is made of.
+pub struct ReadFile<'a> {
+    pub root: &'a [u8],
+    pub range: &'a Range,
+    pub entry: &'a StatusEntry,
+    pub patch: &'a [u8],
+    pub snapshot: &'a FileSnapshot,
+    pub planned: Option<&'a PlannedTree>,
+}
+
+/// Reads the reviewed state once. A page that is built from what `each` gets
+/// shows exactly what the fingerprint names.
+pub fn read_repository(
+    git: &dyn Git,
+    repository: &Repository,
+    each: &mut dyn FnMut(&ReadFile) -> Result<()>,
+) -> Result<(RepositorySnapshot, Range)> {
     let root = repository.root_bytes()?;
     let range = resolve_range(git, &root, repository)?;
+    let entries = range_entries(git, repository, &range)?;
+    let can_commit = range.head.is_none() && !range.from_base;
+    let planned = can_commit.then(|| plan_tree(git, &root, &range, &entries));
     let mut files = Vec::new();
-    for entry in range_entries(git, repository, &range)? {
-        let patch = entry_patch(git, &root, &range, &entry)?;
-        let (mode, old_mode, content_hash) = modes_and_content(&root, &range, &entry)?;
-        files.push(FileSnapshot {
+    for entry in &entries {
+        let planned = planned.as_ref().and_then(|planned| planned.as_ref().ok());
+        let patch = match planned {
+            Some(planned) => planned_patch(git, planned, &root, &range, entry)?,
+            None => entry_patch(git, &root, &range, entry)?,
+        };
+        let (mode, old_mode, content_hash) = modes_and_content(&root, &range, entry)?;
+        let snapshot = FileSnapshot {
             path: entry.path.clone(),
             old_path: entry.original_path.clone(),
             mode,
             old_mode,
             content_hash,
-            patch_hash: sha256_hex(&patch),
+            patch_hash: if planned.is_some() { planned_patch_hash(&patch) } else { sha256_hex(&patch) },
             staged: entry.staged,
-        });
+        };
+        each(&ReadFile { root: &root, range: &range, entry, patch: &patch, snapshot: &snapshot, planned })?;
+        files.push(snapshot);
     }
+    let plan = match planned {
+        None => None,
+        Some(planned) => {
+            let mut parents = if range.baseline == EMPTY_TREE { Vec::new() } else { vec![range.baseline.clone()] };
+            parents.extend(merge_heads(git, &root)?);
+            Some(CommitPlan { tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
+        }
+    };
     let inner = fingerprint_repository(&repository.root, &range.baseline, &repository.paths, &files)?;
     let fingerprint = match (&range.head, &repository.staged) {
         (Some(head), _) => fingerprint_range(head, &inner),
         (None, Some(staged)) => fingerprint_staged(staged, &inner)?,
         (None, None) => inner,
     };
-    Ok(RepositorySnapshot {
+    let fingerprint = plan.as_ref().map(|plan| fingerprint_commit(plan, &fingerprint)).unwrap_or(fingerprint);
+    let snapshot = RepositorySnapshot {
         root: repository.root.clone(),
-        baseline: range.baseline,
-        head: range.head,
+        baseline: range.baseline.clone(),
+        head: range.head.clone(),
         scope_paths: repository.paths.clone().filter(|p| !p.is_empty()),
         files,
+        plan,
         fingerprint,
-    })
+    };
+    Ok((snapshot, range))
 }
 
 pub fn collect_snapshot(git: &dyn Git, repositories: &[Repository]) -> Result<Snapshot> {
-    let snapshots: Vec<RepositorySnapshot> = repositories.iter().map(|r| collect_repository(git, r)).collect::<Result<_>>()?;
+    let read = |repository| read_repository(git, repository, &mut |_| Ok(())).map(|(snapshot, _)| snapshot);
+    join_snapshots(repositories.iter().map(read).collect::<Result<_>>()?)
+}
+
+pub fn join_snapshots(snapshots: Vec<RepositorySnapshot>) -> Result<Snapshot> {
     let mut joined = PyStr::new();
     for (index, snapshot) in snapshots.iter().enumerate() {
         if index > 0 {
@@ -820,6 +964,14 @@ u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict.txt\0\
         assert!(text.starts_with("diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 0000000000000000000000000000000000000000.."));
         assert!(text.ends_with("+++ b/n.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n"));
         assert_eq!(git_blob_hash(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    }
+
+    #[test]
+    fn a_longer_object_id_keeps_the_hash_of_a_planned_patch() {
+        let patch = |ids: &str, line: &str| format!("diff --git a/n b/n\nindex {ids} 100644\n--- a/n\n+++ b/n\n@@ -1 +1 @@\n-index 1\n+{line}\n");
+        let hash = |ids: &str, line: &str| planned_patch_hash(patch(ids, line).as_bytes());
+        assert_eq!(hash("abc1234..def1234", "index 2"), hash("abc12345..def12345", "index 2"));
+        assert_ne!(hash("abc1234..def1234", "index 2"), hash("abc1234..def1234", "index 3"));
     }
 
     #[test]

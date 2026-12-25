@@ -7,13 +7,14 @@ use crate::commit::check_before_review;
 use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::json::{self, Object, Value};
-use crate::ledger::{self, approval_state, carried, newest_entry, Entry, APPROVING_DECISION};
+use crate::ledger::{self, approval_state, carried, newest_entry, Entry, Locked, APPROVING_DECISION};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::recovery::Recovery;
 use crate::request::{DocumentRequest, Repository, ReviewRequest, PROTOCOL_VERSION};
 use crate::result::{self, ReviewResult};
 use crate::reviewer::{self, Launch, HTML_REVIEWER};
+use crate::rule::{decide, Question, Refusal, Word};
 use crate::snapshot::{collect_snapshot, Snapshot};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
@@ -23,6 +24,22 @@ pub(crate) const CODE_CHANGED: &str =
     "the reviewed repository state changed while the human was deciding; run the review again for the current state";
 pub(crate) const DOCUMENT_CHANGED: &str =
     "the document changed while the human was deciding; run the review again for the current text";
+
+pub(crate) const SHOWN_CODE_DIFFERS: &str =
+    "the files changed for a moment while the review page was built, so the page showed other content; run the review again";
+pub(crate) const SHOWN_DOCUMENT_DIFFERS: &str =
+    "the document changed for a moment while the review page was built, so the page showed other text; run the review again";
+
+/// Whether an approval by the person counts for `taken`, the content that the
+/// client took before the page and finds again as `now`.
+fn check_approval(launcher: &str, shown: Option<&String>, taken: &String, now: &String, texts: [&str; 2]) -> Result<()> {
+    if launcher == HTML_REVIEWER && shown.is_none() {
+        return Err(Error::Result("the review page did not say what it showed; no approval was returned".into()));
+    }
+    let [changed, differs] = texts;
+    decide(&Question { word: Word::Approved, shown, approved: taken, now, commit: None })
+        .map_err(|refusal| Error::Result(if refusal == Refusal::ShownOther { differs } else { changed }.into()))
+}
 
 pub fn emit(payload: &Value) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
@@ -146,10 +163,8 @@ pub fn command_review(
         let result = result::parse_review_result(&stdout, &request.review_id, &result::is_annotation)?;
         result::validate_decision_semantics(&result)?;
         if result.decision == APPROVING_DECISION {
-            let recaptured = collect_snapshot(git, &request.repositories)?;
-            if recaptured.fingerprint != snapshot.fingerprint {
-                return Err(Error::Result(CODE_CHANGED.into()));
-            }
+            let now = collect_snapshot(git, &request.repositories)?.fingerprint;
+            check_approval(launcher_name, result.shown.as_ref(), &snapshot.fingerprint, &now, [CODE_CHANGED, SHOWN_CODE_DIFFERS])?;
         }
         let mut entry = Entry::new(
             ledger::decision_state(&result.decision),
@@ -262,7 +277,15 @@ pub fn command_status(git: &dyn Git, repositories: &[Repository]) -> Result<i32>
 pub fn command_close(git: &dyn Git, state: &str, repositories: &[Repository]) -> Result<i32> {
     let paths = ledger::ledger_paths(git, repositories)?;
     let snapshot = collect_snapshot(git, repositories)?;
+    let mut locked = Locked::open(&paths)?;
     let previous = newest_entry(&paths[0])?;
+    let mut reason = format!("recorded {state} in the approval ledger");
+    if state == "superseded" {
+        let newest = ledger::newest_for(&paths[0], &repositories[0].root)?;
+        if let Some(used) = ledger::used_by(newest.as_ref()) {
+            reason += &format!("; too late to stop commit {}, which already used the approval", used.commit);
+        }
+    }
     let mut entry = Entry::new(
         state,
         carried(previous.as_ref(), "decision", Value::str(state)),
@@ -271,13 +294,14 @@ pub fn command_close(git: &dyn Git, state: &str, repositories: &[Repository]) ->
         repositories,
     );
     entry.annotations = carried(previous.as_ref(), "annotations", Value::Array(Vec::new()));
-    ledger::append_ledger(&paths, &entry)?;
+    locked.append(&entry)?;
+    drop(locked);
     emit(&Value::Object(
         Object::new()
             .with("approved", false)
             .with("fingerprint", snapshot.fingerprint.as_str())
             .with("state", state)
-            .with("reason", format!("recorded {state} in the approval ledger")),
+            .with("reason", reason),
     ))?;
     Ok(EXIT_OK)
 }
@@ -351,8 +375,9 @@ pub fn command_review_doc(
             return Err(Error::Result("a document comment named a line the document does not have".into()));
         }
         result::validate_decision_semantics(&result)?;
-        if result.decision == APPROVING_DECISION && ledger::document_fingerprint(&path, &request.criterion)? != before {
-            return Err(Error::Result(DOCUMENT_CHANGED.into()));
+        if result.decision == APPROVING_DECISION {
+            let now = ledger::document_fingerprint(&path, &request.criterion)?;
+            check_approval(launcher_name, result.shown.as_ref(), &before, &now, [DOCUMENT_CHANGED, SHOWN_DOCUMENT_DIFFERS])?;
         }
         let mut entry = document_entry(
             ledger::decision_state(&result.decision),

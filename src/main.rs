@@ -51,6 +51,7 @@ mod screenshots;
 mod session;
 mod snapshot;
 mod talk;
+mod tree;
 mod watch;
 mod work;
 mod work_page;

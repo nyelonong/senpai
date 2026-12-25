@@ -104,8 +104,8 @@ fn reason(error: &Error) -> &'static str {
             commands::REVIEW_TIMED_OUT | commands::DOCUMENT_TIMED_OUT => "The time limit of the review ended before the command could finish.",
             _ => "The reviewer program failed. The details are in the terminal of your agent.",
         },
-        Error::Result(message) if message == commands::CODE_CHANGED => "The code changed while the review was open.",
-        Error::Result(message) if message == commands::DOCUMENT_CHANGED => "The document changed while the review was open.",
+        Error::Result(message) if [commands::CODE_CHANGED, commands::SHOWN_CODE_DIFFERS].contains(&message.as_str()) => "The code changed while the review was open.",
+        Error::Result(message) if [commands::DOCUMENT_CHANGED, commands::SHOWN_DOCUMENT_DIFFERS].contains(&message.as_str()) => "The document changed while the review was open.",
         Error::Other(message) if message.starts_with(ledger::CANNOT_APPEND) => {
             "The approval ledger could not be written. The details are in the terminal of your agent."
         }

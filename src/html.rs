@@ -28,7 +28,7 @@ use crate::result::{is_annotation, is_document_annotation, validate_decision_sem
 use crate::reviewer::Starter;
 use crate::screenshots::Screenshots;
 use crate::talk::Talk;
-use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
+use crate::snapshot::{self, split_patch_lines, EntryKind, Range, ReadFile, RepositorySnapshot, StatusEntry};
 
 pub const PRODUCER: &str = "html_review.py";
 const HOST: &str = "127.0.0.1";
@@ -314,11 +314,21 @@ pub fn language_for(path: &PyStr) -> Option<&'static str> {
     })
 }
 
-fn read_for_highlighting(git: &dyn Git, root: &[u8], range: &Range, entry: &StatusEntry, binary: bool) -> Option<String> {
+fn read_for_highlighting(git: &dyn Git, file: &ReadFile, binary: bool) -> Option<String> {
     if binary {
         return None;
     }
-    let raw = if range.head.is_some() || entry.staged {
+    let ReadFile { root, range, entry, .. } = *file;
+    let raw = if let Some(planned) = file.planned {
+        let is_text_file = |change: &StatusEntry| matches!(change.mode_worktree.as_str(), Some("100644" | "100755"));
+        if !planned.changes.get(&entry.path).is_some_and(is_text_file) {
+            return None;
+        }
+        if std::fs::metadata(os::os_path(&snapshot::absolute_path(root, &entry.path).ok()?)).is_ok_and(|on_disk| on_disk.len() > MAX_HIGHLIGHT_BYTES) {
+            return None;
+        }
+        snapshot::planned_content(planned, root, &entry.path).ok()??
+    } else if range.head.is_some() || entry.staged {
         if entry.mode_worktree != "100644" && entry.mode_worktree != "100755" {
             return None;
         }
@@ -333,25 +343,27 @@ fn read_for_highlighting(git: &dyn Git, root: &[u8], range: &Range, entry: &Stat
         if metadata.len() > MAX_HIGHLIGHT_BYTES {
             return None;
         }
-        std::fs::read(os::os_path(&absolute)).ok()?
+        std::fs::read(os::os_path(&absolute)).ok().filter(|raw| snapshot::hash_of_file(raw) == file.snapshot.content_hash)?
     };
+    if raw.len() as u64 > MAX_HIGHLIGHT_BYTES {
+        return None;
+    }
     if raw.contains(&0) {
         return None;
     }
     Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
-fn collect_file_diffs(git: &dyn Git, repository: &Repository, range: &Range) -> Result<Vec<Object>> {
-    let root = repository.root_bytes()?;
+fn collect_file_diffs(git: &dyn Git, repository: &Repository) -> Result<(RepositorySnapshot, Range, Vec<Object>)> {
     let mut diffs = Vec::new();
-    for entry in snapshot::range_entries(git, repository, range)? {
-        let patch = snapshot::entry_patch(git, &root, range, &entry)?;
-        let (lines, added, removed, binary) = parse_patch(&patch);
+    let (snapshot, range) = snapshot::read_repository(git, repository, &mut |read| {
+        let entry = read.entry;
+        let (lines, added, removed, binary) = parse_patch(read.patch);
         let mut file = Object::new()
             .with("repository", &repository.root)
             .with("path", &entry.path)
             .with("old_path", entry.original_path.clone())
-            .with("status", status_for(&entry))
+            .with("status", status_for(entry))
             .with("binary", binary)
             .with("added", added)
             .with("removed", removed)
@@ -362,7 +374,7 @@ fn collect_file_diffs(git: &dyn Git, repository: &Repository, range: &Range) -> 
         if let Some(language) = language_for(&entry.path) {
             file.insert("language", Value::from(language));
         }
-        if let Some(text) = read_for_highlighting(git, &root, range, &entry, binary) {
+        if let Some(text) = read_for_highlighting(git, read, binary) {
             if language_for(&entry.path) == Some("markdown") {
                 let mut blocks = markdown::blocks(&text.replace("\r\n", "\n").replace('\r', "\n"));
                 mark_fence_languages(&mut blocks);
@@ -371,8 +383,9 @@ fn collect_file_diffs(git: &dyn Git, repository: &Repository, range: &Range) -> 
             file.insert("text", Value::from(text));
         }
         diffs.push(file);
-    }
-    Ok(diffs)
+        Ok(())
+    })?;
+    Ok((snapshot, range, diffs))
 }
 
 /// The revisions a range review compares, for the page to name; absent for a
@@ -400,24 +413,22 @@ fn int_field(object: &Object, key: &str) -> i128 {
 pub fn check_linked_guide(git: &dyn Git, request: &ReviewRequest) -> Result<()> {
     let mut repositories = Vec::new();
     for repository in &request.repositories {
-        let range = snapshot::resolve_range(git, &repository.root_bytes()?, repository)?;
-        let files = collect_file_diffs(git, repository, &range)?;
+        let (_, _, files) = collect_file_diffs(git, repository)?;
         repositories.push(Object::new().with("files", Value::Array(files.into_iter().map(Value::Object).collect())));
     }
     build_guide(request.guide.as_ref(), &repositories).map(|_| ())
 }
 
-/// The review document the page renders: criterion, repositories, diff.
-pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
-    if let Some(guide) = &request.guide {
-        validate_guide_snapshot(guide, &collect_snapshot(git, &request.repositories)?)?;
-    }
+/// The review document the page renders, with criterion, repositories and diff,
+/// and the fingerprint of exactly that content.
+pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<(Value, String)> {
+    let mut snapshots = Vec::new();
     let mut repositories = Vec::new();
     let mut ranges = Vec::new();
     let (mut total_files, mut total_added, mut total_removed) = (0usize, 0i128, 0i128);
     for repository in &request.repositories {
-        let range = snapshot::resolve_range(git, &repository.root_bytes()?, repository)?;
-        let diffs = collect_file_diffs(git, repository, &range)?;
+        let (snapshot, range, diffs) = collect_file_diffs(git, repository)?;
+        snapshots.push(snapshot);
         let added: i128 = diffs.iter().map(|d| int_field(d, "added")).sum();
         let removed: i128 = diffs.iter().map(|d| int_field(d, "removed")).sum();
         total_files += diffs.len();
@@ -441,6 +452,10 @@ pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
         );
         ranges.push((repository, range));
     }
+    let shown = snapshot::join_snapshots(snapshots)?;
+    if let Some(guide) = &request.guide {
+        validate_guide_snapshot(guide, &shown)?;
+    }
     let guide = build_guide(request.guide.as_ref(), &repositories)?;
     let agent_checks = crate::agent_checks::rows(git, &ranges).unwrap_or_else(|error| {
         crate::diag::write(&format!("{PRODUCER}: the page does not show the checks of the agent: {}\n", error.message()));
@@ -462,7 +477,7 @@ pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<Value> {
     if let Some(agent_checks) = agent_checks {
         payload.insert("agent_checks", agent_checks);
     }
-    Ok(Value::Object(payload))
+    Ok((Value::Object(payload), shown.fingerprint))
 }
 
 fn pystr_field(object: &Object, key: &str) -> PyStr {
@@ -617,7 +632,7 @@ fn mark_fence_languages(blocks: &mut [Object]) {
     }
 }
 
-pub fn build_document_payload(request: &DocumentRequest) -> Result<Value> {
+pub fn build_document_payload(request: &DocumentRequest) -> Result<(Value, String)> {
     let path = request.path_bytes()?;
     let raw = std::fs::read(os::os_path(&path))
         .map_err(|e| Error::Document(format!("the document could not be read: {}", os_error(&e, Some(&path)))))?;
@@ -626,7 +641,8 @@ pub fn build_document_payload(request: &DocumentRequest) -> Result<Value> {
     let text = decoded.replace("\r\n", "\n").replace('\r', "\n");
     let mut blocks = markdown::blocks(&text);
     mark_fence_languages(&mut blocks);
-    Ok(Value::Object(
+    let shown = crate::ledger::text_fingerprint(&path, &raw, &request.criterion)?;
+    let payload = Value::Object(
         Object::new()
             .with("version", PROTOCOL_VERSION)
             .with("review_id", &request.review_id)
@@ -636,7 +652,8 @@ pub fn build_document_payload(request: &DocumentRequest) -> Result<Value> {
             .with("lines", py_splitlines(&text).len())
             .with("rows", Value::Array(markdown::rows(&text).into_iter().map(Value::Object).collect()))
             .with("blocks", Value::Array(blocks.into_iter().map(Value::Object).collect())),
-    ))
+    );
+    Ok((payload, shown))
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +807,7 @@ fn parse_decision(payload: &Value, review_id: &PyStr, document: Option<&PyStr>, 
             _ => return Err(fail("malformed annotation".into())),
         }
     }
-    let result = ReviewResult { decision, annotations, review_id: review_id.clone() };
+    let result = ReviewResult { decision, annotations, review_id: review_id.clone(), shown: None };
     validate_decision_semantics(&result).map_err(semantic_message)?;
     Ok(result)
 }
@@ -912,7 +929,7 @@ impl Session {
     }
 
     fn cancelled(&self) -> ReviewResult {
-        ReviewResult { decision: "cancelled".into(), annotations: Vec::new(), review_id: self.review_id.clone() }
+        ReviewResult { decision: "cancelled".into(), annotations: Vec::new(), review_id: self.review_id.clone(), shown: None }
     }
 
     /// Records the person's decision unless the review already ended. The
@@ -1471,7 +1488,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
     let lifetime = positive_seconds(LIFETIME_ENV, LIFETIME_SECONDS);
     let idle = positive_seconds(IDLE_ENV, IDLE_SECONDS);
     let browser = env_flag_enabled(NO_BROWSER_ENV);
-    let prepared = (|| -> Result<Prepared> {
+    let prepared = (|| -> Result<(Prepared, String)> {
         let directory = screenshot_dir.as_ref().map(|path| path.as_str()
             .ok_or_else(|| Error::Usage("--ui-screenshots must name an absolute UTF-8 path".into()))).transpose()?;
         if let Some(text) = &review_doc {
@@ -1479,8 +1496,8 @@ pub fn main(argv: &[PyStr]) -> i32 {
                 return Err(Error::Usage("UI screenshots require an HTML diff review".into()));
             }
             let request = parse_document_request(&read_request_text(text))?;
-            let payload = build_document_payload(&request)?;
-            Ok(Prepared {
+            let (payload, shown) = build_document_payload(&request)?;
+            let prepared = Prepared {
                 title: request.criterion.clone(),
                 places: vec![request.path.clone()],
                 review_id: request.review_id.clone(),
@@ -1488,12 +1505,13 @@ pub fn main(argv: &[PyStr]) -> i32 {
                 payload,
                 mode: "document",
                 screenshots: None,
-            })
+            };
+            Ok((prepared, shown))
         } else {
             let request = parse_request(&read_request_text(review.as_ref().expect("one request")))?;
-            let payload = build_payload(&SystemGit, &request)?;
+            let (payload, shown) = build_payload(&SystemGit, &request)?;
             let screenshots = Screenshots::load(directory, request.ui())?;
-            Ok(Prepared {
+            let prepared = Prepared {
                 title: request.criterion.clone(),
                 places: request.repositories.iter().map(|r| r.root.clone()).collect(),
                 review_id: request.review_id.clone(),
@@ -1501,10 +1519,11 @@ pub fn main(argv: &[PyStr]) -> i32 {
                 payload,
                 mode: "diff",
                 screenshots,
-            })
+            };
+            Ok((prepared, shown))
         }
     })();
-    let prepared = match prepared {
+    let (prepared, shown) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             crate::diag::write(&format!("{PRODUCER}: {}\n", error.message()));
@@ -1525,7 +1544,9 @@ pub fn main(argv: &[PyStr]) -> i32 {
     match outcome {
         Ok(result) => {
             let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(stdout, "{}", json::dumps(&result.to_value(), json::COMPACT));
+            // Another caller of this command gets the result as it always was.
+            let result = if crate::reviewer::client_pid().is_some() { result.to_value_with(&shown) } else { result.to_value() };
+            let _ = writeln!(stdout, "{}", json::dumps(&result, json::COMPACT));
             let _ = stdout.flush();
             crate::EXIT_OK
         }
