@@ -1358,10 +1358,13 @@ fn a_part_of_a_merge_keeps_the_review_closed() {
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
 }
 
-/// Each `write-tree` ends a plan: first of the client, then of the page, then after the click.
-fn review_with(shop: &Shop, nth: u32, after: &str) -> Run {
+const PLAN_ENDS: &str = "write-tree";
+const PLANS_OF_A_REVIEW: [&str; 3] = ["of the client", "of the page", "after the click"];
+
+fn review_with(shop: &Shop, plan: &str, after: &str) -> Run {
+    let nth = 1 + PLANS_OF_A_REVIEW.iter().position(|name| *name == plan).expect("a plan") as u32;
     let mut command = shop.command(&["review", "--criterion", "the price"]);
-    shop.act(&mut command, &At { command: "write-tree", nth, before: "", after });
+    shop.act(&mut command, &At { command: PLAN_ENDS, nth, before: "", after });
     let url_file = shop.tmp.path().join("url");
     let _ = std::fs::remove_file(&url_file);
     let mut child = spawn(command.env(URL_FILE_ENV, &url_file));
@@ -1379,20 +1382,20 @@ fn review_with(shop: &Shop, nth: u32, after: &str) -> Run {
 
 fn a_file_that_is_only_touched_keeps_the_approval() {
     let touch = "touch -t 202001010000 \"$SHOP/price\"";
-    for nth in 1..=3 {
+    for plan in PLANS_OF_A_REVIEW {
         let shop = Shop::new();
-        let result = review_with(&shop, nth, touch);
-        assert_eq!(result.code, EXIT_OK, "{nth}: {}", result.stderr);
-        let result = shop.commit(Some(&At { command: "write-tree", nth: 1, before: "", after: touch }));
-        assert_eq!(result.code, EXIT_OK, "{nth}: {}", result.stderr);
+        let result = review_with(&shop, plan, touch);
+        assert_eq!(result.code, EXIT_OK, "{plan}: {}", result.stderr);
+        let result = shop.commit(Some(&At { command: PLAN_ENDS, nth: 1, before: "", after: touch }));
+        assert_eq!(result.code, EXIT_OK, "{plan}: {}", result.stderr);
     }
 }
 
 fn a_file_that_changes_after_the_plan_gets_no_approval() {
-    for nth in 1..=3 {
+    for plan in PLANS_OF_A_REVIEW {
         let shop = Shop::new();
-        let result = review_with(&shop, nth, "echo price 3 > \"$SHOP/price\"");
-        assert_ne!(result.code, EXIT_OK, "{nth}: {}", result.stdout);
-        assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED, "{nth}");
+        let result = review_with(&shop, plan, "echo price 3 > \"$SHOP/price\"");
+        assert_ne!(result.code, EXIT_OK, "{plan}: {}", result.stdout);
+        assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED, "{plan}");
     }
 }
