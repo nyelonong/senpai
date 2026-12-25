@@ -49,16 +49,35 @@ pub(crate) fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
     if unsafe { libc::kill(pid, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// More than the depth of a real tree, and an end for one that always grows.
+const MOST_LOOKS: usize = 100;
+const QUIET_LOOKS: usize = 5;
+const LOOK_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Ends a child that nobody waited for, and all that it started. A stopped
-/// process starts nothing more, and its number stays its own. A process whose
-/// own parent ended before this call is not found.
+/// process starts nothing more, and its number stays its own. The stop comes a
+/// moment after the signal, and a new child can show up later still, so the
+/// tree is done only after some looks without a new one. A process whose own
+/// parent ended before this call is not found.
 pub(crate) fn end_tree(child: u32) {
     let mut tree = vec![child];
-    let mut at = 0;
-    while let Some(&parent) = tree.get(at) {
-        let _ = signal(parent, libc::SIGSTOP);
-        tree.extend(children(parent));
-        at += 1;
+    let (mut stopped, mut quiet) = (0, 0);
+    for _ in 0..MOST_LOOKS {
+        for pid in &tree[stopped..] {
+            let _ = signal(*pid, libc::SIGSTOP);
+        }
+        stopped = tree.len();
+        let new = children(&tree).into_iter().filter(|pid| !tree.contains(pid)).collect::<Vec<_>>();
+        if new.is_empty() {
+            quiet += 1;
+            if quiet == QUIET_LOOKS {
+                break;
+            }
+            std::thread::sleep(LOOK_PAUSE);
+        } else {
+            quiet = 0;
+            tree.extend(new);
+        }
     }
     for pid in tree {
         let _ = signal(pid, libc::SIGKILL);
@@ -186,8 +205,8 @@ mod details {
         Some(ids(PROC_ALL_PIDS, 0)?.into_iter().filter_map(entry).collect())
     }
 
-    pub(crate) fn children(pid: u32) -> Vec<u32> {
-        ids(PROC_ALL_PIDS, 0).unwrap_or_default().into_iter().filter(|id| parent(*id) == Some(pid)).collect()
+    pub(crate) fn children(parents: &[u32]) -> Vec<u32> {
+        ids(PROC_ALL_PIDS, 0).unwrap_or_default().into_iter().filter(|id| parent(*id).is_some_and(|parent| parents.contains(&parent))).collect()
     }
 
     /// The memory that Activity Monitor shows, in bytes.
@@ -345,9 +364,9 @@ mod details {
         None
     }
 
-    pub(crate) fn children(pid: u32) -> Vec<u32> {
+    pub(crate) fn children(parents: &[u32]) -> Vec<u32> {
         let ids = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-        ids.filter(|id| super::find(*id).is_some_and(|process| process.parent == pid)).collect()
+        ids.filter(|id| super::find(*id).is_some_and(|process| parents.contains(&process.parent))).collect()
     }
 
     pub(crate) fn memory(_: u32) -> u64 {
@@ -377,6 +396,31 @@ mod tests {
         assert_eq!(own.parent, std::os::unix::process::parent_id());
         assert_eq!(own.started, find(std::process::id()).unwrap().started);
         assert!(find(u32::MAX >> 1).is_none());
+    }
+
+    #[test]
+    fn a_tree_that_grows_ends_whole() {
+        use std::os::unix::process::CommandExt;
+        for round in 0..20 {
+            let grow = "f() { if [ $1 -gt 0 ]; then f $(($1 - 1)) & wait; else sleep 5; fi; }; f 60";
+            let mut shell = std::process::Command::new("/bin/sh").args(["-c", grow]).process_group(0).spawn().unwrap();
+            let group = shell.id() as libc::pid_t;
+            std::thread::sleep(std::time::Duration::from_millis(5 + round));
+            end_tree(shell.id());
+            shell.wait().unwrap();
+            // SAFETY: the calls take no pointer. While a process of the group is left, its number stays its own.
+            let is_left = || unsafe { libc::killpg(group, 0) } == 0;
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            while is_left() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let survived = is_left();
+            if survived {
+                // SAFETY: as above.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
+            assert!(!survived, "round {round}");
+        }
     }
 
     #[test]
