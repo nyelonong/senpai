@@ -11,6 +11,7 @@ mod answer;
 mod cli;
 mod commands;
 mod commit;
+mod commit_hook;
 mod config;
 mod containers;
 mod diag;
@@ -74,6 +75,9 @@ pub const EXIT_NOT_APPROVED: i32 = 1;
 pub const EXIT_ERROR: i32 = 2;
 
 fn main() -> ExitCode {
+    if let Some(code) = commit_hook::called_as_hook() {
+        return ExitCode::from(code as u8);
+    }
     let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::from_os(&a)).collect();
     if argv.len() == 1 && matches!(argv[0].display().as_str(), "--version" | "-V") {
         println!("senpai {}", env!("CARGO_PKG_VERSION"));

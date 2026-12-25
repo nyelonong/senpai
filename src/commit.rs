@@ -1,74 +1,27 @@
-//! `commit` and `gate` meet in a pass file: staging a new file changes the
-//! fingerprint an approval is bound to, so the hook compares the tree it is
-//! about to commit with the tree `senpai commit` prepared from the approved
-//! state.
+//! `senpai commit` stages the approved files and lets Git commit them. The
+//! last check is inside that commit, see `commit_hook`. `gate` is the hook that
+//! refuses every other commit.
 
-use std::fs;
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::path::Path;
 
 use crate::commands::emit;
 use crate::config::{interruption, Check, Config};
-use crate::error::{os_error, Error, Result};
+use crate::commit_hook::{self, git_path, HookFolder, Plan};
+use crate::error::{Error, Result};
 use crate::git::{self, Git};
 use crate::json::{Object, Value};
-use crate::ledger::{self, approval_state, Entry};
+use crate::ledger::{self, approval_state, newest_for, Used};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
 use crate::reviewer::{interrupted, SignalGuard};
-use crate::snapshot::{
-    absolute_path, collect_snapshot, committed_content_hash, hash_working_path, is_reviewed, raw_changes, FileSnapshot,
-    RepositorySnapshot, Snapshot, StatusEntry,
-};
+use crate::snapshot::{collect_snapshot, is_reviewed, merge_heads, raw_changes, FileSnapshot, RepositorySnapshot, Snapshot};
+use crate::tree::{self, line, IndexCopy};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
-const PASS_NAME: &str = "senpai-commit-tree";
-const PATHS_PER_CALL: usize = 500;
 const CHECK_TIMEOUT_ENV: &str = "SENPAI_CHECK_TIMEOUT";
 const CHECK_TIMEOUT_SECONDS: u64 = 600;
-
-fn line(output: &[u8]) -> String {
-    String::from_utf8_lossy(output).trim_end_matches(['\n', '\r']).to_string()
-}
-
-fn git_path(git: &dyn Git, root: &[u8], name: &str) -> Result<Vec<u8>> {
-    let mut output = git::run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", name])?;
-    if output.ends_with(b"\n") {
-        output.pop();
-    }
-    Ok(output)
-}
-
-fn read_optional(path: &[u8]) -> Result<Option<Vec<u8>>> {
-    match fs::read(os::os_path(path)) {
-        Ok(data) => Ok(Some(data)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::Other(os_error(&e, Some(path)))),
-    }
-}
-
-fn write_or_remove(path: &[u8], data: Option<&[u8]>) -> Result<()> {
-    let outcome = match data {
-        Some(data) => fs::write(os::os_path(path), data),
-        None => match fs::remove_file(os::os_path(path)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            other => other,
-        },
-    };
-    outcome.map_err(|e| Error::Other(os_error(&e, Some(path))))
-}
-
-/// Worktrees of one repository share a ledger, so the newest line can be about
-/// another one.
-fn newest_for(path: &[u8], root: &PyStr) -> Result<Option<Object>> {
-    let names_root = |entry: &Object| {
-        entry.get("repositories").and_then(Value::as_array).into_iter().flatten().any(|repository| {
-            repository.get("root").and_then(Value::as_pystr).is_some_and(|named| named == root)
-        })
-    };
-    Ok(ledger::read_entries(path)?.into_iter().rev().find(names_root))
-}
 
 fn refuse(reason: String) -> Result<i32> {
     emit(&Value::Object(Object::new().with("approved", false).with("state", Value::Null).with("reason", reason)))?;
@@ -128,104 +81,110 @@ struct Prepared<'a> {
     root: Vec<u8>,
     snapshot: &'a RepositorySnapshot,
     index_path: Vec<u8>,
-    index: Option<Vec<u8>>,
-    pass_path: Vec<u8>,
+    index: IndexCopy,
+}
+
+enum Ended {
+    Committed { id: String, problem: Option<String> },
+    /// Git did not move the branch, so the index is as it was.
+    Refused { is_over: bool, reason: String },
 }
 
 impl<'a> Prepared<'a> {
     fn new(git: &dyn Git, snapshot: &'a RepositorySnapshot) -> Result<Self> {
         let root = encode_path(&snapshot.root)?;
         let index_path = git_path(git, &root, "index")?;
-        Ok(Prepared {
-            index: read_optional(&index_path)?,
-            pass_path: git_path(git, &root, PASS_NAME)?,
-            root,
-            snapshot,
-            index_path,
-        })
-    }
-
-    fn unreviewed(&self, changes: &[StatusEntry]) -> Option<String> {
-        let sides = || self.snapshot.files.iter().map(|f| (&f.path, f.old_path.as_ref()));
-        changes.iter().find(|change| !is_reviewed(change, sides())).map(|change| change.path.display())
+        Ok(Prepared { index: IndexCopy::read(&index_path)?, root, snapshot, index_path })
     }
 
     fn check_staged(&self, git: &dyn Git) -> Result<()> {
-        match self.unreviewed(&raw_changes(git, &self.root, &["--cached", &self.snapshot.baseline])?) {
+        let sides = || self.snapshot.files.iter().map(|f| (&f.path, f.old_path.as_ref()));
+        let staged = raw_changes(git, &self.root, &["--cached", &self.snapshot.baseline])?;
+        match staged.iter().find(|change| !is_reviewed(change, sides())) {
             None => Ok(()),
-            Some(path) => Err(Error::Result(format!(
-                "{path} is staged in {} but is not part of the approval; unstage it first",
+            Some(change) => Err(Error::Result(format!(
+                "{} is staged in {} but is not part of the approval; unstage it first",
+                change.path.display(),
                 self.snapshot.root.display()
             ))),
         }
     }
 
-    fn stage(&self, git: &dyn Git) -> Result<String> {
-        // A file that is back at the old path of a rename is a change nobody
-        // reviewed, unless it has its own entry, so only an absent one is staged.
-        let mut gone = Vec::new();
-        for old in self.working_files().filter_map(|f| f.old_path.as_ref()) {
-            if fs::symlink_metadata(os::os_path(&absolute_path(&self.root, old)?)).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-                gone.push(encode_path(old)?);
-            }
-        }
-        let present = self.working_files().map(|f| encode_path(&f.path)).collect::<Result<Vec<_>>>()?;
-        for (options, paths) in [(&["--force-remove"][..], gone), (&["--add", "--remove", "--replace"][..], present)] {
-            for paths in paths.chunks(PATHS_PER_CALL) {
-                let mut args = git::args(&["update-index"]);
-                args.extend(git::args(options));
-                args.push("--".into());
-                args.extend(paths.iter().map(|path| os::os_string(path.clone())));
-                git.run(&self.root, &args, &[0])?;
-            }
-        }
-        for file in self.working_files() {
-            if hash_working_path(&absolute_path(&self.root, &file.path)?)? != file.content_hash {
-                return Err(Error::Result(format!("{} changed while it was staged; review it again", file.path.display())));
-            }
-        }
-        let tree = line(&git::run(git, &self.root, &["write-tree"])?);
-        self.check_tree(git, &tree)?;
-        Ok(tree)
+    /// The tree and the parents that the approval names.
+    fn planned(&self) -> Result<(String, Vec<String>)> {
+        let plan = self.snapshot.plan.as_ref().ok_or_else(|| Error::Result("the approval names no commit; review again".into()))?;
+        let tree = plan.tree.clone().map_err(|reason| Error::Result(format!("unable to commit {}: {reason}", self.snapshot.root.display())))?;
+        Ok((tree, plan.parents.clone()))
     }
 
-    /// Compares the written tree, because the index can still change after this check.
-    fn check_tree(&self, git: &dyn Git, tree: &str) -> Result<()> {
-        let changes = raw_changes(git, &self.root, &[&self.snapshot.baseline, tree])?;
-        if let Some(path) = self.unreviewed(&changes) {
-            return Err(Error::Result(format!(
-                "the commit would also change {path} in {}, which is not part of the approval; review it too",
-                self.snapshot.root.display()
-            )));
+    fn commit(&self, git: &dyn Git, message: &PyStr, plan: &Plan) -> Result<Ended> {
+        let outcome = self.stage_and_commit(git, message, plan);
+        if !matches!(outcome, Ok(Ended::Committed { .. })) {
+            self.index.write(&self.index_path)?;
         }
-        for file in self.snapshot.files.iter().filter(|f| f.staged) {
-            if !changes.iter().any(|c| c.path == file.path && committed_content_hash(c) == file.content_hash) {
-                return Err(Error::Result(format!("the staged part of {} changed; review it again", file.path.display())));
-            }
-        }
-        Ok(())
+        outcome
     }
 
-    fn working_files(&self) -> impl Iterator<Item = &FileSnapshot> {
-        self.snapshot.files.iter().filter(|f| !f.staged)
-    }
-
-    fn commit(&self, git: &dyn Git, message: &PyStr) -> Result<(String, bool)> {
-        let tree = self.stage(git)?;
-        write_or_remove(&self.pass_path, Some(tree.as_bytes()))?;
+    fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, plan: &Plan) -> Result<Ended> {
+        let name = self.snapshot.root.display();
+        let files = self.snapshot.files.iter().filter(|f| !f.staged).map(|f| (&f.path, f.old_path.as_ref()));
+        // The last check would find this too, but only after the hooks of the person ran.
+        if tree::write(git, &self.root, files)? != plan.tree {
+            return Err(Error::Result(format!("the reviewed files in {name} changed while they were staged; nothing was committed. Review them again")));
+        }
+        let hooks = HookFolder::create(&self.root, plan)?;
         let mut args = git::args(&["commit", "--quiet", "-m"]);
         args.push(os::os_string(encode_path(message)?));
-        let outcome = git.run(&self.root, &args, &[0]);
-        write_or_remove(&self.pass_path, None)?;
-        outcome?;
-        let commit = line(&git::run(git, &self.root, &["rev-parse", "HEAD"])?);
-        let committed = line(&git::run(git, &self.root, &["rev-parse", "HEAD^{tree}"])?);
-        Ok((commit, committed == tree))
+        let outcome = hooks.git.run(&self.root, &args, &[0]);
+        let Some(id) = plan.committed()? else {
+            return match outcome {
+                Ok(_) => self.committed_unchecked(git, plan),
+                Err(error) => match hooks.refused() {
+                    Some(refused) => Ok(Ended::Refused { is_over: refused.is_over, reason: refused.reason }),
+                    None => Err(error),
+                },
+            };
+        };
+        let is_there = is_on_branch(git, &self.root, &id)?;
+        let problem = match outcome {
+            Ok(_) if is_there => None,
+            Ok(_) => Some(format!("the last commit in {name} differs from the approved state: a Git hook replaced commit {id} after it was made")),
+            Err(error) if is_there => Some(format!("commit {id} in {name} is made and is as approved, but Git reported a problem after it: {}", error.message())),
+            Err(error) => {
+                let reason = format!("nothing was committed, but the approval is used up, because Git stopped in the last step. Your files are as they were; review them again. Git said: {}", error.message());
+                return Ok(Ended::Refused { is_over: false, reason });
+            }
+        };
+        Ok(Ended::Committed { id, problem })
     }
 
-    fn restore(&self) -> Result<()> {
-        write_or_remove(&self.index_path, self.index.as_deref())
+    /// Only a Git that ignores its hooks comes here.
+    fn committed_unchecked(&self, git: &dyn Git, plan: &Plan) -> Result<Ended> {
+        let id = line(&git::run(git, &self.root, &["rev-parse", "HEAD"])?);
+        ledger::append_ledger(&plan.ledgers, &plan.consumed(&id))?;
+        let problem = Some(format!("Git did not run the last check of senpai for commit {id} in {}, so compare that commit with your review", self.snapshot.root.display()));
+        Ok(Ended::Committed { id, problem })
     }
+}
+
+fn is_on_branch(git: &dyn Git, root: &[u8], commit: &str) -> Result<bool> {
+    Ok(line(&git.run(root, &git::args(&["merge-base", commit, "HEAD"]), &[0, 1, 128])?) == commit)
+}
+
+/// After a kill nobody has said yet how the commit ended, so this does.
+fn explain_used(git: &dyn Git, root: &PyStr, used: &Used) -> Result<Option<String>> {
+    if used.root != *root {
+        return Ok(None);
+    }
+    Ok(Some(if is_on_branch(git, &encode_path(root)?, &used.commit)? {
+        format!("commit {}, which is on this branch, already used the approval; other changes need a new review", used.commit)
+    } else {
+        format!(
+            "the approval was used for commit {}, which is not on this branch: the command was stopped before Git finished, or the commit was undone. \
+             Your files are still there; run `senpai review` again, then `senpai commit`",
+            used.commit
+        )
+    }))
 }
 
 pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result<i32> {
@@ -244,9 +203,11 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     let ledgers = ledger::ledger_paths(git, &repositories)?;
     let missing_approval = || -> Result<Option<String>> {
         for (repository, path) in repositories.iter().zip(&ledgers) {
-            let (approved, reason) = approval_state(newest_for(path, &repository.root)?.as_ref(), &snapshot.fingerprint);
+            let entry = newest_for(path, &repository.root)?;
+            let (approved, reason) = approval_state(entry.as_ref(), &snapshot.fingerprint);
             if !approved {
-                return Ok(Some(reason));
+                let used = ledger::used_by(entry.as_ref()).map(|used| explain_used(git, &repository.root, &used)).transpose()?;
+                return Ok(Some(used.flatten().unwrap_or(reason)));
             }
         }
         Ok(None)
@@ -280,30 +241,39 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         .collect::<Result<_>>()?;
     for (_, repository) in &prepared {
         repository.check_staged(git)?;
+        repository.planned()?;
     }
+    let run = os::uuid4_hex();
+    let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
     let mut commits: Vec<(String, String)> = Vec::new();
     let mut failure = None;
     for (index, repository) in &prepared {
         let name = repository.snapshot.root.display();
-        match repository.commit(git, messages.get(*index).unwrap_or(&messages[0])) {
-            Ok((commit, exact)) => {
-                commits.push((name.clone(), commit.clone()));
-                if !exact {
-                    failure = Some(format!("commit {commit} in {name} differs from the approved state: a Git hook changed it"));
-                    break;
-                }
+        let (tree, parents) = repository.planned()?;
+        let plan = Plan {
+            run: run.clone(),
+            root: repository.snapshot.root.clone(),
+            tree,
+            parents,
+            fingerprint: snapshot.fingerprint.clone(),
+            decision: field("decision"),
+            criterion: field("criterion"),
+            repositories: repositories.clone(),
+            ledgers: ledgers.clone(),
+            hooks: git_path(git, &repository.root, "hooks")?,
+        };
+        match repository.commit(git, messages.get(*index).unwrap_or(&messages[0]), &plan) {
+            Ok(Ended::Committed { id, problem }) => {
+                commits.push((name, id));
+                failure = problem;
             }
-            Err(error) => {
-                repository.restore()?;
-                failure = Some(error.message());
-                break;
-            }
+            Ok(Ended::Refused { is_over: true, reason }) if commits.is_empty() => return refuse(reason),
+            Ok(Ended::Refused { reason, .. }) => failure = Some(reason),
+            Err(error) => failure = Some(error.message()),
         }
-    }
-    if failure.is_none() || !commits.is_empty() {
-        let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
-        let entry = Entry::new("consumed", field("decision"), field("fingerprint"), field("criterion"), &repositories);
-        ledger::append_ledger(&ledgers, &entry)?;
+        if failure.is_some() {
+            break;
+        }
     }
     if let Some(failure) = failure {
         let done: Vec<String> = commits.iter().map(|(name, commit)| format!("{commit} in {name}")).collect();
@@ -324,16 +294,22 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
 pub fn command_gate(git: &dyn Git) -> Result<i32> {
     let root = b".";
     for replay in ["CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        if read_optional(&git_path(git, root, replay)?)?.is_some() {
+        if Path::new(&os::os_string(git_path(git, root, replay)?)).exists() {
             return Ok(EXIT_OK);
         }
     }
     let tree = line(&git::run(git, root, &["write-tree"])?);
-    let pass = read_optional(&git_path(git, root, PASS_NAME)?)?;
-    let merging = read_optional(&git_path(git, root, "MERGE_HEAD")?)?.is_some();
-    let head = git.run(root, &git::args(&["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]), &[0, 1, 128])?;
-    if pass.as_deref() == Some(tree.as_bytes()) || (!merging && line(&head) == tree) {
+    let head = |what: &str| -> Result<String> {
+        Ok(line(&git.run(root, &git::args(&["rev-parse", "--verify", "--quiet", what]), &[0, 1, 128])?))
+    };
+    let merged = merge_heads(git, root)?;
+    let is_merging = !merged.is_empty();
+    let parents: Vec<String> = Some(head("HEAD")?).filter(|id| !id.is_empty()).into_iter().chain(merged).collect();
+    if !is_merging && head("HEAD^{tree}")? == tree {
         return Ok(EXIT_OK);
+    }
+    if let Some(is_allowed) = commit_hook::gate(&tree, &parents)? {
+        return Ok(if is_allowed { EXIT_OK } else { EXIT_NOT_APPROVED });
     }
     crate::diag::write(
         "senpai: no approval covers this commit. Get one with `senpai review`, then commit with \

@@ -16,7 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("commits_deletions_renames_and_links", commits_deletions_renames_and_links),
     ("a_failed_commit_keeps_the_index_and_the_approval", a_failed_commit_keeps_the_index_and_the_approval),
     ("a_second_repository_that_fails_spends_the_approval", a_second_repository_that_fails_spends_the_approval),
-    ("reports_a_hook_that_changes_the_commit", reports_a_hook_that_changes_the_commit),
+    ("stops_a_commit_that_a_hook_changes", stops_a_commit_that_a_hook_changes),
     ("refuses_range_approvals_and_bad_messages", refuses_range_approvals_and_bad_messages),
     ("a_review_in_another_worktree_does_not_hide_the_approval", a_review_in_another_worktree_does_not_hide_the_approval),
     ("gate_allows_only_senpai_commit", gate_allows_only_senpai_commit),
@@ -30,7 +30,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_check_that_edits_reviewed_files_or_the_index_stops_the_commit", a_check_that_edits_reviewed_files_or_the_index_stops_the_commit),
     ("staged_folder_holds_additions_deletions_and_renames", staged_folder_holds_additions_deletions_and_renames),
     ("staged_refuses_conflicts_and_half_renames", staged_refuses_conflicts_and_half_renames),
-    ("a_hook_that_restages_a_staged_part_is_reported", a_hook_that_restages_a_staged_part_is_reported),
+    ("a_hook_that_restages_a_staged_part_stops_the_commit", a_hook_that_restages_a_staged_part_stops_the_commit),
     ("an_approval_revoked_by_the_checks_is_not_committed", an_approval_revoked_by_the_checks_is_not_committed),
     ("a_file_back_at_a_renamed_path_is_not_committed_unseen", a_file_back_at_a_renamed_path_is_not_committed_unseen),
     ("every_project_config_above_the_repository_applies", every_project_config_above_the_repository_applies),
@@ -246,14 +246,18 @@ fn a_second_repository_that_fails_spends_the_approval() {
     }
 }
 
-fn reports_a_hook_that_changes_the_commit() {
+fn stops_a_commit_that_a_hook_changes() {
     let case = Case::new();
     case.approve(&[&case.root], &[]);
+    let before = head(&case.root);
+    let staged = git(&case.root, &["diff", "--cached"]);
     pre_commit(&case.root, "echo formatted > a.py; git add a.py");
     let result = case.commit(&case.root, &["x"]);
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
-    assert!(result.stderr.contains("differs from the approved state"), "{}", result.stderr);
-    assert_eq!(last_state(&case.root), json!("consumed"));
+    assert!(result.stderr.contains("nothing was committed"), "{}", result.stderr);
+    assert!(result.stderr.contains("a Git hook"), "{}", result.stderr);
+    assert_eq!((head(&case.root), git(&case.root, &["diff", "--cached"])), (before, staged));
+    assert_eq!(case.commit(&case.root, &["x"]).code, EXIT_NOT_APPROVED, "the hook changed a reviewed file");
 }
 
 fn refuses_range_approvals_and_bad_messages() {
@@ -263,10 +267,7 @@ fn refuses_range_approvals_and_bad_messages() {
     for messages in [&[][..], &["  "], &["one", "two"]] {
         assert_eq!(case.commit(&case.root, messages).code, EXIT_ERROR, "{messages:?}");
     }
-    let mut entry = ledger(&case.root).pop().expect("an entry");
-    entry["repositories"][0]["base"] = json!("HEAD");
-    let path = git_common_dir(&case.root).join(LEDGER_NAME);
-    write(&path, &format!("{}{entry}\n", read(&path)));
+    case.approve_on_page(&["--base", "HEAD"]);
     let result = case.commit(&case.root, &["x"]);
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
     assert!(result.stderr.contains("range"), "{}", result.stderr);
@@ -721,16 +722,20 @@ fn staged_refuses_conflicts_and_half_renames() {
     assert!(conflict.stderr.contains("conflicts"), "{}", conflict.stderr);
 }
 
-fn a_hook_that_restages_a_staged_part_is_reported() {
+fn a_hook_that_restages_a_staged_part_stops_the_commit() {
     let case = Case::new();
     write(&case.root.join("a.py"), "mine\n");
     git(&case.root, &["add", "a.py"]);
     write(&case.root.join("a.py"), "mine\ntheirs\n");
     case.approve_on_page(&["--staged", "a.py"]);
     pre_commit(&case.root, "git add a.py");
+    let before = (head(&case.root), status(&case.root));
     let result = case.commit(&case.root, &["x"]);
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
-    assert!(result.stderr.contains("differs from the approved state"), "{}", result.stderr);
+    assert!(result.stderr.contains("nothing was committed"), "{}", result.stderr);
+    assert_eq!((head(&case.root), status(&case.root)), before);
+    pre_commit(&case.root, "exit 0");
+    assert_eq!(case.commit(&case.root, &["x"]).code, EXIT_OK);
 }
 
 fn an_approval_revoked_by_the_checks_is_not_committed() {
