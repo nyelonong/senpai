@@ -1602,3 +1602,115 @@ test('a review reports itself only while its rail has room', async () => {
   wide.leave();
   assert.deepEqual(wide.asked, ['/api/closed']);
 });
+
+const vendor = name => fs.readFileSync(path.join(__dirname, '../assets/vendor', name), 'utf8');
+
+function diagramFrame({dark = true} = {}) {
+  const parts = {};
+  const part = id => parts[id] ||= {id, hidden: id === 'trace', options: [], selectedIndex: 0, run: {}, classList: {toggle() {}},
+    add(option) { this.options.push(option); }, addEventListener(name, run) { this.run[name] = run; }};
+  const window = {addEventListener() {}};
+  const context = vm.createContext({window, parts, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Option: function (text) { this.text = text; }, document: {getElementById: part, body: {}},
+    getComputedStyle: () => ({backgroundColor: dark ? 'rgb(25, 28, 33)' : 'rgb(255, 255, 255)'}),
+    matchMedia: query => ({matches: query.includes('dark') && dark, addEventListener() {}})});
+  vm.runInContext(vendor('mermaid.min.js'), context);
+  vm.runInContext(pageOf('guide-diagram.html').match(/<script nonce="__SENPAI_DIAGRAM_NONCE__">([\s\S]*?)<\/script>/)[1], context);
+  return context;
+}
+const lettersOf = svg => svg.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const nodeAt = (svg, id) => svg.match(new RegExp(`class="node[^"]*" data-id="${id}"[^>]*translate\\(([-\\d.]+),([-\\d.]+)\\)`)).slice(1).map(Number);
+
+test('each vendored file is the file that PROVENANCE names', () => {
+  const rows = [...pageOf('PROVENANCE.md').matchAll(/^\| `([^`]+)` \| `([0-9a-f]{64})` \|$/gm)];
+  assert.equal(rows.length, 11);
+  for (const [, name, hash] of rows) {
+    const file = fs.readFileSync(path.join(__dirname, '../assets', name));
+    assert.equal(require('node:crypto').createHash('sha256').update(file).digest('hex'), hash, name);
+  }
+  assert.ok(rows.some(([, , hash]) => hash === 'bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5'), 'Mermaid 13.0.0');
+});
+
+test('a label can name a direction, and a line that cannot be drawn whole is not drawn', async () => {
+  const {drawing} = diagramFrame();
+  for (const source of [
+    'flowchart TD\n  a["shelf direction LR here"] --> b["cup"]\n  b --> c[last]',
+    'flowchart TD\n  a -->|direction TB| b[cup, not direction LRX] --> c[last]\n  c -- redirection TDs --> d[shelf]',
+    'flowchart TD\n  a["pick a direction\n  LR or not"] --> b[shelf cup] --> c[last]',
+    'stateDiagram-v2\n  a --> b: shelf direction LR cup\n  b --> last',
+    'classDiagram\n  a --> last : shelf direction LR cup',
+    'erDiagram\n  a ||--o{ last : "shelf direction LR cup"',
+  ]) {
+    const text = lettersOf((await drawing(source, 900)).svg);
+    for (const word of ['direction', 'shelf', 'cup', 'last']) assert.ok(text.includes(word), `${word} in ${source}: ${text}`);
+    assert.ok(!text.includes('#'), text);
+  }
+  const {svg} = await drawing('flowchart TD\n  subgraph s [Shop]\n    direction LR\n    a --> b\n  end', 900);
+  assert.equal(nodeAt(svg, 'a')[1], nodeAt(svg, 'b')[1], 'a real direction still turns its group');
+  for (const source of ['flowchart TD\n  a --> b; direction LR', 'flowchart TD\n  a --> direction\n  TB --> c']) {
+    assert.match((await drawing(source, 900)).reason, /direction LR.*own line/, source);
+  }
+  await assert.rejects(drawing('flowchart TD\n  a["direction LR"] --> b[', 900), 'another mistake is not blamed on the direction');
+});
+
+test('a diagram that is too wide runs down, and one that fits stays as written', async () => {
+  const {drawing} = diagramFrame();
+  const steps = count => 'flowchart LR\n' + Array.from({length: count}, (_, i) => `  s${i}[Step ${i} of the shop] --> s${i + 1}[Step ${i + 1} of the shop]`).join('\n');
+  const short = await drawing(steps(2), 900);
+  assert.equal(nodeAt(short.svg, 's0')[1], nodeAt(short.svg, 's2')[1]);
+  for (const [count, width] of [[2, 320], [9, 900]]) {
+    const turned = await drawing(steps(count), width);
+    assert.ok(nodeAt(turned.svg, 's0')[1] < nodeAt(turned.svg, 's2')[1], `${count} steps at ${width}`);
+    assert.ok(turned.width <= width);
+  }
+});
+
+test('a box is blue, the group around it is neutral, and bold has no asterisks', async () => {
+  for (const [dark, box, group] of [[true, '#203558', '#15181c'], [false, '#e4edfc', '#fbfbfc']]) {
+    const {svg} = await diagramFrame({dark}).drawing('flowchart LR\n  subgraph s [Shop]\n    a["one **blue** cup"]\n  end\n  subgraph t [Stock]\n    b\n  end\n  a -->|asks| b', 900);
+    assert.ok(svg.includes(`primaryColor,${box}`), svg.slice(0, 900));
+    assert.ok(svg.includes(`clusterBkg,${group}`), svg.slice(0, 900));
+    assert.ok(lettersOf(svg).includes('blue') && !svg.includes('**'));
+  }
+  const {svg} = await diagramFrame().drawing('flowchart LR\n  a["**all** of src/*.ts and lib/*.ts"] --> b["__init__.py"]', 900);
+  for (const text of ['src/*.ts', 'lib/*.ts', '__init__.py']) assert.ok(lettersOf(svg).includes(text), text);
+});
+
+test('a hostile diagram gets no script, link, image or remote style into the drawing', async () => {
+  const {drawing} = diagramFrame();
+  for (const source of [
+    'flowchart LR\n  a["<img src=x onerror=alert(1)><script>alert(1)</script>"] --> b',
+    'flowchart LR\n  a --> b\n  click a "javascript:alert(1)"\n  click b "https://evil.test/x"',
+    'flowchart LR\n  a@{ img: "https://evil.test/a.png", label: "cup", h: 60 } --> b',
+    'flowchart LR\n  a --> b\n  classDef z fill:url(https://evil.test/a.png)\n  class a z',
+    'flowchart LR\n  a --> b\n  style a fill:red" onclick="alert(1)',
+    '%%{init: {"securityLevel": "loose", "themeCSS": "*{background:url(https://evil.test/c)}", "fontFamily": "x;background:url(https://evil.test/d)"}}%%\nflowchart LR\n  a --> b\n  click b "https://evil.test/x"',
+  ]) {
+    const {svg} = await drawing(source, 900).catch(() => ({svg: ''}));
+    assert.doesNotMatch(svg, /<(?:script|img|image|a|foreignObject)\b|<[^>]* on\w+\s*=|<[^>]*(?:javascript:|evil\.test)/i, source);
+  }
+  await assert.rejects(drawing('flowchart LR\n' + '  a --> b\n'.repeat(81), 900, false), /81|80/);
+  await assert.rejects(drawing('flowchart LR\n' + '  a --> b\n'.repeat(501), 900, true), /501|500/);
+});
+
+test('a path is traced step by step over the nodes that Mermaid drew', async () => {
+  const frame = diagramFrame();
+  const {svg} = await frame.drawing('flowchart LR\n  pick["Pick a cup of the shop that is still there"] --> pay{Pay}\n  pay -->|no| stop[Ask **again**]\n  pay --> send', 900);
+  const found = pattern => [...svg.matchAll(pattern)].map(([, id, text = '']) => ({id, classes: new Set(),
+    dataset: {id, ast: id}, textContent: lettersOf(text), querySelectorAll: () => text.match(/<tspan x[\s\S]*?(?=<tspan x|$)/g)?.map(line => ({textContent: line.replace(/<[^>]+>/g, '')})) ?? [],
+    getBoundingClientRect: () => ({left: 0, right: 9}), classList: {toggle(name, on) { on ? this.owner.classes.add(name) : this.owner.classes.delete(name); }}}));
+  const nodes = found(/class="node[^"]*" data-id="([^"]+)"[^>]*>([\s\S]*?)<\/g>/g);
+  const edges = found(/data-ast="(e:[^"]+)"/g).map(edge => ({dataset: {ast: edge.id.replace('&gt;', '>')}}));
+  for (const node of nodes) node.classList.owner = node;
+  Object.assign(frame.parts.canvas, {querySelectorAll: query => query.startsWith('.node') ? nodes : edges, getBoundingClientRect: () => ({left: 0, right: 900})});
+  frame.controls([{label: 'Refused', nodes: ['pick', 'pay', 'stop']}, {label: 'No such arrow', nodes: ['pick', 'send']}, {label: 'No such box', nodes: ['pick', 'gone']}]);
+  const {trace, path, step} = frame.parts;
+  assert.equal(trace.hidden, false);
+  assert.deepEqual(path.options.map(({text}) => text), ['Refused']);
+  step.run.click();
+  assert.equal(frame.parts.status.textContent, '1 / 3 · Pick a cup of the shop that is still there');
+  step.run.click();
+  step.run.click();
+  assert.equal(frame.parts.status.textContent, '3 / 3 · Ask again');
+  assert.deepEqual(nodes.map(({id, classes}) => [id, ...classes]), [['pick', 'trace-visited'], ['pay', 'trace-visited'], ['stop', 'trace-current'], ['send']]);
+});
