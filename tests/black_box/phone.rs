@@ -35,6 +35,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_add_without_the_door_refuses_a_page_that_uses_its_port", an_add_without_the_door_refuses_a_page_that_uses_its_port),
     ("a_removal_forgets_the_phones_when_the_service_hangs", a_removal_forgets_the_phones_when_the_service_hangs),
     ("a_removal_that_failed_ends_a_code_that_waits", a_removal_that_failed_ends_a_code_that_waits),
+    ("a_code_from_before_a_removal_stays_dead", a_code_from_before_a_removal_stays_dead),
+    ("a_removal_that_is_not_complete_refuses_an_add", a_removal_that_is_not_complete_refuses_an_add),
+    ("an_add_that_a_removal_overtook_gives_no_code", an_add_that_a_removal_overtook_gives_no_code),
     ("the_end_of_the_address_ends_the_page_that_the_service_holds", the_end_of_the_address_ends_the_page_that_the_service_holds),
     ("a_socket_without_an_address_is_no_door", a_socket_without_an_address_is_no_door),
     ("a_list_with_a_wrong_port_lets_nobody_in", a_list_with_a_wrong_port_lets_nobody_in),
@@ -45,6 +48,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_removal_forgets_the_phones_with_a_foreign_agent_file", a_removal_forgets_the_phones_with_a_foreign_agent_file),
     #[cfg(target_os = "macos")]
     ("a_setup_of_the_address_opens_no_door_for_phones", a_setup_of_the_address_opens_no_door_for_phones),
+    #[cfg(target_os = "macos")]
+    ("a_setup_says_when_another_program_has_the_port_for_phones", a_setup_says_when_another_program_has_the_port_for_phones),
     #[cfg(target_os = "macos")]
     ("the_port_stays_taken_until_the_sharing_ends", the_port_stays_taken_until_the_sharing_ends),
     #[cfg(target_os = "macos")]
@@ -683,6 +688,57 @@ fn a_removal_that_failed_ends_a_code_that_waits() {
     phones.add("tablet");
 }
 
+/// Starts an `add` that waits for Tailscale after it wrote the list.
+fn slow_add(phones: &Phones, name: &str) -> std::process::Child {
+    let serving = phones.tailscale.0.join("serving");
+    let _ = std::fs::remove_file(&serving);
+    write(&phones.tailscale.0.join("slow"), "");
+    let adding = spawn(phones.tailscale.command(&phones.service.desk, &["phone", "add", name]));
+    wait_for(10.0, "the sharing", || serving.exists().then_some(()));
+    adding
+}
+
+fn a_code_from_before_a_removal_stays_dead() {
+    let phones = Phones::new();
+    let code = phones.new_code("lost");
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_OK);
+    let mut adding = slow_add(&phones, "mine");
+    assert_ne!(phones.send_code(&code).status, 204, "the service still runs, but the removal ended its code");
+    adding.kill().unwrap();
+    adding.wait().unwrap();
+    assert_ne!(phones.send_code(&code).status, 204);
+}
+
+fn a_removal_that_is_not_complete_refuses_an_add() {
+    let mut phones = Phones::new();
+    let code = phones.new_code("lost");
+    write(&phones.service.desk.home().join("address"), &format!("{}\n", phones.service.port()));
+    let (mut review, ..) = waiting_review(&phones);
+    let remove = |phones: &Phones| run(phones.tailscale.command(&phones.service.desk, &["address", "--remove"]));
+    let removed = remove(&phones);
+    assert!(removed.code == EXIT_ERROR && removed.stderr.contains("no phone has access") && removed.stderr.contains("waiting"), "{removed:?}");
+    let refused = phones.command(&["add", "mine"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains("senpai phone remove --all"), "{refused:?}");
+    assert_ne!(phones.send_code(&code).status, 204);
+    review.kill().unwrap();
+    review.wait().unwrap();
+    let again = wait_for(10.0, "the end of the review", || Some(remove(&phones)).filter(|again| again.code == EXIT_OK));
+    assert!(!phones.list().exists(), "{again:?}");
+    phones.service.stop();
+    phones.service.start();
+    phones.add("mine");
+}
+
+fn an_add_that_a_removal_overtook_gives_no_code() {
+    let phones = Phones::new();
+    let adding = slow_add(&phones, "pocket");
+    let removed = phones.command(&["remove", "--all"]);
+    let added = finish(adding, 15);
+    assert!(added.code == EXIT_ERROR && added.stdout.is_empty() && added.stderr.contains("removal"), "{added:?}");
+    assert_eq!((removed.code, phones.tailscale.served().trim()), (EXIT_OK, "{}"), "{removed:?}");
+    assert!(!phones.list().exists());
+}
+
 fn the_end_of_the_address_ends_the_page_that_the_service_holds() {
     for has_address_file in [false, true] {
         let mut phones = Phones::at_port(8443);
@@ -896,6 +952,35 @@ fn a_setup_of_the_address_opens_no_door_for_phones() {
         assert!(removed.code == EXIT_ERROR && removed.stderr.contains("`tailscale serve --https=443 off`"), "{removed:?}");
         assert!(is_untouched() && !list.exists());
     }
+}
+
+#[cfg(target_os = "macos")]
+fn a_setup_says_when_another_program_has_the_port_for_phones() {
+    use crate::address::{address, agent_file, free_port, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let port = free_port();
+    assert_eq!(address(desk, &["--port", &port]).code, EXIT_OK);
+    assert_eq!(tailscale.phone(desk, &["add"]).code, EXIT_OK);
+    assert!(!address(desk, &[]).stderr.contains("your phones"));
+    let door = port.parse::<u16>().unwrap() + 1;
+    // SAFETY: getuid has no preconditions.
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    Command::new("/bin/launchctl").args(["bootout", &domain]).arg(agent_file(desk).unwrap()).output().unwrap();
+    let program = wait_for(10.0, "the port", || std::net::TcpListener::bind(("127.0.0.1", door)).ok());
+    let again = address(desk, &[]);
+    assert!(again.code == EXIT_OK && again.stderr.contains("your phones cannot open the page"), "{again:?}");
+    let shared = tailscale.served();
+    let refused = tailscale.phone(desk, &["add", "tablet"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {door}")), "{refused:?}");
+    let removed = tailscale.phone(desk, &["remove", "--all"]);
+    assert!(removed.code == EXIT_ERROR && removed.stderr.contains("tailscale serve --https=443 off"), "{removed:?}");
+    assert_eq!(tailscale.served(), shared, "that port belongs to the other program now");
+    drop(program);
 }
 
 #[cfg(target_os = "macos")]

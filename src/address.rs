@@ -533,8 +533,7 @@ fn run(action: Action) -> Result<i32> {
         Action::Install(port) => {
             let _no_other_setup = phone::lock_setup(&inbox::ensure_home()?)?;
             agent.install(port, Door::Keep)?;
-            let has_door = agent.installed()?.as_deref().and_then(asked_door).is_some();
-            if phone::is_set_up(&agent.home) && !has_door {
+            if phone::is_set_up(&agent.home) && matches!(phone::door_of_service(), Ok(None)) {
                 diag::write("senpai address: your phones cannot open the page now; run `senpai phone add` to add them again\n");
             }
             diag::write("senpai address: run `senpai open` to sign your browser in, then bookmark the address\n");

@@ -659,9 +659,13 @@ Tailscale.
   that still waits. Then they ask the service for its port, end the page of Tailscale that uses
   it, and close the port. They end no other page.
 - When a later step fails, they say that no phone has access any more and what to do, and exit 2.
-  Until a removal is complete, `add` refuses. Run the same command again to finish it.
+  Until the port is closed, `add` refuses. Run the same command again to finish the removal. An
+  `add` that runs at the same time prints no code and exits 2.
 - When senpai does not hold the port, they leave Tailscale as it is. When Tailscale shows a page
   that uses the port, they print how to end it, and exit 2.
+- When you delete both the file `phones` and the port for phones in the LaunchAgent by hand, a
+  removal does not see the setup: nobody has access, but the page can stay in Tailscale. Find it
+  with `tailscale serve status`, and end it with `tailscale serve --https=PORT off`.
 - The host, and the origin of each signature, must have exactly this port. The passkey itself is
   for the name without the port, as browsers do it.
 - A cookie goes to every port of a name, so another page there can get it, but with the cookie

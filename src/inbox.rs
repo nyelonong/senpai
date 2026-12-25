@@ -1217,7 +1217,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             };
             let _ = reply(&mut writer, answer);
         }
-        "phone-door" => {
+        "phone-door" | "phone-end" => {
+            if op == "phone-end" {
+                service.lock().phone_code = None;
+            }
             let door = service.phone_port.map(|port| Object::new().with("port", Value::Int(port.into())));
             let _ = reply(&mut writer, door.unwrap_or_default());
         }

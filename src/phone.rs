@@ -430,8 +430,12 @@ fn left_as_it_is(shared: &Value, port: Option<u16>) -> Result<Option<Error>> {
     Ok(Some(other(format!("senpai does not know {unknown}, so it left Tailscale as it is; {advice}"))))
 }
 
-fn door_of_service() -> Result<Option<u16>> {
-    let reply = inbox::request_in_time(Object::new().with("op", "phone-door"))?;
+pub(crate) fn door_of_service() -> Result<Option<u16>> {
+    ask_for_door("phone-door")
+}
+
+fn ask_for_door(op: &str) -> Result<Option<u16>> {
+    let reply = inbox::request_in_time(Object::new().with("op", op))?;
     Ok(reply.get("port").and_then(Value::as_int).and_then(|port| port.try_into().ok()))
 }
 
@@ -519,6 +523,9 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
         Some(Err(more)) => other(format!("{}; and the setup is not taken back: {}; run `senpai phone remove --all`", error.message(), more.message())),
         _ => error,
     })?;
+    if !matches!(Phones::read(&home), Ok(Some(_))) {
+        return Err(other("a removal of the phones ran at the same time and ended this code; when it is complete, run `senpai phone add` again"));
+    }
     let page = format!("{}/", host.origin());
     diag::write(&format!(
         "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there and type {code}. The code works once, for {CODE_MINUTES} minutes\n"
@@ -563,14 +570,15 @@ fn take_down(home: &Path, rest: impl FnOnce(bool) -> Result<()>) -> Result<()> {
     let was_set_up = is_set_up(home) || address::may_have_phone_door();
     let (mut held, mut left) = (None, None);
     if was_set_up {
-        held = door_of_service()?;
+        held = ask_for_door("phone-end")?;
         left = stop_sharing(saved_host(home).map(|host| host.port), held)?;
     }
+    rest(held.is_some())?;
+    // Until here the list makes `add` refuse, because the setup is half gone.
     if is_set_up(home) {
         let _lock = lock(home)?;
         std::fs::remove_file(list_path(home)).map_err(|e| other(format!("unable to remove the list of phones: {e}")))?;
     }
-    rest(held.is_some())?;
     left.map_or(Ok(()), Err)
 }
 
