@@ -2424,8 +2424,8 @@ test('a long name shortens to its first part only when that part tells it apart'
   const long = ' and then the rest of a long name that does not fit';
   const short = (name, others = []) => shortName(name, [name, ...others]);
   assert.equal(short('Short: name (kept)'), 'Short: name (kept)');
-  assert.equal(short('Halaman kasir baru: daftar pesanan' + long), 'Halaman kasir baru');
-  assert.equal(short('Server toko lama (update dan reboot)' + long), 'Server toko lama');
+  assert.equal(short('New checkout page: list of orders' + long), 'New checkout page');
+  assert.equal(short('Old shop server (update and reboot)' + long), 'Old shop server');
   assert.equal(short('fix: the basket forgets a cup' + long), 'fix: the basket forgets a cup' + long);
   assert.equal(short('The basket forgets a cup' + long), 'The basket forgets a cup' + long);
   const phone = 'Checkout page: the phone' + long;
