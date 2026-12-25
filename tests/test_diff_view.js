@@ -179,6 +179,7 @@ class Element {
     this.style = {};
     this.listeners = {};
     this.hidden = false;
+    if (tag === 'textarea') this.value = '';
     this.scrollTop = 0;
     this.classes = new Set();
     this.classList = {
@@ -196,7 +197,11 @@ class Element {
   append(...children) { children.forEach(child => this.appendChild(typeof child === 'string' ? new TextNode(child) : child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
-  after(node) { const siblings = this.parent.children; siblings.splice(siblings.indexOf(this) + 1, 0, node); node.parent = this.parent; }
+  get nextElementSibling() { return this.parent.children.slice(this.parent.children.indexOf(this) + 1).find(child => child.nodeType === 1) || null; }
+  after(node) { node.remove?.(); const siblings = this.parent.children; siblings.splice(siblings.indexOf(this) + 1, 0, node); node.parent = this.parent; }
+  replaceWith(node) { this.after(node); this.remove(); }
+  get isConnected() { return Boolean(this.parent); }
+  get parentElement() { return this.parent; }
   remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
   setAttribute(name, value) { this.attributes[name] = value; }
   removeAttribute(name) { delete this.attributes[name]; }
@@ -205,6 +210,8 @@ class Element {
   scrollIntoView() { this.scrolled = true; if (this.onScroll) this.onScroll(); }
   focus() { this.focused = true; }
   matches(selector) {
+    const no = /:not\(([^)]*)\)/.exec(selector);
+    if (no) return !this.matches(no[1]) && this.matches(selector.replace(no[0], ''));
     const tag = /^[a-z][a-z0-9-]*/i.exec(selector);
     if (tag && this.tagName !== tag[0].toUpperCase()) return false;
     const className = /^\.([\w-]+)/.exec(selector);
@@ -227,7 +234,8 @@ function page(lines, file = {}) {
   ui.composer.hidden = true;
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
-  const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
+  ['composer-save', 'composer-ask', 'review-comment'].forEach(id => { ui[id] = new Element(); });
+  const context = {PHONE: false, ACTS: false, matchMedia: () => ({matches: false}), clearTimeout, state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
     md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
     el: id => ui[id], document: {body: new Element('body'), createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
     lineTokens: () => null, fileIcon: () => new Element(), statusClass: () => '',
@@ -236,12 +244,12 @@ function page(lines, file = {}) {
     visibleFiles: () => state.files.filter(file => file.path.includes(state.filter))};
   const functions = ['isRepeatedHeader', 'sideNumber', 'pathLabel', 'makeRow', 'makeSideCell', 'diffRow', 'setDiffView', 'renderDiff', 'renderFileDiff',
     'setReviewView', 'onReviewTabKey', 'renderGuideOverview', 'renderGuidedDiff', 'guideLayout', 'visibleFiles',
-    'markThreadedRows', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
+    'markThreadedRows', 'lineAnchor', 'jumpToLine', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
     'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
     'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile'];
   vm.createContext(context);
-  vm.runInContext(functions.map(pageFunction).join('\n') + '\n' + pageOf('review-guide.js'), context);
+  vm.runInContext([...functions.map(pageFunction), pageOf('review-guide.js'), pageOf('review-questions.js')].join('\n'), context);
   context.renderDiff();
   return {context, state, ui};
 }
@@ -2256,4 +2264,182 @@ test('a search says what it did not show', () => {
   assert.deepEqual(hitsNote(found(50, 80), true), ['These are the first 50 of 80. Add a word to find the others.']);
   assert.deepEqual(hitsNote(found(0, 0, 1)), ['No document has these words.', '1 document is larger than 1 MB or only in iCloud, so its text was not searched.']);
   assert.match(hitsNote(found(1, 1, 3))[0], /^3 documents are .* their text/);
+});
+
+const {questionThreads, situationOf, labelOf} = require('../assets/review-questions.js');
+const shopLine = number => ({scope: 'line', repository: '/repo', path: 'src/example.js', side: 'new', start_line: number, end_line: number});
+const asked = (number, state, more = {}) => ({number, id: 'q' + number, follows: null, about: shopLine(2), text: 'Question ' + number, age: 5, given_age: 5, state,
+  answer: state === 'answered' ? 'Answer ' + number : undefined, ...more});
+const talkOf = (questions, more = {}) => ({can_answer: true, takes: true, listens: true, changed: false, ended: null, revision: 1, questions, ...more});
+
+test('the state of a question says only what senpai knows', () => {
+  const of = (questions, more = {}, {since = 0, isLost = false} = {}) => situationOf(questions.at(-1), {data: talkOf(questions, more), since, isLost});
+  assert.equal(of([asked(1, 'answered')], {ended: 'stopped'}), 'answered');
+  assert.equal(of([asked(1, 'given')], {ended: 'stopped'}), 'ended');
+  assert.equal(of([asked(1, 'given')], {}, {isLost: true}), 'lost');
+  assert.equal(of([asked(1, 'given')], {listens: false}), 'given');
+  assert.equal(of([asked(1, 'given')], {listens: false}, {since: 295}), 'long');
+  assert.equal(of([asked(1, 'waits')], {listens: false}), 'away');
+  assert.equal(of([asked(1, 'waits')]), 'going');
+  assert.equal(of([asked(1, 'waits')], {}, {since: 400}), 'untaken');
+  assert.equal(of([asked(1, 'given'), asked(2, 'waits')], {listens: false}), 'next');
+  assert.equal(of([asked(1, 'given', {given_age: 290}), asked(2, 'waits')], {listens: false}, {since: 20}), 'behind');
+  assert.equal(of([asked(1, 'given'), asked(2, 'waits'), asked(3, 'waits')], {listens: false}), 'later');
+  for (const now of ['answered', 'ended', 'lost', 'given', 'long', 'away', 'going', 'untaken', 'next', 'behind', 'later']) assert.equal(labelOf(now, 24, false).length, 2, now);
+  assert.deepEqual(labelOf('given', 24), ['Waiting 24 s', '']);
+  assert.deepEqual(labelOf('long', 384), ['Waiting 6 min', 'warn']);
+});
+
+test('a question and what follows it are one thread', () => {
+  const threads = questionThreads([asked(1, 'answered'), asked(2, 'waits'), asked(3, 'waits', {follows: 1})]);
+  assert.deepEqual(threads.map(({number, turns}) => [number, turns.map(turn => turn.number)]), [[1, [1, 3]], [2, [2]]]);
+});
+
+function talkPage() {
+  const setup = page([line('context', 1, 1), line('add', null, 2), line('add', null, 3)]);
+  const {context, state, ui} = setup;
+  const posts = [];
+  const replies = [];
+  const body = context.document.body;
+  body.append(ui.composer);
+  Object.assign(state, {data: {}, nextThreadId: 1});
+  Object.assign(context, {crypto, AbortController, setTimeout: () => 0, NotSent: class extends Error {}, keepDraft() {}, renderFooter() {}, reviewText: () => ui['review-comment'].value || ''});
+  Object.assign(context.boot, {url: '/review/'});
+  context.document.createElementNS = (_, tag) => new Element(tag);
+  Object.assign(context.document, {activeElement: body, hidden: false, addEventListener() {}});
+  context.refreshThreads = () => context.markThreadedRows();
+  context.hideComposer = () => { state.pendingTarget = null; ui.composer.hidden = true; };
+  context.postAction = async (url, sent) => {
+    posts.push([url, JSON.parse(sent)]);
+    const reply = await replies.shift();
+    if (reply instanceof Error) throw reply;
+    return {ok: reply.status === 200, status: reply.status, json: async () => reply.body || {}};
+  };
+  context.talkSetup = data => { context.data = data; vm.runInContext('takeQuestions(data)', context); };
+  vm.runInContext('talk.composer = el("composer")', context);
+  const cards = () => ui.diff.querySelectorAll('.q-card');
+  const press = (node, name) => node.querySelectorAll('button').find(button => button.textContent === name).listeners.click();
+  return {...setup, posts, replies, cards, press, take: context.talkSetup, said: () => ui.message.textContent, settle: () => new Promise(resolve => setImmediate(resolve))};
+}
+
+test('an answer comes under the line of its question, as plain text', () => {
+  const {state, ui, context, cards, take, said} = talkPage();
+  take(talkOf([asked(1, 'given'), asked(2, 'waits', {about: shopLine(3)})], {listens: false}));
+  assert.equal(cards().length, 2);
+  assert.ok(context.diffRow(0, 1, 'new').classes.has('asked'));
+  assert.match(cards()[0].textContent, /line 2Waiting 5 sQuestion 1The agent has your question\.Take it back/);
+  assert.match(cards()[1].textContent, /line 3Next in line/);
+  state.threads.push({id: 1, text: 'A comment', target: shopLine(2)});
+  context.markThreadedRows();
+  const [first] = cards();
+  assert.ok(first.parent.children[first.parent.children.indexOf(first) - 1].classes.has('thread-card'), 'the comment stays first');
+  take(talkOf([asked(1, 'answered', {answer: '<b>Yes</b>'}), asked(2, 'given', {about: shopLine(3)})]));
+  assert.match(cards()[0].textContent, /New answer.*<b>Yes<\/b>/);
+  assert.match(said(), /The agent answered: Question 1/);
+  assert.equal(cards()[0].querySelectorAll('b').length, 0);
+  take(talkOf([asked(1, 'answered', {answer: '<b>Yes</b>'})]));
+  assert.equal(cards().length, 1);
+  assert.equal(context.diffRow(0, 2, 'new').classes.has('asked'), false);
+});
+
+test('typed words stay while the questions change around them', () => {
+  const {cards, take, context} = talkPage();
+  take(talkOf([asked(1, 'answered')]));
+  const field = cards()[0].querySelector('textarea');
+  field.value = 'And five';
+  field.listeners.input();
+  take(talkOf([asked(1, 'answered'), asked(2, 'given', {follows: 1})]));
+  assert.equal(cards()[0].querySelector('textarea'), field);
+  take(talkOf([asked(1, 'answered'), asked(2, 'answered', {follows: 1})], {ended: 'stopped'}));
+  assert.equal(cards()[0].querySelector('textarea'), field);
+  assert.equal(field.value, 'And five');
+  context.renderDiff();
+  assert.equal(cards()[0].querySelector('textarea'), field);
+});
+
+test('a question goes out once, also after a double click and a lost reply', async () => {
+  const {context, ui, take, posts, replies, said, state} = talkPage();
+  take(talkOf([]));
+  context.openComposer(shopLine(2));
+  assert.equal(ui['composer-ask'].hidden, false);
+  ui['composer-text'].value = 'Why two?';
+  replies.push(new Error('lost'));
+  await Promise.all([context.askFromComposer(), context.askFromComposer()]);
+  assert.equal(posts.length, 1);
+  assert.equal(ui.composer.hidden, false);
+  assert.equal(ui['composer-text'].value, 'Why two?');
+  assert.match(said(), /No answer came back/);
+  replies.push({status: 200});
+  await context.askFromComposer();
+  assert.equal(posts[1][1].id, posts[0][1].id);
+  assert.deepEqual(plain(posts[1][1].about), shopLine(2));
+  assert.equal(ui.composer.hidden, true);
+  assert.equal(state.pendingTarget, null);
+  context.openComposer(shopLine(2));
+  ui['composer-text'].value = 'Why two?';
+  replies.push({status: 409, body: {error: 'This agent takes no questions.'}});
+  await context.askFromComposer();
+  assert.notEqual(posts[2][1].id, posts[1][1].id);
+  assert.equal(said(), 'This agent takes no questions.');
+  assert.equal(ui['composer-text'].value, 'Why two?');
+});
+
+test('an agent that cannot answer gets no Ask button', () => {
+  const {context, ui, take, cards} = talkPage();
+  take(talkOf([], {can_answer: false, takes: false, listens: false}));
+  context.openComposer(shopLine(2));
+  assert.equal(ui['composer-ask'].hidden, true);
+  assert.equal(ui['composer-save'].hidden, false);
+  assert.equal(ui['composer-text'].placeholder, 'What should change?');
+  assert.equal(cards().length, 0);
+  take(talkOf([]));
+  assert.equal(ui['composer-ask'].hidden, false);
+});
+
+test('a question becomes a comment only when the agent has not answered it', async () => {
+  const {state, take, cards, press, replies, posts, said, settle} = talkPage();
+  take(talkOf([asked(1, 'waits')], {listens: false}));
+  assert.match(cards()[0].textContent, /Not delivered/);
+  replies.push({status: 409, body: {error: 'The agent answered this question already.'}});
+  press(cards()[0], 'Make it a comment');
+  await settle();
+  assert.equal(state.threads.length, 0);
+  assert.equal(said(), 'The agent answered this question already.');
+  replies.push(new Error('lost'));
+  press(cards()[0], 'Make it a comment');
+  await settle();
+  assert.deepEqual(plain(state.threads), [{id: 1, resolved: false, text: 'Question 1', target: shopLine(2)}]);
+  assert.match(said(), /maybe has your question too/);
+  assert.deepEqual(posts.map(([url, sent]) => [url, sent.number]), [['/review/api/take-back', 1], ['/review/api/take-back', 1]]);
+});
+
+test('a proposed change waits for the person, and becomes a comment at its place', () => {
+  const {state, take, cards, press} = talkPage();
+  const answered = asked(1, 'answered', {change: 'Let go at once.'});
+  take(talkOf([answered]));
+  press(cards()[0], 'Keep the code');
+  assert.match(cards()[0].textContent, /You keep the code as it is\./);
+  assert.equal(state.threads.length, 0);
+  take(talkOf([{...answered, change: 'Let go later.'}]));
+  press(cards()[0], 'Add to my comments');
+  assert.deepEqual(plain(state.threads), [{id: 1, resolved: false, text: 'Let go later.', target: shopLine(2)}]);
+  assert.match(cards()[0].textContent, /In your comments\./);
+  state.threads = [];
+  take(talkOf([{...answered, change: 'Let go later.'}]));
+  assert.match(cards()[0].textContent, /Add to my comments/, 'a deleted comment can come back');
+});
+
+test('a page that nobody looks at holds no connection', async () => {
+  const {context, settle} = talkPage();
+  const seen = [];
+  const listeners = [];
+  Object.assign(context.document, {hidden: true, addEventListener: (_, listener) => listeners.push(listener)});
+  context.fetch = async url => { seen.push(url); return {ok: true, json: async () => talkOf([], {revision: 7, ended: seen.length > 1 ? 'approve' : null})}; };
+  const end = vm.runInContext('followQuestions()', context);
+  await settle();
+  assert.deepEqual(seen, []);
+  context.document.hidden = false;
+  listeners.forEach(listener => listener());
+  await end;
+  assert.deepEqual(seen, ['/review/api/questions', '/review/api/questions?seen=7']);
 });

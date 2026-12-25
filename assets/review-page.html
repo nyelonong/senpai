@@ -620,6 +620,63 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
 [data-phone] :is(#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
+/* --------------------------------------------- questions inside the review */
+.q-icon{flex:none; width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round}
+button:has(>.q-icon){display:inline-flex; align-items:center; gap:7px}
+.q-new{background:var(--accent); color:var(--on-accent); border-radius:999px; padding:0 8px; font-size:12.5px; font-weight:650; line-height:20px; white-space:nowrap}
+.q-card{gap:10px}
+.q-top{display:flex; gap:8px; align-items:center; width:100%; padding:0; background:none; border:0; border-radius:8px; text-align:left; font-size:13px; font-weight:600; color:var(--accent); white-space:normal}
+.q-top .place{min-width:0; overflow-wrap:anywhere}
+.q-top .state{margin-left:auto; flex:none; color:var(--muted); font-weight:500; font-variant-numeric:tabular-nums; white-space:nowrap}
+.q-top .state.warn{color:var(--warn-fg); font-weight:650}
+.q-top .state.q-new{color:var(--on-accent); font-weight:650}
+.q-turns{display:grid; gap:10px; font-size:14px; line-height:1.5}
+.q-turns p{margin:0; white-space:pre-wrap; overflow-wrap:anywhere}
+.q-you{justify-self:end; max-width:88%; background:var(--accent-soft); border-radius:14px 14px 4px 14px; padding:7px 12px}
+.q-agent small{display:block; color:var(--faint); font-size:12.5px; font-weight:600}
+.q-wait{display:flex; gap:9px; align-items:baseline; color:var(--muted); font-size:13.5px}
+.q-wait i{flex:none; width:7px; height:7px; border-radius:50%; background:var(--accent); animation:q-breathe 2.8s ease-in-out infinite}
+.q-wait.quiet i{background:none; box-shadow:inset 0 0 0 1.5px var(--faint); animation:none}
+@keyframes q-breathe{50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.q-wait i{animation:none}}
+.q-stuck{background:var(--warn-bg); color:var(--warn-fg); border-radius:12px; padding:9px 12px; font-size:13.5px; line-height:1.45}
+.q-acts{display:flex; flex-wrap:wrap; gap:6px}
+.q-suggest{border:1.5px solid var(--line); border-radius:12px; padding:10px 12px; display:grid; gap:8px; font-size:14px; line-height:1.45}
+.q-suggest b{font-weight:650}
+.q-suggest p{margin:0; white-space:pre-wrap; overflow-wrap:anywhere}
+.q-suggest .done{color:var(--muted); font-size:13.5px}
+.q-more{display:flex; gap:6px; align-items:end}
+.q-more textarea{min-height:36px; font-size:14px; padding:7px 12px; resize:none; field-sizing:content; max-height:180px}
+.q-more button{flex:none; min-height:36px}
+.q-line{display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; color:var(--fg); font-weight:400}
+.q-card.folded{gap:4px}
+.row.asked .ln{position:relative}
+.row.asked .ln:first-child::before{content:"?"; position:absolute; left:3px; top:3px; width:15px; height:15px; border-radius:50%; font:700 10.5px/15px var(--font); text-align:center;
+  color:var(--on-accent); background:var(--accent)}
+/* Two buttons with two results have two looks. */
+#composer .acts{align-items:stretch; gap:8px}
+#composer .acts .link-like{background:none; color:var(--muted); font-size:13.5px; margin-right:auto}
+.q-send{padding:7px 16px 8px 13px; border-radius:16px; text-align:left; line-height:1.3; grid-template-columns:auto auto; column-gap:9px; align-items:center; align-content:center; justify-content:center; justify-items:start}
+button.q-send:has(>.q-icon){display:grid; gap:0 9px}
+.q-send small{grid-column:2; font-size:12.5px; font-weight:400; opacity:.85}
+.q-send .q-icon{grid-row:1 / 3; width:19px; height:19px}
+#composer.here{position:static; transform:none; width:auto; margin:0 0 16px; font-family:var(--font); white-space:normal; border:1.5px solid var(--accent-soft); z-index:1; scroll-margin:16px; grid-column:1 / -1}
+#composer.here textarea{font-size:14.5px}
+.rows > #composer.here{margin:6px 12px 10px}
+.file:not(.split) > .rows > #composer.here{margin-left:116px; max-width:62ch}
+@media(max-width:760px){
+  .q-acts button,.q-suggest button,.q-more button{min-height:44px}
+  .q-more textarea{min-height:44px; font-size:16px; padding:10px 14px}
+  .q-top{min-height:32px}
+  .rows .q-card.thread-card{margin:6px 8px 12px}
+  .rows > #composer.here,.file:not(.split) > .rows > #composer.here{margin:6px 8px 12px; padding:12px}
+  #composer textarea,#composer.here textarea{font-size:16px}
+  #composer .acts{display:grid; grid-template-columns:1fr 1fr}
+  #composer .acts:has(>.q-send[hidden]){grid-template-columns:1fr}
+  #composer .acts .link-like{grid-column:1 / -1; grid-row:2; margin:0; min-height:40px}
+  .q-send{padding:8px 12px 9px 11px; min-height:54px}
+  .q-send small{font-size:12px}
+}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
 </style>
@@ -707,10 +764,11 @@ __SENPAI_MENU__
 </main>
 <div id="composer" hidden>
   <div class="where" id="composer-where"></div>
-  <textarea id="composer-text" rows="3" placeholder="Describe the problem on the selected lines. &#9166; saves, Esc cancels."></textarea>
+  <textarea id="composer-text" rows="3" aria-labelledby="composer-where"></textarea>
   <div class="acts">
-    <button id="composer-cancel" class="tiny">Cancel</button>
-    <button id="composer-save" class="tiny primary">Add comment</button>
+    <button id="composer-cancel" class="link-like">Cancel</button>
+    <button id="composer-save" class="q-send"><svg class="q-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M5 5h13l-3 4 3 4H5"/></svg><span>Add comment</span><small>with your decision</small></button>
+    <button id="composer-ask" class="q-send primary"><svg class="q-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.500A2.500 2.500 0 016.500 4h11A2.500 2.500 0 0120 6.500v7a2.500 2.500 0 01-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 014 13.500z"/></svg><span>Ask now</span><small>answer comes here</small></button>
   </div>
 </div>
 <footer>
@@ -751,6 +809,9 @@ __HTML_DIFF_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 __HTML_GUIDE_VIEW__
+</script>
+<script nonce="__SENPAI_NONCE__">
+__HTML_QUESTIONS_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
@@ -1726,7 +1787,7 @@ function onDiffKey(event) {
 
 function onSelectionEnter(event) {
   if (event.key !== "Enter" || !state.selection) return false;
-  if (boot.mode === "document" && event.target.closest?.(".doc-table-scroll")) return false;
+  if (boot.mode === "document" && event.target.closest?.(".doc-table-scroll,button,a,summary")) return false;
   if (boot.mode !== "document" && (state.submitted || state.dialog || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey)) return false;
   event.preventDefault();
@@ -2043,6 +2104,7 @@ function renderGuidedDiff(host, overview) {
 function renderDiff() {
   state.changeLocation = null;
   state.changeStops = collectChangeStops();
+  parkQuestions();
   const host = el("diff");
   const first = host.firstElementChild;
   const guide = state.data?.guide;
@@ -2268,43 +2330,51 @@ function renderMarkdownDiff(file, fileIndex, only) {
 // the range's last line, so the diff itself shows where the work is.
 function markThreadedRows() {
   const host = el("diff");
-  for (const card of host.querySelectorAll(".thread-card")) card.remove();
-  for (const row of host.querySelectorAll(".row, .md-item")) {
-    row.classList.remove("threaded");
-    row.classList.remove("resolved-thread");
-  }
+  for (const card of host.querySelectorAll(".thread-card:not(.q-card)")) card.remove();
+  for (const row of host.querySelectorAll(".row, .md-item, .blk")) row.classList.remove("threaded", "resolved-thread");
   const after = new Map();
   for (const thread of state.threads) {
     if (thread.target.scope !== "line") continue;
-    const fileIndex = state.files.findIndex(
-      (file) => file.path === thread.target.path && file.repository === thread.target.repository);
-    if (fileIndex < 0) continue;
-    const file = state.files[fileIndex];
-    const side = thread.target.side || "new";
-    const rowFor = (number) => {
-      const index = file.lines.findIndex((line) => line.type !== "meta" && lineNumberFor(line, thread.target.side) === number);
-      return index < 0 ? null : diffRow(fileIndex, index, side);
-    };
-    if (renderedMarkdown(fileIndex)) {
-      const item = Array.from(el("diff").querySelectorAll('.md-item[data-file="' + fileIndex + '"][data-side="' + side + '"]'))
-        .find(node => Number(node.dataset.start) <= thread.target.end_line && thread.target.start_line <= Number(node.dataset.end));
-      if (!item) continue;
-      item.classList.add("threaded");
-      const card = threadCard(thread);
-      (after.get(item) || item).after(card);
-      after.set(item, card);
-      continue;
-    }
-    const row = rowFor(thread.target.start_line);
-    if (!row) continue;
-    row.classList.add("threaded");
-    if (thread.resolved) row.classList.add("resolved-thread");
-    const last = rowFor(thread.target.end_line) || row;
-    const anchor = last.closest(".split-row") || last;
+    const place = lineAnchor(thread.target);
+    if (!place) continue;
+    const {first, anchor} = place;
+    first.classList.add("threaded");
+    if (thread.resolved) first.classList.add("resolved-thread");
     const card = threadCard(thread);
     (after.get(anchor) || anchor).after(card);
     after.set(anchor, card);
   }
+  placeQuestions();
+}
+
+// The first row of a target, and the node that its cards come after.
+function lineAnchor(target) {
+  const host = el("diff");
+  if (boot.mode === "document") {
+    const nodeAt = (number) => {
+      const block = (state.blocks || []).find(({start, end}) => number >= start && number <= end);
+      return block ? host.querySelector('[data-start="' + block.start + '"]') : null;
+    };
+    const first = nodeAt(target.start_line);
+    return first && {first, anchor: nodeAt(target.end_line) || first};
+  }
+  const fileIndex = state.files.findIndex((file) => file.path === target.path && file.repository === target.repository);
+  if (fileIndex < 0) return null;
+  const file = state.files[fileIndex];
+  const side = target.side || "new";
+  if (renderedMarkdown(fileIndex)) {
+    const item = Array.from(host.querySelectorAll('.md-item[data-file="' + fileIndex + '"][data-side="' + side + '"]'))
+      .find((node) => Number(node.dataset.start) <= target.end_line && target.start_line <= Number(node.dataset.end));
+    return item ? {first: item, anchor: item} : null;
+  }
+  const rowAt = (number) => {
+    const index = file.lines.findIndex((line) => line.type !== "meta" && lineNumberFor(line, target.side) === number);
+    return index < 0 ? null : diffRow(fileIndex, index, side);
+  };
+  const first = rowAt(target.start_line);
+  if (!first) return null;
+  const last = rowAt(target.end_line) || first;
+  return {first, anchor: last.closest(".split-row") || last};
 }
 
 function threadCard(thread) {
@@ -2375,7 +2445,7 @@ function renderDocument() {
   renderOutline();
   renderThreads();
   renderFooter();
-  markDocumentThreadedRows();
+  markThreadedRows();
   drawDiagrams();
 }
 
@@ -2658,28 +2728,6 @@ function paintSelection() {
   }
 }
 
-function markDocumentThreadedRows() {
-  const host = el("diff");
-  for (const card of host.querySelectorAll(".thread-card")) card.remove();
-  for (const node of host.querySelectorAll(".blk")) node.classList.remove("threaded", "resolved-thread");
-  const after = new Map();
-  for (const thread of state.threads) {
-    if (thread.target.scope !== "line") continue;
-    const wanted = thread.target.start_line;
-    const block = (state.blocks || []).find((item) => wanted >= item.start && wanted <= item.end);
-    if (!block) continue;
-    const node = host.querySelector('[data-start="' + block.start + '"]');
-    if (!node) continue;
-    node.classList.add("threaded");
-    if (thread.resolved) node.classList.add("resolved-thread");
-    const last = (state.blocks || []).find((item) => thread.target.end_line >= item.start && thread.target.end_line <= item.end);
-    const anchor = (last && host.querySelector('[data-start="' + last.start + '"]')) || node;
-    const card = threadCard(thread);
-    (after.get(anchor) || anchor).after(card);
-    after.set(anchor, card);
-  }
-}
-
 function threadLocation(target) {
   if (target.scope === "review") return "whole review";
   return target.path + ":" + target.start_line +
@@ -2689,16 +2737,19 @@ function threadLocation(target) {
 
 function jumpToThread(thread) {
   setCommentsCollapsed(false);
-  if (thread.target.scope !== "line") return;
+  if (thread.target.scope === "line") jumpToLine(thread.target);
+}
+
+function jumpToLine(target) {
   if (boot.mode === "document") {
-    const wanted = thread.target.start_line;
+    const wanted = target.start_line;
     const block = (state.blocks || []).find(
       (item) => wanted >= item.start && wanted <= item.end);
     if (block) jumpToRange(block.start, block.end);
     return;
   }
   const fileIndex = state.files.findIndex(
-    (file) => file.path === thread.target.path && file.repository === thread.target.repository);
+    (file) => file.path === target.path && file.repository === target.repository);
   if (fileIndex < 0) return;
   if (isSectionView()) setReviewView(codeView());
   if (!visibleFiles().includes(state.files[fileIndex])) {
@@ -2710,9 +2761,9 @@ function jumpToThread(thread) {
   renderDiff();
   const file = state.files[fileIndex];
   const rowIndex = file.lines.findIndex(
-    (line) => line.type !== "meta" && lineNumberFor(line, thread.target.side) === thread.target.start_line);
+    (line) => line.type !== "meta" && lineNumberFor(line, target.side) === target.start_line);
   if (rowIndex < 0) return;
-  const row = diffRow(fileIndex, rowIndex, thread.target.side || "new");
+  const row = diffRow(fileIndex, rowIndex, target.side || "new");
   if (!row) return;
   row.scrollIntoView({block: "center"});
   row.classList.remove("flash");
@@ -2872,14 +2923,7 @@ function showComposer() {
     say("Select existing lines on one side within a continuous range.", "warn");
     return;
   }
-  state.pendingTarget = target;
-  el("composer-where").textContent = target.path + ":" + target.start_line +
-    (target.end_line === target.start_line ? "" : "-" + target.end_line) +
-    (target.side ? " (" + target.side + " side)" : "");
-  el("composer-text").value = "";
-  el("composer").hidden = false;
-  el("composer-text").focus();
-  say("");
+  openComposer(target);
 }
 
 function hideComposer() {
@@ -2896,7 +2940,7 @@ function showThreads() {
   renderThreads();
   renderFiles();
   renderFooter();
-  if (boot.mode === "document") markDocumentThreadedRows(); else markThreadedRows();
+  markThreadedRows();
 }
 
 function saveComment() {
@@ -3021,7 +3065,7 @@ window.addEventListener("scroll", () => {
 el("review-brief").addEventListener("toggle", () => { trackOutline(); trackFile(); });
 el("diff").addEventListener("mouseup", (event) => {
   // Releasing over a comment card, such as on its buttons, opens no composer.
-  if (event.target.closest(".thread-card")) {
+  if (event.target.closest(".thread-card,#composer")) {
     state.dragging = false;
     return;
   }
@@ -3117,7 +3161,6 @@ el("banner-resolve").addEventListener("click", () => {
 el("composer-save").addEventListener("click", saveComment);
 el("composer-cancel").addEventListener("click", () => { hideComposer(); });
 el("composer-text").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); saveComment(); }
   if (event.key === "Escape") { event.preventDefault(); hideComposer(); }
 });
 el("review-comment").addEventListener("input", () => { keepDraft(); renderFooter(); });
@@ -3178,6 +3221,7 @@ loadReview().then((data) => {
   openLinkedGuide();
   render();
   document.body.dataset.ready = "1";
+  startQuestions();
 }).catch((error) => {
   say(error.message || String(error), "error");
 });

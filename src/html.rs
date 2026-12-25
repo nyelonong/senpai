@@ -49,6 +49,7 @@ const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
 const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
+const QUESTIONS_VIEW: &str = include_str!("../assets/review-questions.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -820,6 +821,7 @@ pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu:
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .replace("__HTML_GUIDE_VIEW__", GUIDE_VIEW)
+        .replace("__HTML_QUESTIONS_VIEW__", QUESTIONS_VIEW)
 }
 
 struct State {
@@ -1556,7 +1558,7 @@ mod tests {
     fn page_carries_boot_json_and_diff_logic() {
         let page = render_page("tok", "document", 3, "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
-        assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__HTML_GUIDE_VIEW__") && !page.contains("__SENPAI_NONCE__"));
+        assert!(!["__HTML_DIFF_VIEW__", "__HTML_GUIDE_VIEW__", "__HTML_QUESTIONS_VIEW__", "__SENPAI_NONCE__"].iter().any(|name| page.contains(name)));
     }
 }
 
