@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::{os_error, Error, Result};
 use crate::git::{self, Git, GitWith};
@@ -17,6 +17,7 @@ use crate::request::encode_path;
 use crate::snapshot::{absolute_path, is_reviewed, raw_changes, EntryKind, StatusEntry};
 
 const PATHS_PER_CALL: usize = 500;
+const INDEX_WAIT: Duration = Duration::from_secs(2);
 
 pub fn line(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end_matches(['\n', '\r']).to_string()
@@ -34,16 +35,22 @@ fn call_with_paths(git: &dyn Git, root: &[u8], command: &[&str], paths: &[Vec<u8
 
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
     let (mut gone, mut present) = (Vec::new(), Vec::new());
+    let is_absent = |path: &PyStr| -> Result<bool> {
+        let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
+        Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
+    };
     for (path, old) in files {
         // A file that is back at the old path of a rename is a change nobody
         // reviewed, unless it has its own entry, so only an absent one is staged.
         if let Some(old) = old {
-            if fs::symlink_metadata(os::os_path(&absolute_path(root, old)?)).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            if is_absent(old)? {
                 gone.push(encode_path(old)?);
             }
         }
-        // Git refuses to touch a file of a folder that is a link now, but the file is gone all the same.
-        if is_behind_link(root, path)? { &mut gone } else { &mut present }.push(encode_path(path)?);
+        // Absent files go first: Git reads a .gitattributes that is only in the index, so
+        // the content of the others must not depend on the order. Git also refuses to
+        // touch a file of a folder that is a link now, but the file is gone all the same.
+        if is_absent(path)? || is_behind_link(root, path)? { &mut gone } else { &mut present }.push(encode_path(path)?);
     }
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
     call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &present)
@@ -133,6 +140,32 @@ impl IndexCopy {
             },
         };
         outcome.map_err(|e| Error::Other(os_error(&e, Some(path))))
+    }
+
+    /// Puts it back as the index of a repository, under the lock that Git itself takes.
+    pub fn restore(&self, path: &[u8]) -> Result<()> {
+        let now = IndexCopy::read(path)?;
+        if self.0.as_ref().map(|(data, _)| data) == now.0.as_ref().map(|(data, _)| data) {
+            return Ok(());
+        }
+        let lock = [path, b".lock"].concat();
+        let failed = |e: std::io::Error| Error::Other(os_error(&e, Some(&lock)));
+        let deadline = Instant::now() + INDEX_WAIT;
+        while let Err(e) = fs::File::create_new(os::os_path(&lock)) {
+            if e.kind() != ErrorKind::AlreadyExists || Instant::now() >= deadline {
+                return Err(failed(e));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let restored = self.write(&lock).and_then(|()| match (&self.0, fs::metadata(os::os_path(path))) {
+            (None, _) => fs::remove_file(os::os_path(path)).map_err(failed),
+            (Some(_), Ok(info)) => {
+                fs::set_permissions(os::os_path(&lock), info.permissions()).and_then(|()| fs::rename(os::os_path(&lock), os::os_path(path))).map_err(failed)
+            }
+            (Some(_), Err(_)) => fs::rename(os::os_path(&lock), os::os_path(path)).map_err(failed),
+        });
+        let _ = fs::remove_file(os::os_path(&lock));
+        restored
     }
 }
 

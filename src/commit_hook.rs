@@ -9,6 +9,7 @@
 //! itself, and senpai starts the hook of the person that a link stands for. A
 //! new script would do too, but macOS takes a quarter of a second to check one.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -259,18 +260,31 @@ fn note(folder: &Path, refused: &Refused) {
     crate::diag::write(&format!("senpai: {}\n", refused.reason));
 }
 
-fn new_commits(changes: &str) -> Vec<String> {
-    let mut commits: Vec<String> = changes
+/// Where a transaction of Git puts HEAD or a branch on another commit. `head` is
+/// the ref that HEAD points to, which can be outside the branches.
+fn moves<'a>(changes: &'a str, head: &str, now: impl Fn(&str) -> bool) -> Vec<&'a str> {
+    let is_none = |id: &str| id.bytes().all(|byte| byte == b'0');
+    let mut commits: Vec<&str> = changes
         .lines()
         .filter_map(|change| {
-            let mut words = change.splitn(3, ' ').skip(1);
-            let (new, name) = (words.next()?, words.next()?);
-            let is_branch = name == "HEAD" || name.starts_with("refs/heads/");
-            (is_branch && !new.starts_with("ref:") && !new.bytes().all(|b| b == b'0')).then(|| new.to_string())
+            let [old, new, name] = change.splitn(3, ' ').collect::<Vec<_>>()[..] else { return None };
+            let is_ours = name == "HEAD" || name == head || name.starts_with("refs/heads/");
+            // To pack a ref, Git writes the value that it has, without the old one.
+            let is_kept = old == new || (is_none(old) && now(&format!("{new} {name}")));
+            (is_ours && !new.starts_with("ref:") && !is_none(new) && !is_kept).then_some(new)
         })
         .collect();
     commits.dedup();
     commits
+}
+
+fn moved_commits(changes: &str) -> Result<Vec<String>> {
+    let head = SystemGit.run(b".", &git::args(&["symbolic-ref", "--quiet", "HEAD"]), &[0, 1])?;
+    let refs = git::run(&SystemGit, b".", &["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    let refs = String::from_utf8_lossy(&refs);
+    let refs: HashSet<&str> = refs.lines().collect();
+    let moved = moves(changes, String::from_utf8_lossy(&head).trim_end(), |value| refs.contains(value));
+    Ok(moved.into_iter().map(str::to_string).collect())
 }
 
 fn read_commit(git: &dyn Git, id: &str) -> Result<(String, Vec<String>)> {
@@ -282,14 +296,10 @@ fn read_commit(git: &dyn Git, id: &str) -> Result<(String, Vec<String>)> {
 }
 
 fn check(folder: &Path, changes: &str) -> Result<Option<Refused>> {
-    let commits = new_commits(changes);
+    let commits = moved_commits(changes)?;
     let Some(commit) = commits.first() else { return Ok(None) };
     let plan = Plan::read(folder)?;
     let mut locked = Locked::open(&plan.ledgers)?;
-    // Git can also touch the branch after the commit, when it tidies up.
-    if commits.len() == 1 && plan.committed()?.as_ref() == Some(commit) {
-        return Ok(None);
-    }
     let (tree, parents) = read_commit(&SystemGit, commit)?;
     if commits.len() > 1 {
         return Err(Error::Git("Git tried to put more than one commit on a branch; nothing was committed".into()));
@@ -342,4 +352,25 @@ fn run_hook(folder: &Path, name: &OsStr, arguments: &[OsString]) -> Result<i32> 
 
 fn is_last_phase(arguments: &[OsString]) -> bool {
     arguments.first().is_some_and(|phase| phase == "prepared")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ref_that_keeps_its_commit_moves_nothing() {
+        let (none, a, b) = ("0".repeat(40), "a".repeat(40), "b".repeat(40));
+        let kept = [format!("{a} refs/heads/main"), format!("{a} refs/heads/cups")];
+        let moved = |changes: &[String]| moves(&changes.join("\n"), "refs/desk/shop", |value| kept.iter().any(|kept| kept == value)).len();
+        for name in ["HEAD", "refs/heads/main", "refs/desk/shop"] {
+            assert_eq!(moved(&[format!("{a} {b} {name}")]), 1);
+            assert_eq!(moved(&[format!("{none} {b} {name}")]), 1);
+            assert_eq!(moved(&[format!("{a} {none} {name}")]), 0);
+        }
+        let pack = [format!("{none} {a} refs/heads/cups"), format!("{none} {a} refs/heads/main")];
+        assert_eq!(moved(&pack), 0);
+        assert_eq!(moved(&[pack[0].clone(), format!("{none} {b} refs/heads/main")]), 1);
+        assert_eq!(moved(&[format!("{none} {b} refs/tags/v1"), format!("{none} {none} AUTO_MERGE")]), 0);
+    }
 }

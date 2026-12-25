@@ -44,6 +44,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_filter_that_never_repeats_asks_for_git_add", a_filter_that_never_repeats_asks_for_git_add),
     ("a_review_that_no_commit_can_follow_does_not_open", a_review_that_no_commit_can_follow_does_not_open),
     ("a_revoke_finds_the_repository_by_each_of_its_names", a_revoke_finds_the_repository_by_each_of_its_names),
+    ("a_merge_that_keeps_the_files_is_committed", a_merge_that_keeps_the_files_is_committed),
+    ("an_approval_of_nothing_is_used_up_too", an_approval_of_nothing_is_used_up_too),
+    ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
+    ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
+    ("an_index_that_another_program_holds_is_left_alone", an_index_that_another_program_holds_is_left_alone),
 ];
 
 const FAKE_GIT: &str = r#"#!/bin/bash
@@ -665,6 +670,16 @@ fn commits_where_a_repository_is_unusual() {
     check(&converted, &["--paths", "cups"], "cups\n");
     assert_eq!(git(&converted.root, &["show", "HEAD:cups"]), "1\n");
 
+    // The new file sorts before the attributes that go away.
+    let unconverted = Shop::new();
+    git(&unconverted.root, &["checkout", "-q", "--", "price"]);
+    write(&unconverted.root.join(".gitattributes"), "* text=auto\n");
+    commit(&unconverted.root, "attributes");
+    std::fs::remove_file(unconverted.root.join(".gitattributes")).expect("remove");
+    write(&unconverted.root.join("+page"), "1\r\n");
+    check(&unconverted, &[], "+page\n.gitattributes\n");
+    assert_eq!(git(&unconverted.root, &["show", "HEAD:+page"]), "1\r\n");
+
     let folder = Shop::new();
     std::fs::remove_file(folder.root.join("price")).expect("remove");
     write(&folder.root.join("price/cups"), "1\n");
@@ -936,4 +951,111 @@ fn a_revoke_finds_the_repository_by_each_of_its_names() {
     shop.review(&[]);
     assert_eq!(run(&mut senpai(["revoke", "--repo", &text(&other_name)])).code, EXIT_OK);
     assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
+}
+
+/// A merge of `other`, whose changes the person drops.
+fn shop_with_a_merge_that_keeps_the_files() -> Shop {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    git(&shop.root, &["checkout", "-q", "-b", "other"]);
+    write(&shop.root.join("price"), "price 5\n");
+    commit(&shop.root, "other");
+    git(&shop.root, &["checkout", "-q", "main"]);
+    git(&shop.root, &["merge", "-q", "-s", "ours", "--no-commit", "other"]);
+    shop
+}
+
+fn a_merge_that_keeps_the_files_is_committed() {
+    let shop = shop_with_a_merge_that_keeps_the_files();
+    let parents = git(&shop.root, &["rev-parse", "main", "other"]);
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(result.json()["commits"][0]["commit"], json!(shop.head()));
+    assert_eq!(git(&shop.root, &["rev-parse", "HEAD^1", "HEAD^2"]), parents);
+    assert_eq!(ledger(&shop.root).last().expect("an entry")["state"], json!("consumed"));
+    assert!(!shop.root.join(".git/MERGE_HEAD").exists());
+
+    let shop = shop_with_a_merge_that_keeps_the_files();
+    let beside = make_repo(shop.tmp.path(), "beside");
+    write(&beside.join("a.py"), "changed\n");
+    let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&beside), "--repo", &text(&shop.root)]);
+    shop.prepare(&mut command);
+    let (child, url) = shop.open(&mut command);
+    approve(&url);
+    assert_eq!(finish(child, 30).code, EXIT_OK);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(result.json()["commits"].as_array().map(Vec::len), Some(2), "{}", result.stdout);
+    assert!(!shop.root.join(".git/MERGE_HEAD").exists());
+}
+
+fn an_approval_of_nothing_is_used_up_too() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
+    assert_eq!(ledger(&shop.root).last().expect("an entry")["state"], json!("consumed"));
+    assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
+}
+
+fn a_head_outside_the_branches_has_the_last_check_too() {
+    let shop = Shop::new();
+    git(&shop.root, &["symbolic-ref", "HEAD", "refs/desk/shop"]);
+    git(&shop.root, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    shop.review(&[]);
+    shop.hook("pre-commit", "echo 'price 9' > price; git add price");
+    let before = shop.head();
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert_eq!(shop.head(), before, "nothing is committed: {}", result.stderr);
+    shop.hook("pre-commit", "exit 0");
+    write(&shop.root.join("price"), "price 2\n");
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+}
+
+const LOOSE: [&str; 6] = ["32", "119", "334", "782", "907", "922"];
+
+fn git_packs_its_refs_after_a_commit() {
+    let shop = |by_senpai: bool| {
+        let shop = Shop::new();
+        for number in 1..40 {
+            git(&shop.root, &["branch", &format!("cup-{number}")]);
+        }
+        // Git guesses the number of its objects from those that start with 17.
+        for number in LOOSE {
+            write(&shop.tmp.path().join("loose"), number);
+            git(&shop.root, &["hash-object", "-w", &text(&shop.tmp.path().join("loose"))]);
+        }
+        for (key, value) in [("gc.auto", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"), ("maintenance.strategy", "gc")] {
+            git(&shop.root, &["config", key, value]);
+        }
+        if by_senpai {
+            shop.review(&[]);
+            let result = shop.commit(None);
+            assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+        } else {
+            git(&shop.root, &["commit", "-qam", "by plain git"]);
+        }
+        let packed = std::fs::read_to_string(shop.root.join(".git/packed-refs")).unwrap_or_default();
+        packed.matches("refs/heads/").count()
+    };
+    assert_eq!(shop(true), 40);
+    assert_eq!(shop(false), 40);
+}
+
+fn an_index_that_another_program_holds_is_left_alone() {
+    let shop = Shop::new();
+    shop.review(&[]);
+    shop.hook("pre-commit", "exit 1");
+    let mut command = shop.command(&["commit", "--message", "change"]);
+    shop.act(&mut command, &At { command: "commit", nth: 1, before: "", after: "cp \"$SHOP/.git/index\" \"$AT/index\"; : > \"$SHOP/.git/index.lock\"" });
+    let result = run(&mut command);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("git restore --staged"), "{}", result.stderr);
+    let bytes = |path: PathBuf| std::fs::read(path).expect("read an index");
+    assert_eq!(bytes(shop.root.join(".git/index")), bytes(shop.tmp.path().join("index")));
+    std::fs::remove_file(shop.root.join(".git/index.lock")).expect("remove the lock");
 }

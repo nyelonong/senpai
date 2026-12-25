@@ -71,6 +71,18 @@ pub struct RepositorySnapshot {
     pub fingerprint: String,
 }
 
+impl RepositorySnapshot {
+    /// Without a changed file, an open merge still makes a commit.
+    pub fn has_commit(&self) -> bool {
+        let is_merge = |plan: &CommitPlan| !plan.parents.iter().eq(head_of(&self.baseline).iter());
+        !self.files.is_empty() || self.plan.as_ref().is_some_and(is_merge)
+    }
+}
+
+fn head_of(baseline: &str) -> Option<String> {
+    (baseline != EMPTY_TREE).then(|| baseline.to_string())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommitPlan {
     pub tree: std::result::Result<String, String>,
@@ -861,7 +873,7 @@ pub fn read_repository(
     let plan = match planned {
         None => None,
         Some(planned) => {
-            let parents = commit_parents(git, &root, Some(range.baseline.clone()).filter(|id| id != EMPTY_TREE))?;
+            let parents = commit_parents(git, &root, head_of(&range.baseline))?;
             Some(CommitPlan { tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
         }
     };

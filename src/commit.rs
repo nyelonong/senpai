@@ -119,7 +119,10 @@ impl<'a> Prepared<'a> {
     fn commit(&self, git: &dyn Git, message: &PyStr, plan: Plan, done: &[Done]) -> Result<Ended> {
         let outcome = self.stage_and_commit(git, message, plan, done);
         if !matches!(outcome, Ok(Ended::Committed { .. })) {
-            self.index.write(&self.index_path)?;
+            if let Err(error) = self.index.restore(&self.index_path) {
+                let name = self.snapshot.root.display();
+                crate::diag::write(&format!("senpai: the reviewed files are still staged in {name} ({}); run `git restore --staged .` there to undo that\n", error.message()));
+            }
         }
         outcome
     }
@@ -180,7 +183,7 @@ impl<'a> Prepared<'a> {
         Ok(Ended::Committed { id, problem })
     }
 
-    /// Only a Git that ignores its hooks comes here.
+    /// Git made a commit without a call of the last check, so nobody compared it.
     fn committed_unchecked(&self, git: &dyn Git, plan: &Plan) -> Result<Ended> {
         let id = line(&git::run(git, &self.root, &["rev-parse", "HEAD"])?);
         ledger::append_ledger(&plan.ledgers, &plan.consumed(&id))?;
@@ -257,7 +260,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         .repositories
         .iter()
         .enumerate()
-        .filter(|(_, s)| !s.files.is_empty())
+        .filter(|(_, s)| s.has_commit())
         .map(|(i, s)| Ok((i, Prepared::new(git, s)?)))
         .collect::<Result<_>>()?;
     for (_, repository) in &prepared {
@@ -268,6 +271,13 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
     let mut commits: Vec<Done> = Vec::new();
     let mut failure = None;
+    if prepared.is_empty() {
+        let mut locked = ledger::Locked::open(&ledgers)?;
+        if let Some(reason) = missing_approval()? {
+            return refuse(reason);
+        }
+        locked.append(&ledger::Entry::new("consumed", field("decision"), Value::from(snapshot.fingerprint.as_str()), field("criterion"), &repositories))?;
+    }
     for (index, repository) in &prepared {
         let (tree, parents) = repository.planned()?;
         let plan = Plan {
