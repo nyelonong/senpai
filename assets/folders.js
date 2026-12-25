@@ -44,11 +44,17 @@ addEventListener("hashchange", () => {
 
 const canChange = ({unread}) => isAtFixedAddress && !PHONE && !unread.some(({file}) => file === "folders.json");
 
-function folderRows(sources) {
+const stoppedQuery = () => [...stoppedFolders.keys()].map((name, i) => (i ? "&" : "?") + "stopped=" + encodeURIComponent(name)).join("");
+
+function folderRows({sources, stopped: known}) {
   for (const [name, stopped] of stoppedFolders) if (documents.at > stopped.at && sources.some(source => source.folder === name)) stoppedFolders.delete(name);
-  const rows = sources.filter(source => !stoppedFolders.has(source.folder));
+  const isBefore = ({folder}) => !stoppedFolders.has(folder);
+  const rows = [...sources.filter(isBefore), ...known.filter(isBefore).map(row => ({...row, isStopped: true}))];
   const stopped = [...stoppedFolders.values()].sort((a, b) => a.index - b.index);
-  for (const {source, index} of stopped) rows.splice(index, 0, {...source, isStopped: true});
+  for (const {source, index} of stopped) {
+    const read = known.find(row => row.folder === source.folder);
+    rows.splice(index, 0, {...source, ...read, isStopped: true, isReadAgain: Boolean(read), canUndo: true});
+  }
   return rows;
 }
 
@@ -90,22 +96,32 @@ function stopFolderButton(source, index) {
 }
 
 function undoButton(source) {
-  return folderButton(source, "Undo", () => changeFolder("undo", source, {at: stoppedFolders.get(source.folder).place}, () => {
+  const place = stoppedFolders.get(source.folder)?.place ?? null;
+  return folderButton(source, source.canUndo ? "Undo" : "List again", () => changeFolder("undo", source, {at: place}, () => {
     stoppedFolders.delete(source.folder);
     toast(lastName(source.path) + " is listed again.");
   }));
 }
 
-function stoppedRow(source) {
-  const said = "Not listed any more. Your files are still there.";
+const nameOf = ({path, only}) => path + (only ? " (only " + only + ")" : "");
+
+function stoppedText({still, isGone, isReadAgain, canUndo}) {
+  if (still) return "Stopped on this page. " + nameOf(still) + " still lists " + (still.isAll ? "its documents." : "a part of it.");
+  if (!canUndo || !isReadAgain) return "Stopped on this page";
+  return "Not listed any more." + (isGone ? "" : " Your files are still there.");
+}
+
+function stoppedRow(source, isChanging) {
+  const said = stoppedText(source);
   const cell = el("td", "wide", said);
-  cell.colSpan = 3;
-  return el("tr", "off", el("td", "", source.path, el("small", "", said)), cell, el("td", "slim"), el("td", "", el("div", "choices", undoButton(source))));
+  cell.colSpan = PHONE ? 2 : 3;
+  return el("tr", "off", el("td", "", nameOf(source), el("small", "", said)), cell, el("td", "slim"),
+    isChanging ? el("td", "", el("div", "choices", undoButton(source))) : null);
 }
 
 function folderRow(source, index, isChanging) {
   const {path, only, from, documents, places, inside, problem} = source;
-  if (source.isStopped) return stoppedRow(source);
+  if (source.isStopped) return stoppedRow(source, isChanging);
   const says = () => problem ? [el("span", "red", problem)] : inside ? ["Already in " + inside]
     : [...whatItLists(only), only && places ? " in " + many(places, "place") : ""];
   return el("tr", source.folder === freshFolder ? "fresh" : "", el("td", "", path, el("small", "", ...says())), el("td", "wide" + (problem ? "" : " soft"), ...says()),
@@ -147,9 +163,9 @@ function firstFolderView() {
 }
 
 function foldersView(list) {
-  const {documents: all, sources, unread} = list;
+  const {documents: all, unread} = list;
   const isChanging = canChange(list);
-  const rows = folderRows(sources);
+  const rows = folderRows(list);
   if (isChanging && !rows.length && !unread.length) return [link("back", "#/documents", "‹ Documents"), firstFolderView()];
   return [
     link("back", "#/documents", "‹ Documents"), changeNotice(), ...unread.map(unreadNotice),
@@ -165,7 +181,7 @@ function foldersDetail() {
   if (!documents) return waits("Reading your folders…");
   const {list, error} = documents;
   if (error) return waits(error);
-  const body = JSON.stringify([list.sources, list.unread, list.documents.length, phonesText(), [...stoppedFolders.keys()], change, freshFolder]);
+  const body = JSON.stringify([list.sources, list.stopped, list.unread, list.documents.length, phonesText(), [...stoppedFolders.keys()], change, freshFolder]);
   return {body, parts: () => foldersView(list)};
 }
 

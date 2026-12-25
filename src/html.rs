@@ -1089,13 +1089,17 @@ pub(crate) fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The first non-blank value of `key`, decoded as `urllib.parse.parse_qs` does.
-pub(crate) fn query_value(query: &str, key: &str) -> Option<String> {
+/// The non-blank values of `key`, decoded as `urllib.parse.parse_qs` does.
+pub(crate) fn query_values<'a>(query: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a {
     let decode = |part: &str| percent_decode(&part.replace('+', " "));
-    query.split('&').find_map(|pair| {
+    query.split('&').filter_map(move |pair| {
         let (name, value) = pair.split_once('=')?;
         (!value.is_empty() && decode(name) == key).then(|| decode(value))
     })
+}
+
+pub(crate) fn query_value(query: &str, key: &str) -> Option<String> {
+    query_values(query, key).next()
 }
 
 pub(crate) fn diagram_asset(request: tiny_http::Request, path: &str) -> Option<tiny_http::Request> {

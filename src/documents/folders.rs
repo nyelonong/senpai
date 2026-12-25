@@ -35,6 +35,7 @@ pub(super) struct Listed {
 
 pub(super) struct Folders {
     pub(super) listed: Vec<Listed>,
+    pub(super) stopped: Vec<DocumentFolder>,
     pub(super) unread: Vec<Unread>,
 }
 
@@ -93,15 +94,19 @@ fn read_saved() -> ReadSaved {
     }
 }
 
-fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<Listed> {
-    let from_config = config.into_iter().filter(|folder| saved.removed.as_ref().is_some_and(|removed| !removed.contains(folder)));
+fn merge(config: Vec<DocumentFolder>, saved: Saved) -> (Vec<Listed>, Vec<DocumentFolder>) {
+    let (stopped, from_config): (Vec<_>, Vec<_>) = match &saved.removed {
+        Some(removed) => config.into_iter().partition(|folder| removed.contains(folder)),
+        None => Default::default(),
+    };
+    let stopped = stopped.into_iter().filter(|folder| !saved.added.contains(folder)).collect();
     let mut listed: Vec<Listed> = Vec::new();
-    for (folder, is_from_config) in from_config.map(|folder| (folder, true)).chain(saved.added.into_iter().map(|folder| (folder, false))) {
+    for (folder, is_from_config) in from_config.into_iter().map(|folder| (folder, true)).chain(saved.added.into_iter().map(|folder| (folder, false))) {
         if !listed.iter().any(|known| known.folder == folder) {
             listed.push(Listed { folder, is_from_config });
         }
     }
-    listed
+    (listed, stopped)
 }
 
 type Folder = DocumentFolder;
@@ -217,7 +222,8 @@ pub(super) fn read() -> Folders {
     });
     let ReadSaved { saved, damage } = read_saved();
     unread.extend(damage.map(|why| Unread { file: SAVED.into(), why }));
-    Folders { listed: merge(config, saved), unread }
+    let (listed, stopped) = merge(config, saved);
+    Folders { listed, stopped, unread }
 }
 
 #[cfg(test)]
@@ -236,9 +242,9 @@ mod tests {
             removed: removed.map(|removed| removed.iter().map(|text| folder(text)).collect()),
         };
         let from = |is_from_config: bool, text: &str| Listed { folder: folder(text), is_from_config };
-        assert_eq!(merge(config(), saved(&["/shop/notes", "/till"], Some(&[]))), [from(true, "/shop/notes"), from(true, "/shop/**/docs"), from(false, "/till")]);
-        assert_eq!(merge(config(), saved(&[], Some(&["/shop", "/shop/notes/"]))), [from(true, "/shop/**/docs")]);
-        assert_eq!(merge(config(), saved(&["/till"], None)), [from(false, "/till")]);
+        assert_eq!(merge(config(), saved(&["/shop/notes", "/till"], Some(&[]))).0, [from(true, "/shop/notes"), from(true, "/shop/**/docs"), from(false, "/till")]);
+        assert_eq!(merge(config(), saved(&[], Some(&["/shop", "/shop/notes/"]))), (vec![from(true, "/shop/**/docs")], vec![folder("/shop/notes")]));
+        assert_eq!(merge(config(), saved(&["/till"], None)), (vec![from(false, "/till")], vec![]));
     }
 
     #[test]

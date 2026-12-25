@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::config::DocumentFolder;
+use crate::config::{parse_folder, DocumentFolder};
 use crate::html::{self, Visitor};
 use crate::json::{Object, Value};
 use crate::work::failed;
@@ -27,6 +27,7 @@ pub(crate) use search::search;
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
 const TITLE_BYTES: u64 = 4096;
+const MAX_ASKED: usize = 100;
 const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or its folder is not in the list.";
 
 static FOUND: Mutex<Vec<(DocumentFolder, Instant, Vec<PathBuf>)>> = Mutex::new(Vec::new());
@@ -44,15 +45,16 @@ fn home_of(folders: &[ListedFolder], path: &Path) -> Option<PathBuf> {
     if is_skipped(path.file_name()?) {
         return None;
     }
-    folders.iter().find_map(|ListedFolder { folder, .. }| {
-        let base = real_base(folder).ok()?;
-        let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
-        let below: Vec<&OsStr> = folder.below.iter().collect();
-        let is_clear = |dirs: &[&OsStr]| !dirs.iter().any(|name| is_skipped(name));
-        let above = (0..=dirs.len().checked_sub(below.len())?)
-            .find(|&at| dirs[at..].starts_with(&below) && is_clear(&dirs[..at]) && is_clear(&dirs[at + below.len()..]))?;
-        Some(dirs[..above].iter().fold(base, |home, name| home.join(name)))
-    })
+    folders.iter().find_map(|listed| home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path))
+}
+
+fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
+    let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
+    let below: Vec<&OsStr> = below.iter().collect();
+    let is_clear = |dirs: &[&OsStr]| !dirs.iter().any(|name| is_skipped(name));
+    let above = (0..=dirs.len().checked_sub(below.len())?)
+        .find(|&at| dirs[at..].starts_with(&below) && is_clear(&dirs[..at]) && is_clear(&dirs[at + below.len()..]))?;
+    Some(dirs[..above].iter().fold(base, |home, name| home.join(name)))
 }
 
 #[cfg(target_os = "macos")]
@@ -270,6 +272,7 @@ fn last_names(path: &Path, count: usize) -> String {
 struct Listed {
     path: PathBuf,
     home: PathBuf,
+    source: usize,
 }
 
 struct Source {
@@ -282,19 +285,26 @@ struct Source {
 impl Source {
     fn into_value(self, inside: Option<String>) -> Value {
         let Self { listed: ListedFolder { folder, is_from_config }, documents, places, problem } = self;
-        let only = (!folder.is_whole()).then(|| folder.below.to_string_lossy().into_owned());
         Value::Object(
             Object::new()
                 .with("folder", folder.to_text())
                 .with("path", from_home(&folder.base))
-                .with("only", only)
-                .with("from", if is_from_config { "config" } else { "page" })
+                .with("only", only_text(&folder))
+                .with("from", from_text(is_from_config))
                 .with("documents", documents)
                 .with("places", places)
                 .with("inside", inside)
                 .with("problem", problem.map(|problem| problem.short)),
         )
     }
+}
+
+fn only_text(folder: &DocumentFolder) -> Option<String> {
+    (!folder.is_whole()).then(|| folder.below.to_string_lossy().into_owned())
+}
+
+fn from_text(is_from_config: bool) -> &'static str {
+    if is_from_config { "config" } else { "page" }
 }
 
 fn from_home(path: &Path) -> String {
@@ -321,13 +331,10 @@ fn covers_all_of(base: &Path, folder: &DocumentFolder) -> bool {
     homes.iter().all(|home| covers(&inner, &home.join(&folder.below)))
 }
 
-fn cover_of<'a>(sources: impl Iterator<Item = &'a DocumentFolder>, folder: &DocumentFolder) -> Option<&'a DocumentFolder> {
-    sources.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder))
-}
-
 struct Found {
     files: Vec<Listed>,
     sources: Vec<Source>,
+    stopped: Vec<DocumentFolder>,
     unread: Vec<Unread>,
 }
 
@@ -337,17 +344,51 @@ impl Found {
         self.unread.iter().map(Unread::text).chain(of_sources).map(Value::from).collect()
     }
 
+    fn cover_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
+        let readable = self.sources.iter().filter(|source| source.problem.is_none()).map(|source| &source.listed.folder);
+        readable.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder))
+    }
+
+    fn part_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
+        let base = real_base(folder).ok()?;
+        let file = self.files.iter().find(|file| home_in(base.clone(), &folder.below, &file.path).is_some())?;
+        Some(&self.sources[file.source].listed.folder)
+    }
+
+    fn stopped_value(&self, folder: &DocumentFolder, is_from_config: bool) -> Value {
+        let cover = self.cover_of(folder);
+        let still = cover.or_else(|| self.part_of(folder)).map(|outer| Object::new().with("path", from_home(&outer.base)).with("only", only_text(outer)).with("isAll", cover.is_some()));
+        let is_gone = fs::metadata(&folder.base).is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        Value::Object(
+            Object::new()
+                .with("folder", folder.to_text())
+                .with("path", from_home(&folder.base))
+                .with("only", only_text(folder))
+                .with("from", from_text(is_from_config))
+                .with("isGone", is_gone)
+                .with("still", still),
+        )
+    }
+
+    fn stopped_values(&self, asked: &[DocumentFolder]) -> Vec<Value> {
+        let is_replaced = |folder: &DocumentFolder| !asked.contains(folder) && self.cover_of(folder).is_some_and(|outer| outer.base == folder.base);
+        let is_listed = |folder: &DocumentFolder| self.sources.iter().any(|source| source.listed.folder == *folder);
+        let of_config = self.stopped.iter().filter(|folder| !is_replaced(folder)).map(|folder| self.stopped_value(folder, true));
+        let of_page = asked.iter().filter(|folder| !self.stopped.contains(folder) && !is_listed(folder)).map(|folder| self.stopped_value(folder, false));
+        of_config.chain(of_page).collect()
+    }
+
     fn sources_value(self) -> Vec<Value> {
-        let readable: Vec<DocumentFolder> = self.sources.iter().filter(|source| source.problem.is_none()).map(|source| source.listed.folder.clone()).collect();
-        let shown = self.sources.into_iter().map(|source| {
-            let outer = cover_of(readable.iter(), &source.listed.folder).filter(|_| source.problem.is_none());
-            source.into_value(outer.map(|outer| from_home(&outer.base)))
+        let covers: Vec<Option<String>> = self.sources.iter().map(|source| Some(from_home(&self.cover_of(&source.listed.folder)?.base))).collect();
+        let shown = self.sources.into_iter().zip(covers).map(|(source, outer)| {
+            let outer = outer.filter(|_| source.problem.is_none());
+            source.into_value(outer)
         });
         shown.collect()
     }
 }
 
-fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
+fn read_source(at: usize, listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
     let mut source = Source { listed, documents: 0, places: 0, problem: None };
     let homes = match homes_of(&source.listed.folder) {
         Ok(homes) => homes,
@@ -363,16 +404,16 @@ fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSe
             source.places += 1;
         }
         paths.retain(|path| known.insert(path.clone()));
-        files.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
+        files.extend(paths.into_iter().map(|path| Listed { path, home: home.clone(), source: at }));
     }
     source
 }
 
 fn find() -> Found {
-    let Folders { listed, unread } = folders::read();
+    let Folders { listed, stopped, unread } = folders::read();
     let (mut files, mut known) = (Vec::new(), HashSet::new());
-    let sources = listed.into_iter().map(|folder| read_source(folder, &mut files, &mut known)).collect();
-    Found { files, sources, unread }
+    let sources = listed.into_iter().enumerate().map(|(at, folder)| read_source(at, folder, &mut files, &mut known)).collect();
+    Found { files, sources, stopped, unread }
 }
 
 fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
@@ -384,8 +425,10 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
     homes.iter().map(|home| (*home, name_of(home))).collect()
 }
 
-pub(crate) fn list(visitor: Visitor) -> Object {
+pub(crate) fn list(visitor: Visitor, stopped_on_page: &[String]) -> Object {
     let mut found = find();
+    let asked: Vec<DocumentFolder> = stopped_on_page.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok()).collect();
+    let stopped = found.stopped_values(&asked);
     let problems = found.problems();
     let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
@@ -404,7 +447,7 @@ pub(crate) fn list(visitor: Visitor) -> Object {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>())
+    Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("stopped", stopped).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>())
 }
 
 #[cfg(test)]

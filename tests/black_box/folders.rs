@@ -21,8 +21,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_huge_folder_is_not_counted_to_its_end", a_huge_folder_is_not_counted_to_its_end),
     ("a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part", a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part),
     ("the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page", the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page),
+    ("a_stopped_folder_of_the_config_can_be_listed_again", a_stopped_folder_of_the_config_can_be_listed_again),
     ("the_list_of_the_page_follows_the_home_folder", the_list_of_the_page_follows_the_home_folder),
     ("all_of_a_folder_replaces_only_a_part_that_it_lists_too", all_of_a_folder_replaces_only_a_part_that_it_lists_too),
+    ("a_stopped_folder_says_who_still_lists_its_documents", a_stopped_folder_says_who_still_lists_its_documents),
     ("a_damaged_config_lets_nothing_in_through_stop_and_undo", a_damaged_config_lets_nothing_in_through_stop_and_undo),
     ("an_undo_passes_the_checks_of_an_added_folder", an_undo_passes_the_checks_of_an_added_folder),
     ("the_count_and_the_list_agree_about_linked_worktrees", the_count_and_the_list_agree_about_linked_worktrees),
@@ -413,6 +415,42 @@ fn a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part() {
     assert_eq!(read(&config), config_before);
 }
 
+fn stopped(list: &Value) -> Vec<Value> {
+    let rows = list["stopped"].as_array().unwrap_or_else(|| panic!("no stopped folders: {list}")).iter();
+    rows.map(|row| json!([row["path"], row["only"], row["isGone"], row["still"]["path"], row["still"]["isAll"]])).collect()
+}
+
+fn a_stopped_folder_of_the_config_can_be_listed_again() {
+    let shop = Shop::new("");
+    let desk = &shop.phones.service.desk;
+    let disk = desk.tmp.path().join("disk/notes");
+    write(&disk.join("a.md"), "# Disk\n");
+    write(&shop.person().join(".notes/b.md"), "# Dot\n");
+    write(&shop.person().join("code/till/plans/c.md"), "# Plan\n");
+    let disk = disk.to_str().unwrap();
+    desk.configure(&format!("folders: [{disk}, ~/.notes, ~/code/**/plans, ~/gone]\n"));
+    let phone = shop.phones.add("pocket");
+    let keys = [disk.to_string(), shop.full(".notes"), shop.full("code/**/plans"), shop.full("gone")];
+    for key in &keys {
+        assert_eq!(shop.post("stop", json!({"folder": key})).status, 200, "{key}");
+    }
+    assert_eq!(shop.names(), Vec::<String>::new());
+    let list = shop.list();
+    let row = |path: &str, only: Value, is_gone: bool| json!([path, only, is_gone, null, null]);
+    assert_eq!(stopped(&list), [row(disk, json!(null), false), row("~/.notes", json!(null), false), row("~/code", json!("plans"), false), row("~/gone", json!(null), true)]);
+    assert_eq!(stopped(&shop.phones.get(&phone, "/api/documents").json()), stopped(&list));
+    assert_eq!(list["problems"], json!([]), "a stopped folder is no problem");
+    for key in keys {
+        let folder = list["stopped"].as_array().unwrap().iter().find(|row| row["folder"] == json!(key)).unwrap()["folder"].clone();
+        assert_eq!(shop.post("undo", json!({"folder": folder, "at": null})).status, 200, "{key}");
+    }
+    assert_eq!(shop.names(), ["a.md", "b.md", "plans/c.md"]);
+    assert_eq!(stopped(&shop.list()), Vec::<Value>::new());
+    shop.stop(".notes");
+    shop.phones.service.desk.configure("folders: [~/notes]\n");
+    assert_eq!(stopped(&shop.list()), Vec::<Value>::new(), "the config does not name it any more");
+}
+
 fn the_list_of_the_page_follows_the_home_folder() {
     let shop = Shop::everyday();
     assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
@@ -433,6 +471,35 @@ fn all_of_a_folder_replaces_only_a_part_that_it_lists_too() {
     let shown: Vec<Value> = rows(&list).iter().map(|row| json!([row[1], row[5]])).collect();
     assert_eq!(shown, [json!([".notes", null]), json!(["pages", null]), json!([null, null])]);
     assert_eq!(shop.names(), [".notes/a.md", "pages/p.md", "shop-web/README.md", "shop-web/docs/refunds.md", "till/docs/taxes.md"]);
+    assert_eq!(stopped(&list), Vec::<Value>::new(), "code has one row for its docs");
+    shop.stop("code");
+    assert_eq!(stopped(&shop.list()), [json!(["~/code", "docs", false, null, null])]);
+}
+
+fn a_stopped_folder_says_who_still_lists_its_documents() {
+    let shop = Shop::new("folders: [~/notes, ~/notes/meetings, ~/code, ~/code/**/docs, ~/handbook]\n");
+    shop.stop("notes/meetings");
+    shop.stop("code");
+    shop.stop("handbook");
+    let seen = stopped(&shop.list());
+    assert_eq!(seen, [json!(["~/notes/meetings", null, false, "~/notes", true]), json!(["~/code", null, false, "~/code", false]), json!(["~/handbook", null, false, null, null])]);
+    shop.stop("notes");
+    let seen = stopped(&shop.list());
+    assert_eq!(seen[..2], [json!(["~/notes", null, false, null, null]), json!(["~/notes/meetings", null, false, null, null])]);
+    shop.undo("notes/meetings", json!(null));
+    assert_eq!(stopped(&shop.list())[0], json!(["~/notes", null, false, "~/notes/meetings", false]));
+
+    assert_eq!(shop.post("add", json!({"at": "notes/meetings", "only": null})).status, 200);
+    shop.save(&["handbook", "handbook/staff"], &[]);
+    shop.phones.service.desk.configure("folders: []\n");
+    shop.stop("handbook/staff");
+    let query = format!("/api/documents?stopped={}", shop.full("handbook/staff"));
+    assert_eq!(stopped(&shop.get(&query).json()), [json!(["~/handbook/staff", null, false, "~/handbook", true])]);
+    assert_eq!(stopped(&shop.get(&format!("/api/documents?stopped={}", shop.full("handbook"))).json()), Vec::<Value>::new(), "it is listed");
+    let phone = shop.phones.add("pocket");
+    assert_eq!(stopped(&shop.phones.get(&phone, &query).json()), Vec::<Value>::new(), "a phone cannot ask about a folder");
+    let inbox = shop.phones.service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
+    assert_eq!(stopped(&get(&format!("{inbox}{}", &query[1..])).json()), Vec::<Value>::new(), "nor can an address with a token");
 }
 
 fn a_damaged_config_lets_nothing_in_through_stop_and_undo() {

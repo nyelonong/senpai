@@ -1373,7 +1373,7 @@ function fakeShopPage(hash, isWide = true) {
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
-    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, wantsDocuments: true, documentsShown: 200, documentsList: () => [],
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
     documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
@@ -2026,13 +2026,13 @@ test('a disconnect leaves the page of a problem as it is, and says that it faile
 
 const source = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only: null, from: 'config', documents: 0, places: 1, inside: null, problem: null, ...more});
 
-function foldersPage({sources, unread = [], documents = 3, phones = 0, isPhone = false}) {
+function foldersPage({sources, stopped = [], unread = [], documents = 3, phones = 0, isPhone = false}) {
   const context = listPage();
   Object.assign(context, {PHONE: isPhone, HOLD_MS: 700, addEventListener() {}, works: {phones: phones ? {added: Array(phones).fill('2026-01-01T00:00:00Z')} : null}, location: {hash: '#/folders'}});
   const page = pageOf('work.html');
   const helpers = [/const capital = .*\n/, /function button\([\s\S]*?\n\}/, /function headCell\([\s\S]*?\n\}/].map(part => page.match(part)[0]).join('\n');
   vm.runInContext(helpers + pageOf('folders.js'), context);
-  vm.runInContext('documents = ' + JSON.stringify({list: {sources, unread, documents: Array(documents).fill({})}, error: ''}), context);
+  vm.runInContext('documents = ' + JSON.stringify({list: {sources, stopped, unread, documents: Array(documents).fill({})}, error: ''}), context);
   return context;
 }
 
@@ -2058,12 +2058,39 @@ test('a folder that stopped keeps its place until it is listed again, here or on
   const [notes, code, handbook] = ['~/notes', '~/code', '~/handbook'].map(path => source(path));
   const page = foldersPage({sources: [notes, code, handbook]});
   const stop = (one, index, at) => vm.runInContext(`stoppedFolders.set('${one.folder}', {source: ${JSON.stringify(one)}, index: ${index}, at: ${at}})`, page);
-  const shownAt = (at, sources) => { vm.runInContext('documents.at = ' + at, page); return plain(page.folderRows(sources).map(row => (row.isStopped ? 'stopped ' : '') + row.path)); };
+  const shownAt = (at, sources) => { vm.runInContext('documents.at = ' + at, page); return plain(page.folderRows({sources, stopped: []}).map(row => (row.isStopped ? 'stopped ' : '') + row.path)); };
   stop(code, 1, 10);
   stop(notes, 0, 20);
   assert.deepEqual(shownAt(5, [notes, code, handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook'], 'before the new list came');
   assert.deepEqual(shownAt(30, [handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook']);
   assert.deepEqual(shownAt(40, [code, handbook]), ['stopped ~/notes', '~/code', '~/handbook']);
+});
+
+test('a stopped folder says what is true, and can be listed again later', () => {
+  const stopped = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only: null, from: 'config', isGone: false, still: null, ...more});
+  const list = {sources: [source('~/code')], stopped: [stopped('~/.notes'), stopped('~/code', {only: 'docs', folder: '/home/ada/code/**/docs', still: {path: '~/code', only: null, isAll: true}}),
+    stopped('~/notes', {still: {path: '~/notes', only: 'docs', isAll: false}}), stopped('~/gone', {isGone: true})]};
+  const page = foldersPage(list);
+  const rowsOf = page => cellsIn(page.foldersDetail().parts()).slice(1).map(row => [row[0].replace(row[1], ''), row[1], row.at(-1)]);
+  assert.deepEqual(rowsOf(page), [
+    ['~/.notes', 'Stopped on this page', 'List again'],
+    ['~/code (only docs)', 'Stopped on this page. ~/code still lists its documents.', 'List again'],
+    ['~/notes', 'Stopped on this page. ~/notes (only docs) still lists a part of it.', 'List again'],
+    ['~/gone', 'Stopped on this page', 'List again'],
+  ]);
+  const stopNow = (path, at) => vm.runInContext(`stoppedFolders.set('/home/ada${path.slice(1)}', {source: ${JSON.stringify(source(path))}, index: 0, place: null, at: ${at}}); documents.at = 5`, page);
+  stopNow('~/gone', 1);
+  assert.deepEqual(rowsOf(page).find(row => row[0] === '~/gone') || cellsIn(page.foldersDetail().parts())[0].slice(1, 2), ['Not listed any more.'], 'no word about files that are gone');
+  stopNow('~/.notes', 2);
+  assert.equal(cellsIn(page.foldersDetail().parts())[0][1], 'Not listed any more. Your files are still there.');
+  vm.runInContext('Object.assign(globalThis, {stoppedQuery})', page);
+  assert.equal(page.stoppedQuery(), '?stopped=%2Fhome%2Fada%2Fgone&stopped=%2Fhome%2Fada%2F.notes');
+  const beforeReading = foldersPage({sources: [], stopped: []});
+  vm.runInContext(`stoppedFolders.set('x', {source: ${JSON.stringify(source('~/code'))}, index: 0, place: 0, at: 9}); documents.at = 5`, beforeReading);
+  assert.equal(cellsIn(beforeReading.foldersDetail().parts())[0][1], 'Stopped on this page', 'until the service said who still lists it');
+  const onPhone = foldersPage({...list, isPhone: true}).foldersDetail().parts();
+  assert.ok(!textOf({children: onPhone.filter(Boolean)}).includes('List again'));
+  assert.match(textOf({children: onPhone.filter(Boolean)}), /~\/.notesStopped on this page/);
 });
 
 test('without folders the computer asks for the first one, and a phone does not', () => {

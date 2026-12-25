@@ -171,7 +171,7 @@ pub(crate) fn search(asked: &str, visitor: Visitor) -> Object {
     let (problems, Found { files, .. }) = (found.problems(), found);
     let (mut hits, mut unsearched, mut bytes) = (Vec::new(), 0usize, Vec::new());
     if let Some(query) = Query::new(asked) {
-        for Listed { path, home } in &files {
+        for Listed { path, home, .. } in &files {
             match look_at(&query, path, home, visitor, &mut bytes) {
                 Looked::Hit(hit) => hits.push(hit),
                 Looked::Unsearched => unsearched += 1,

@@ -628,6 +628,7 @@ fn documents_come_from_the_folders_of_the_config() {
                 {"folder": top.join("notes"), "path": top.join("notes"), "only": null, "from": "config", "documents": 1, "places": 1, "inside": null, "problem": null},
                 {"folder": top.join("code/**/docs"), "path": top.join("code"), "only": "docs", "from": "config", "documents": 2, "places": 2, "inside": null, "problem": null},
             ],
+            "stopped": [],
             "problems": [],
             "unread": [],
         })
@@ -649,7 +650,7 @@ fn documents_come_from_the_folders_of_the_config() {
 fn without_folders_there_are_no_documents() {
     let page = Page::new();
     assert!(get(&page.url).text().contains("data-place=\"documents\" href=\"#/documents\" data-empty>"));
-    assert_eq!(page.get("api/documents").json(), json!({"folders": [], "documents": [], "sources": [], "problems": [], "unread": []}));
+    assert_eq!(page.get("api/documents").json(), json!({"folders": [], "documents": [], "sources": [], "stopped": [], "problems": [], "unread": []}));
     let sketch = page.desk.file("sketches/1.md");
     page.desk.ok(&["task", "add", "One"]);
     page.desk.sketch(1, "Sell cups.\n");
