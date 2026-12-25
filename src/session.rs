@@ -38,9 +38,11 @@ session recorded; SENPAI_WORK and SENPAI_TASK, unless --root is given without
 or --context counts as not given.
 
 The hook gives the task back at a start, a clear and a compaction, and asks for the
-state once at 60 percent. When the work is parked or closed while the agent works on
-it, the hook tells the agent once to stop. A clear can give the session a new ID; the new one then
-has only SENPAI_WORK and SENPAI_TASK. Set or clear those two together.
+state once at 60 percent. In a session that was compacted before, it then also tells
+the agent when to propose a new session. When the work is parked or closed while the
+agent works on it, the hook tells the agent once to stop. A clear can give the session
+a new ID; the new one then has only SENPAI_WORK and SENPAI_TASK. Set or clear those
+two together.
 
 report keeps only which agent runs, its folder, its state and the time, and tells
 the agent nothing. The page of `senpai open` shows the agents that still run.
@@ -487,9 +489,13 @@ enum Start {
 
 fn start_text(session: &Session, start: Start) -> Outcome<Message> {
     session.remove("told")?;
-    if start == Start::Compacted {
-        session.remove("context")?;
-        session.remove("asked")?;
+    match start {
+        Start::Fresh => session.remove("summarized")?,
+        Start::Compacted => {
+            session.remove("context")?;
+            session.remove("asked")?;
+            session.write("summarized", "yes")?;
+        }
     }
     let target = match session.target() {
         Ok(Some(target)) => target,
@@ -564,6 +570,18 @@ fn notice_text(session: &Session, harness: &Harness) -> Outcome<String> {
         session.remove("asked")?;
         return Ok(String::new());
     }
+    let handover = if session.read("summarized")?.is_some() { handover_text(harness) } else { String::new() };
+    Ok(format!(
+        "The context of this session is {percent:.0}% full. Do this now, without a card for the user:
+1. Write what a new session does first: `senpai task set <id> --work <work id> --next \"<text>\"`.
+   Without a work, first run `senpai work new \"<title>\" --repo \"$PWD\"`, and `senpai task add \"<name>\" --work <work id>` for each task.
+   Save a design with `senpai task sketch`, and results with `senpai work log`.
+2. Run `senpai session set <work id> --task <id>`. This session then gets the task back after a compaction.
+3. Continue the work.{handover}"
+    ))
+}
+
+fn handover_text(harness: &Harness) -> String {
     let Harness { card, command, copied_env } = harness;
     let command = format!("env SENPAI_WORK=<work id> SENPAI_TASK=<id> {command} 'Continue from the next step of the task.'");
     let new_session = if std::env::var_os("REX_BLOCK").is_some_and(|block| !block.is_empty()) {
@@ -571,17 +589,12 @@ fn notice_text(session: &Session, harness: &Harness) -> Outcome<String> {
     } else {
         format!("On yes, give the user this command:\n{command}")
     };
-    Ok(format!(
-        "The context of this session is {percent:.0}% full. Do this now, without a card for the user:
-1. Write what a new session does first: `senpai task set <id> --work <work id> --next \"<text>\"`.
-   Without a work, first run `senpai work new \"<title>\" --repo \"$PWD\"`, and `senpai task add \"<name>\" --work <work id>` for each task.
-   Save a design with `senpai task sketch`, and results with `senpai work log`.
-2. Run `senpai session set <work id> --task <id>`. This session then gets the task back after a compaction.
-3. Continue the work.
-When the current unit of work is done (its commit is made), update the task and ask the user with one {card} card if the work \
-moves to a new session. Do not ask before that. {new_session}
+    format!(
+        "
+This session was summarized before, and a summary loses details. When a large part of the work is done and none of your workers runs, \
+ask the user with one {card} card if the work moves to a new session. Do not ask before that. {new_session}
 On no, continue here."
-    ))
+    )
 }
 
 pub(crate) fn text_of<'a>(event: &'a Object, key: &str) -> Option<&'a str> {
