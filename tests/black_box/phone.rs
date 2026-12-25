@@ -33,6 +33,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_page_can_use_another_port", the_page_can_use_another_port),
     ("a_port_that_is_not_free_stays_as_it_is", a_port_that_is_not_free_stays_as_it_is),
     ("a_page_of_another_program_on_the_port_for_phones_stays", a_page_of_another_program_on_the_port_for_phones_stays),
+    ("a_list_without_phones_gets_no_advice_that_senpai_refuses", a_list_without_phones_gets_no_advice_that_senpai_refuses),
     ("phones_keep_their_port", phones_keep_their_port),
     ("a_removal_ends_only_the_page_for_phones", a_removal_ends_only_the_page_for_phones),
     ("a_removal_with_a_damaged_list_and_no_door_leaves_tailscale_as_it_is", a_removal_with_a_damaged_list_and_no_door_leaves_tailscale_as_it_is),
@@ -722,6 +723,14 @@ fn a_page_of_another_program_on_the_port_for_phones_stays() {
         assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {door}")) && refused.stderr.contains("senpai address --port"), "{refused:?}");
         assert!(!phones.list().exists(), "{args:?}");
     }
+}
+
+fn a_list_without_phones_gets_no_advice_that_senpai_refuses() {
+    let (phones, _program, door) = without_door();
+    phones.tailscale.serves(page_of_program(443, door));
+    write(&phones.list(), &json!({"host": HOST, "phones": []}).to_string());
+    let refused = phones.command(&["add"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains("end that page, and try again"), "{refused:?}");
 }
 
 fn list_at(port: u16) -> String {

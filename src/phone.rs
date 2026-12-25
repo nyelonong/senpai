@@ -598,10 +598,7 @@ fn plan(home: &Path, port: Option<u16>, held: Option<u16>) -> Checked<Plan> {
     // Until senpai holds the door, a page that sends requests to it can belong
     // to another program, and this setup would take that page for its own.
     if held.is_none() && is_shared(door)? {
-        let next = match list {
-            Some(_) => "and try again",
-            None => "or choose another port with `senpai address --port`",
-        };
+        let next = if is_set_up(home) { "and try again" } else { "or choose another port with `senpai address --port`" };
         return Err(Trouble::new(
             "other",
             format!("Tailscale shows a page that uses port {door}, which the page for phones needs; see `tailscale serve status`, end that page, {next}"),

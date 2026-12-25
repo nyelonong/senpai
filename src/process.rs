@@ -50,7 +50,8 @@ pub(crate) fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
 }
 
 /// Ends a child that nobody waited for, and all that it started. A stopped
-/// process starts nothing more, and its number stays its own.
+/// process starts nothing more, and its number stays its own. A process whose
+/// own parent ended before this call is not found.
 pub(crate) fn end_tree(child: u32) {
     let mut tree = vec![child];
     let mut at = 0;
