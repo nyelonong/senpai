@@ -128,13 +128,9 @@ impl<'a> Prepared<'a> {
         outcome
     }
 
-    fn new_submodules<'d>(&self, done: &'d [Done]) -> Result<Vec<(&PyStr, &'d Done<'d>)>> {
-        let mut found = Vec::new();
-        for file in self.snapshot.files.iter().filter(|file| !file.staged) {
-            let path = absolute_path(&self.root, &file.path)?;
-            found.extend(done.iter().filter(|done| done.repository.root == path).map(|done| (&file.path, done)));
-        }
-        Ok(found)
+    fn path_of(&self, submodule: &Prepared) -> Option<&PyStr> {
+        let is_there = |file: &&FileSnapshot| absolute_path(&self.root, &file.path).is_ok_and(|path| path == submodule.root);
+        self.snapshot.files.iter().filter(|file| !file.staged).find(is_there).map(|file| &file.path)
     }
 
     fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, mut plan: Plan, done: &[Done]) -> Result<Ended> {
@@ -143,7 +139,7 @@ impl<'a> Prepared<'a> {
         tree::stage(git, &self.root, files)?;
         // The person approved the content of the submodule, and its commit has an id only now.
         // So compare with the commit of the review, then take the new one.
-        let submodules = self.new_submodules(done)?;
+        let submodules: Vec<(&PyStr, &Done)> = done.iter().filter_map(|done| Some((self.path_of(done.repository)?, done))).collect();
         for (path, done) in &submodules {
             tree::point_submodule(git, &self.root, path, &done.repository.snapshot.baseline)?;
         }
@@ -158,8 +154,7 @@ impl<'a> Prepared<'a> {
                 tree::point_submodule(git, &self.root, path, commit)?;
             }
         }
-        let baseline = &self.snapshot.baseline;
-        if plan.parents == [baseline.clone()] && plan.tree == line(&git::run(git, &self.root, &["rev-parse", &format!("{baseline}^{{tree}}")])?) {
+        if !self.snapshot.is_merge() && raw_changes(git, &self.root, &[&self.snapshot.baseline, &plan.tree])?.is_empty() {
             return Ok(Ended::NothingToCommit);
         }
         let hooks = HookFolder::create(git, &self.root, &plan)?;
@@ -264,7 +259,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         .repositories
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.has_commit())
+        .filter(|(_, s)| !s.files.is_empty() || s.is_merge())
         .map(|(i, s)| Ok((i, Prepared::new(git, s)?)))
         .collect::<Result<_>>()?;
     for (_, repository) in &prepared {
@@ -275,7 +270,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
     let mut commits: Vec<Done> = Vec::new();
     let mut failure = None;
-    for (index, repository) in &prepared {
+    for (turn, (index, repository)) in prepared.iter().enumerate() {
         let (tree, parents) = repository.planned()?;
         let plan = Plan {
             run: run.clone(),
@@ -295,7 +290,12 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
                 commits.push(Done { repository, id });
                 failure = problem;
             }
-            Ok(Ended::NothingToCommit) => {}
+            Ok(Ended::NothingToCommit) => {
+                failure = prepared[turn + 1..].iter().find_map(|(_, later)| repository.path_of(later)).map(|path| {
+                    let (name, path) = (repository.snapshot.root.display(), path.display());
+                    format!("{name} would miss the new commit of its submodule {path}, and nothing was committed there; name {path} before {name} and review again")
+                });
+            }
             Ok(Ended::Refused { approval_is_gone: true, reason }) if commits.is_empty() => return refuse(reason),
             Ok(Ended::Refused { reason, .. }) => failure = Some(reason),
             Err(error) => failure = Some(error.message()),

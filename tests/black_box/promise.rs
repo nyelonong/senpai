@@ -47,6 +47,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_merge_that_keeps_the_files_is_committed", a_merge_that_keeps_the_files_is_committed),
     ("an_approval_of_nothing_is_used_up_too", an_approval_of_nothing_is_used_up_too),
     ("a_change_that_git_stores_as_before_needs_no_commit", a_change_that_git_stores_as_before_needs_no_commit),
+    ("a_file_that_is_gone_again_before_the_first_commit_needs_no_commit", a_file_that_is_gone_again_before_the_first_commit_needs_no_commit),
+    ("a_repository_named_before_its_submodule_is_reported", a_repository_named_before_its_submodule_is_reported),
     ("the_same_content_can_be_approved_again_during_a_commit", the_same_content_can_be_approved_again_during_a_commit),
     ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
     ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
@@ -697,6 +699,21 @@ fn commits_where_a_repository_is_unusual() {
         check(&linked, &[], "+page\n.gitattributes\n");
     }
 
+    let mut names = [".gitattributes", "cups"].map(|name| (name, false)).to_vec();
+    names.push(("cups", true));
+    for (name, is_staged) in names {
+        let folder = Shop::new();
+        std::fs::remove_file(folder.root.join("price")).expect("remove");
+        write(&folder.root.join("price").join(name), "* text=auto\n");
+        if is_staged {
+            git(&folder.root, &["add", "-A"]);
+        }
+        check(&folder, &[], &format!("price\nprice/{name}\n"));
+        std::fs::remove_dir_all(folder.root.join("price")).expect("remove");
+        write(&folder.root.join("price"), "price 3\n");
+        check(&folder, &[], &format!("price\nprice/{name}\n"));
+    }
+
     let folder = Shop::new();
     std::fs::remove_file(folder.root.join("price")).expect("remove");
     write(&folder.root.join("price/cups"), "1\n");
@@ -1047,6 +1064,36 @@ fn a_change_that_git_stores_as_before_needs_no_commit() {
         assert_eq!(git(&beside, &["show", "HEAD:a.py"]), "changed\n");
         assert_eq!(shop.commits(), 1);
     }
+}
+
+fn a_file_that_is_gone_again_before_the_first_commit_needs_no_commit() {
+    let mut shop = Shop::new();
+    shop.root = shop.tmp.path().join("new shop");
+    write(&shop.root.join("price"), "price 1\n");
+    git(&shop.root, &["init", "-q", "."]);
+    git(&shop.root, &["add", "price"]);
+    std::fs::remove_file(shop.root.join("price")).expect("remove");
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
+}
+
+fn a_repository_named_before_its_submodule_is_reported() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    let part = make_repo(&shop.root, "part");
+    git(&shop.root, &["add", "part"]);
+    git(&shop.root, &["commit", "-q", "-m", "part"]);
+    write(&part.join("a.py"), "changed\n");
+    let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&shop.root), "--repo", &text(&part)]);
+    shop.prepare(&mut command);
+    let (child, url) = shop.open(&mut command);
+    approve(&url);
+    assert_eq!(finish(child, 30).code, EXIT_OK);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+    assert!(result.stderr.contains("; name part before"), "{}", result.stderr);
+    assert_eq!(git(&part, &["rev-list", "--count", "HEAD"]), "1\n");
 }
 
 fn the_same_content_can_be_approved_again_during_a_commit() {

@@ -72,10 +72,9 @@ pub struct RepositorySnapshot {
 }
 
 impl RepositorySnapshot {
-    /// Without a changed file, an open merge still makes a commit.
-    pub fn has_commit(&self) -> bool {
-        let is_merge = |plan: &CommitPlan| !plan.parents.iter().eq(head_of(&self.baseline).iter());
-        !self.files.is_empty() || self.plan.as_ref().is_some_and(is_merge)
+    /// A merge makes a commit also without a changed file.
+    pub fn is_merge(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| !plan.parents.iter().eq(head_of(&self.baseline).iter()))
     }
 }
 

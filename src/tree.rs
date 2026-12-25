@@ -37,8 +37,13 @@ fn is_attributes(path: &PyStr) -> bool {
     path.as_wtf8().rsplit(|&byte| byte == b'/').next() == Some(b".gitattributes")
 }
 
+fn folders_of(path: &PyStr) -> impl Iterator<Item = PyStr> + '_ {
+    let path = path.as_wtf8();
+    path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()))
+}
+
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
-    let (mut gone, mut attributes, mut present) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut gone, mut present) = (Vec::new(), Vec::new());
     let is_absent = |path: &PyStr| -> Result<bool> {
         let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
         Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
@@ -51,16 +56,23 @@ pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
                 gone.push(encode_path(old)?);
             }
         }
-        // Git converts a file by the .gitattributes in the index when the disk has none that
-        // it reads, so those and the absent files go first. Git also refuses to touch
-        // a file of a folder that is a link now, but the file is gone all the same.
-        let is_gone = is_absent(path)? || is_behind_link(root, path)?;
-        let list = if is_gone { &mut gone } else if is_attributes(path) { &mut attributes } else { &mut present };
-        list.push(encode_path(path)?);
+        // Git refuses to touch a file of a folder that is a link now, but the file is gone all the same.
+        if is_absent(path)? || is_behind_link(root, path)? {
+            gone.push(encode_path(path)?);
+        } else {
+            present.push(path);
+        }
     }
+    // Git converts a file by the .gitattributes in the index when the disk has none that it
+    // reads, so what is gone goes first, then the attributes, then the other files.
+    let folders: HashSet<PyStr> = present.iter().copied().flat_map(folders_of).collect();
+    let (replaced, present): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| folders.contains(*path));
+    let (attributes, others): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| is_attributes(path));
+    let encoded = |paths: Vec<&PyStr>| paths.into_iter().map(encode_path).collect::<Result<Vec<_>>>();
+    gone.extend(encoded(replaced)?);
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
-    for paths in [attributes, present] {
-        call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &paths)?;
+    for paths in [attributes, others] {
+        call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &encoded(paths)?)?;
     }
     Ok(())
 }
@@ -249,9 +261,7 @@ impl PlannedTree {
         let is_strict = !matches!(line(&git.run(root, &git::args(&["config", "core.safecrlf"]), &[0, 1])?).as_str(), "" | "false" | "warn");
         let old: HashSet<&PyStr> = entries.iter().filter(|entry| entry.kind != EntryKind::Untracked).map(|entry| &entry.path).collect();
         let is_new = |entry: &StatusEntry| {
-            let path = entry.path.as_wtf8();
-            let folders = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()));
-            entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !folders.into_iter().any(|folder| old.contains(&folder))
+            entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !folders_of(&entry.path).any(|folder| old.contains(&folder))
         };
         stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
         let not_stored: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
