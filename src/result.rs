@@ -67,6 +67,7 @@ pub fn is_document_annotation(value: &Value, path: &PyStr) -> bool {
     }
 }
 
+#[derive(Clone)]
 pub struct ReviewResult {
     pub decision: String,
     pub annotations: Vec<Value>,

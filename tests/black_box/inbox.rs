@@ -46,6 +46,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("changes_requested_on_changed_code_still_count", changes_requested_on_changed_code_still_count),
     ("changes_that_cannot_be_recorded_are_refused_on_the_page", changes_that_cannot_be_recorded_are_refused_on_the_page),
     ("changes_whose_client_died_are_never_recorded", changes_whose_client_died_are_never_recorded),
+    ("a_second_page_is_refused_while_the_first_decision_ends_the_review", a_second_page_is_refused_while_the_first_decision_ends_the_review),
     ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
     ("a_stuck_service_does_not_hold_the_command", a_stuck_service_does_not_hold_the_command),
     ("the_page_never_shows_the_output_of_the_reviewer", the_page_never_shows_the_output_of_the_reviewer),
@@ -909,6 +910,34 @@ fn a_stuck_service_does_not_hold_the_command() {
 fn reviewer_then(case: &mut Case, after: &str) {
     let path = script(&case.temp().join("wrapped"), &format!("#!/bin/sh\n{} \"$@\"\n{after}\n", reviewer_launcher()));
     case.set(REVIEWER_ENV, shell_quote(path.to_str().unwrap()));
+}
+
+fn a_second_page_is_refused_while_the_first_decision_ends_the_review() {
+    let notes = json!([{"text": "Sell mugs instead. ".repeat(300), "target": {"scope": "review"}}]);
+    let [approve_late, request_late] = ["approve", "request-changes"].map(|decision| json!({"decision": decision, "annotations": notes}));
+    let mut answers = vec![];
+    for (first, second) in [(request_changes(), &approve_late), (request_changes(), &request_late), (approve(), &request_late)] {
+        let mut case = Case::new();
+        case.fake_rex(0, true);
+        case.fake_terminal_browser();
+        let bin = case.bin_dir();
+        std::fs::rename(bin.join("rex"), bin.join("quick-rex")).unwrap();
+        script(&bin.join("rex"), "#!/bin/sh\n[ \"$5\" = block.close ] && sleep 2\nexec quick-rex \"$@\"\n");
+        let (mut process, url) = case.review(&case.repo("one"));
+        let (address, path) = split_url(&url);
+        let body = second.to_string();
+        let head = format!("POST {path}api/decision HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let (sent, rest) = body.split_at(2000);
+        let decide_first = || {
+            sleep(0.3);
+            assert_eq!(post_status(&format!("{url}api/decision"), &first), 204);
+            sleep(0.3);
+        };
+        let answer = http_in_parts(&address, format!("{head}{sent}").as_bytes(), decide_first, rest.as_bytes());
+        answers.push(answer.status);
+        process.finish();
+    }
+    assert_eq!(answers, [409, 409, 409]);
 }
 
 fn the_page_never_shows_the_output_of_the_reviewer() {
