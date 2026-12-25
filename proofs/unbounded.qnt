@@ -4,15 +4,15 @@
 module unbounded {
   import approval(
     FIXES = Set("page", "tree", "reportParent", "exactCommit", "newLine", "consumeFirst", "reviewId"),
-    REMOVED = Set(), GATE = false,
+    REMOVED = Set(),
     HAPPENS = Set("edit", "index", "otherCommit", "undo", "revoke", "removePhone", "damage", "timeout",
       "serviceStops", "error", "kill", "filter", "hook", "merge", "mixUp", "halfLine"),
     QUIET = false, CHANGES = 1000000, FILES = Set("A", "B", "A+x"), REVIEWS = Set(1, 2), COMMANDS = Set(11, 12)
   ).* from "./approval"
 
   pure val HAS_PAGE = Set("built", "open", "answered", "read", "decided")
-  pure val USES_APPROVAL = Set("projectChecks", "checked", "staged", "hashed", "written", "ready", "gated", "gitGoesOn")
-  pure val HAS_TREE = Set("written", "ready", "gated", "gitGoesOn")
+  pure val USES_APPROVAL = Set("projectChecks", "checked", "staged", "hashed", "written", "ready", "gitGoesOn")
+  pure val HAS_TREE = Set("written", "ready", "gitGoesOn")
 
   /// The person approved this content in review r, and that review is over.
   def isWord(r, content) = and {
