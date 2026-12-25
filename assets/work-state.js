@@ -16,6 +16,7 @@ const REFUSED = {
 const isLeft = task => !["done", "later"].includes(task.group);
 const isUnread = task => Boolean(task.answer && !task.answer.read);
 const isReady = work => isOpen(work) && work.tasks.length > 0 && !work.tasks.some(isLeft);
+const agoText = minutes => minutes < 1 ? "just now" : age(minutes) + " ago";
 const tasksWord = number => number + (number === 1 ? " task" : " tasks");
 const workOf = id => works?.works.find(work => work.id === id && !work.error);
 const waysOut = work => !canChangeState || work.state === "closed" ? [] : work.state === "parked" ? ["done", "dropped"]
@@ -108,7 +109,7 @@ function stateForm(work, to, host, swap = null, notice = "") {
   }
   const unread = to !== "parked" && work.tasks.find(isUnread);
   if (unread) {
-    const row = taskLink(work, unread, host, el("span", "", unread.name), el("span", "", "answered " + age(minutesSince(unread.answer.at)) + " ago"));
+    const row = taskLink(work, unread, host, el("span", "", unread.name), el("span", "", "answered " + agoText(minutesSince(unread.answer.at))));
     return host.show("No agent has read your answer yet", [before, el("p", "", "If " + work.title + " ends now, no agent gets it. Give this to an agent first:"),
       handOver("Continue task " + unread.id + " of " + work.id + " in senpai", "Message"), facts([el("li", "", row)]),
       el("div", "choices", cancel, work.state === "active" ? other("parked") : null)]);
@@ -142,6 +143,8 @@ function stateForm(work, to, host, swap = null, notice = "") {
     if (!answer.problem) {
       keepDraft(key, null);
       host.close();
+      const title = list.querySelector(".about");
+      if (title) title.open = false;
       toast(swap ? work.title + " is parked, " + swap.work.title + " is active." : work.title + said);
       return drawWork();
     }
