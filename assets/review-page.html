@@ -731,7 +731,6 @@ button.q-send:has(>.q-icon){display:grid; gap:0 9px}
 </style>
 </head>
 <body>
-__SENPAI_LOCK__
 __SENPAI_MENU__
 <header>
   <div class="rhead">
@@ -867,7 +866,7 @@ __HTML_QUESTIONS_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
-const boot = JSON.parse(document.getElementById("boot").textContent) ?? {url: location.pathname.replace(/\/?$/, "/")};
+const boot = JSON.parse(document.getElementById("boot").textContent);
 const el = (id) => document.getElementById(id);
 
 // markdown-it renders the inside of a block; the block boundaries and their
@@ -909,28 +908,18 @@ const state = {
   filter: "",
   threadCursor: -1,
   dialog: null,
+  isDeciding: false,
   submitted: false,
 };
 
 // ---------------------------------------------------------------- transport
 
 __SENPAI_SEND__
-__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 
-const readReview = path => PHONE ? lock.read(boot.url + path) : fetch(boot.url + path, {cache: "no-store", credentials: "omit"});
+const readReview = (path, signal) => readFrom(boot.url + path, {credentials: PHONE ? "same-origin" : "omit", signal});
 
 async function loadReview() {
-  if (PHONE) {
-    const answer = await readReview("api/boot");
-    if (answer.status === 404) {
-      try { sessionStorage.setItem("senpai-said", "This review does not wait any more."); } catch {}
-      location.replace("/");
-      return new Promise(() => {});
-    }
-    if (!answer.ok) throw new Error("the review could not be read (" + answer.status + ")");
-    Object.assign(boot, await answer.json());
-  }
   const response = await readReview(boot.reviewUrl);
   if (!response.ok) throw new Error("the review payload could not be read (" + response.status + ")");
   return response.json();
@@ -948,6 +937,7 @@ function reviewText() { return el("review-comment").value.trim(); }
 function sideNumber(row, side) { return side === "old" ? row.old_line : row.new_line; }
 
 async function sendDecision(decision) {
+  if (state.isDeciding || state.submitted) return false;
   const annotations = [];
   if (decision !== "cancelled") {
     // Approval carries only resolved threads, as non-blocking nits. Feedback
@@ -962,6 +952,7 @@ async function sendDecision(decision) {
     if (decision === "request-changes") annotations.push(...questionsAsComments());
   }
   const payload = {decision: decision, annotations: annotations};
+  state.isDeciding = true;
   try {
     const response = await postAction(boot.url + boot.decisionUrl, JSON.stringify(payload), {credentials: "omit"});
     if (!response.ok) {
@@ -970,10 +961,12 @@ async function sendDecision(decision) {
       say(detail, "error");
       return false;
     }
-  } catch (error) {
-    state.isUnsure = !(error instanceof NotSent);
-    say(error instanceof NotSent ? error.message : "No answer came back, so your decision is maybe sent. Look in For you: a decided review is no longer there.", "error");
+  } catch {
+    state.isUnsure = true;
+    say("No answer came back, so your decision is maybe sent. Look in For you: a decided review is no longer there.", "error");
     return false;
+  } finally {
+    state.isDeciding = false;
   }
   state.submitted = true;
   dropDraft();
@@ -1004,8 +997,7 @@ const OUTCOME_MS = 40000;
 
 async function askOutcome() {
   try {
-    const url = boot.url + "api/outcome";
-    const response = PHONE ? await lock.read(url, OUTCOME_MS) : await fetch(url, {cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(OUTCOME_MS)});
+    const response = await readReview("api/outcome", AbortSignal.timeout(OUTCOME_MS));
     if (response.ok) return await response.json();
   } catch {}
   return {state: "unknown"};
@@ -1955,17 +1947,6 @@ function onReviewTabKey(event) {
   el("tab-" + view).focus();
 }
 
-// The request of an <img> cannot carry the key of a phone.
-async function showImage(image, url) {
-  if (!PHONE) {
-    image.src = url;
-    return;
-  }
-  const answer = await lock.read(boot.url + url).catch(() => null);
-  if (answer?.ok) image.src = URL.createObjectURL(await answer.blob());
-  else image.dispatchEvent(new Event("error"));
-}
-
 function screenshotPair(shot) {
   const pair = document.createElement("div");
   pair.className = "guide-pair";
@@ -1986,7 +1967,7 @@ function screenshotPair(shot) {
         message.textContent = side + " screenshot could not be displayed.";
         image.replaceWith(message);
       });
-      showImage(image, shot[side.toLowerCase()]);
+      image.src = shot[side.toLowerCase()];
       figure.append(image);
     }
     pair.append(figure);
@@ -3261,7 +3242,7 @@ function leaveRail() {
 }
 
 fillRail();
-setInterval(() => { if (!PHONE || !lock.isShut()) fillRail(); }, RAIL_SECONDS * 1000);
+setInterval(fillRail, RAIL_SECONDS * 1000);
 hasRailRoom.addEventListener("change", () => hasRailRoom.matches ? fillRail() : leaveRail());
 // A page that closes becomes hidden too, and must not report itself after leaveRail.
 document.addEventListener("visibilitychange", () => setTimeout(fillRail, document.hidden ? 1000 : 0));

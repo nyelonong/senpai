@@ -136,7 +136,7 @@ fn turn_on_gives_an_address_and_opens_no_card() {
     assert_eq!(report(&phones, &key), json!({"done": true, "error": null}));
     let list = phones.service.get("/api/phones", Some(&key)).json();
     assert_eq!((&list["address"], &list["card"], &list["phones"]), (&json!(format!("https://{HOST}:8443/")), &json!(null), &json!([])));
-    let started = phones.call_as(&[("Host", &format!("{HOST}:8443")), ("Tailscale-User-Login", "ada@example.com")], "POST", "/phone/ask/start", "");
+    let started = phones.call_as(&[("Host", &format!("{HOST}:8443")), ("Tailscale-User-Login", "ada@example.com")], "POST", "/phone/ask", "");
     assert_eq!(started.status, 403, "the setup alone lets no phone ask");
     assert_eq!(click(&phones.service, &key, "open", &json!({})).status, 204);
     assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
@@ -247,7 +247,7 @@ fn a_report_of_a_setup_lets_nobody_in() {
     socket_call(&phones.service.desk.home(), json!({"op": "phone-setup", "done": true, "card": {"asks": []}}));
     let list = phones.service.get("/api/phones", Some(&key)).json();
     assert_eq!((&list["setup"], &list["card"]), (&json!({"done": true, "error": null}), &json!(null)));
-    assert_eq!(phones.call("", "POST", "/phone/ask/start", "").status, 403);
+    assert_eq!(phones.call("", "POST", "/phone/ask", "").status, 403);
 }
 
 #[cfg(target_os = "macos")]

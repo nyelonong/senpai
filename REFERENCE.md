@@ -115,7 +115,7 @@ The command waits without a poll and prints one JSON line:
 - Each `answer` compares the reviewed files with the review. When they changed, the page says so and turns
   **Approve** off. The check of the client after the decision stays as it is.
 - Questions and answers stay only in the memory of `senpai serve`. A page that you look at after the end still shows
-  them, for at most the last 50 reviews or 4 MB of them, until the service stops. From a phone, each question needs Face ID.
+  them, for at most the last 50 reviews or 4 MB of them, until the service stops.
 
 ## Guided Diff
 
@@ -628,8 +628,7 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
 | **Resume**, **Reopen** | `work resume` | Room below `work.max_active`. When there is none, choose a work to park first, in one step |
 
 - The buttons are at [the fixed address](#an-address-that-stays-the-same) and on
-  [a phone](#the-page-for-phones) that you added, which asks for Face ID each time. At an address with a
-  token there are none.
+  [a phone](#the-page-for-phones) that you added. At an address with a token there are none.
 - The box shows the agents that have the work open, the tasks that wait for you, and on macOS the
   services that run in its repositories. The page stops no service: use
   [**Running**](#the-programs-that-run-now).
@@ -919,26 +918,20 @@ Tailscale.
 - When you delete both the file `phones` and the port for phones in the LaunchAgent by hand, a
   removal does not see the setup: nobody has access, but the page can stay in Tailscale. Find it
   with `tailscale serve status`, and end it with `tailscale serve --https=PORT off`.
-- The host, and the origin of each signature, must have exactly this port. The passkey itself is
-  for the name without the port, as browsers do it.
-- A cookie goes to every port of a name, so another page there can get it, but the cookie alone
-  opens nothing: [the lock](#the-lock-of-a-phone) and each action need a new signature of the
-  passkey, and adding a passkey needs the code or **Allow**.
-- The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
-  senpai shows such a page, but refuses its actions and new phones.
+- The host and the origin of each request must have exactly this port.
+- The file `phones` keeps the port as a part of `host`. Without one it means 443.
 
 #### Add a phone from the page
 
-**Add a phone** under **Phones** needs no code. The phone turns on Face ID, asks to come in and shows a
-number from 10 to 99. The computer shows the same number with the device and its Tailscale account.
+**Add a phone** under **Phones** needs no code. The phone asks to come in when you open the page and
+shows a number from 10 to 99. The computer shows the same number with the device and its Tailscale account.
 
 - Only a browser that is signed in at the fixed address can open the card, turn the setup on, allow or
   refuse. No phone can, also when it is added already.
 - A phone can ask only while the card is open. It closes after 10 minutes, after **Allow** or
   **Cancel**, after a restart of the service, and 75 seconds after the last page that shows it closed.
-- A request holds the passkey of the phone and a key in its cookie. The file `phones` gets both only at
-  **Allow**, in one step, so no phone is in the list without Face ID. **Allow** adds one phone and refuses
-  the others.
+- A request holds a new key in the cookie of the phone. The file `phones` gets the hash of that key
+  only at **Allow**. **Allow** adds one phone and refuses the others.
 - One device has one request at a time, also when it uses its IPv4 and its IPv6 address, and a new one
   replaces the old one with another number. A card
   takes 5 requests from one device, 20 in all, and shows at most 4 at the same time.
@@ -949,31 +942,25 @@ number from 10 to 99. The computer shows the same number with the device and its
   runs in a process of its own. senpai refuses it while a review or a question waits. A setup that
   fails, or waits more than 15 seconds for one command of Tailscale, is taken back, and the page says why.
 
-#### The lock of a phone
+#### What a phone can do
 
-A phone opens senpai only with its passkey. The service then gives the page a random key, and the
-page sends it with each request.
+A phone that you added gets in with the key in its cookie, and asks for no password.
 
-- Without a live key the service sends a phone only the empty pages, fonts, icons, the page that adds
-  a phone and the question for the passkey. Each other address gets the same refusal, `423`, also one
-  that does not exist.
-- The page asks by itself when it opens, when you come back after 5 minutes away, and when the key
-  ended. The browser can refuse a question that no tap started, so the **Unlock** button is always
-  there.
-- A page in front reports it every 30 seconds, and only that report keeps the key alive. The service
-  ends a key 5 minutes and 30 seconds after the last report, by the clock of the computer, so a key
-  also ends while the computer sleeps. A restart of the service and a removal of the phone end it too.
-- The key is in the memory of the service and in the `sessionStorage` of the page. It ends when you
-  close senpai on the phone.
-- The signature that opens the page names only that, so it cannot decide anything, and the signature
-  of a decision cannot open the page.
-- A phone shows an attached file inside the page, so the lock covers it. The address of a file works
-  only while its own phone has a live key. A browser cannot send the key with it.
-- A phone that was added with a code, but without a passkey, cannot open senpai. Remove it, then add it again.
+- It reads what the page of the computer shows, but not a document with a secret in it. It decides
+  reviews, asks about them, answers questions and tasks, changes the state of a work, and stops or
+  keeps programs. It cannot add or remove a phone, or change the folders of the documents.
+- An action needs the `Origin` of the page itself and the header `Senpai-Page`. A page of another
+  site, a page on another port, an attached file and a form cannot send both. No other page can show
+  senpai in a frame or read its answers.
+- A program on another port of the same Tailscale name gets the cookie of the phone from the browser.
+  When you do not trust such a program, do not share it there.
+- The service reads the list again for each request, also after the last byte of an action and before
+  a late answer. So a phone that you remove gets nothing more, also while its request waits.
+- The address of an attached file holds a key of its phone, and ends with it.
 
 #### The phones that have access
 
-**Phones** on the page shows each phone, what it can do, when it was added and when it was last used. A
+**Phones** on the page shows each phone, when it was added and when it was last used. A
 phone that was added in the last 24 hours is **New**. A phone sees the same list, but cannot change it.
 
 **Disconnect** asks first, then does the same as `senpai phone remove NAME`: the next request of that

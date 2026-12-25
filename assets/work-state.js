@@ -175,8 +175,7 @@ function stateForm(work, to, host, swap = null, notice = "") {
   show("");
   host.show(swap ? "Park " + work.title + ", and resume " + swap.work.title + "?" : verb + " " + work.title + "?", [before, lead(work, to), stateFacts(work, to),
     picks.length ? el("div", "answers", ...picks) : null, note && questions.length ? el("label", "", "Why does it stop?") : null, note,
-    ...questions.flatMap((question, i) => [el("label", "", question), fields[i]]), error, el("div", "choices", cancel, send),
-    PHONE ? el("p", "face", "Your phone asks for Face ID.") : null]);
+    ...questions.flatMap((question, i) => [el("label", "", question), fields[i]]), error, el("div", "choices", cancel, send)]);
 }
 
 const changeState = body => send("work-state", body);
@@ -218,8 +217,6 @@ function stateBox(id, cameFrom) {
     close: () => box.close(),
     isOpen: () => box.open,
     show(title, parts) {
-      // Over the lock of a phone, this would show the work.
-      if (isLocked()) return void lock.opened().then(() => host.show(title, parts));
       const head = el("h2", "", title);
       head.id = "state-title";
       head.tabIndex = -1;

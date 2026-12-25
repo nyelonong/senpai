@@ -49,8 +49,6 @@ const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
 const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
-const LOCK: &str = include_str!("../assets/lock.html");
-const LOCK_SCRIPT: &str = include_str!("../assets/lock.js");
 const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
 const QUESTIONS_VIEW: &str = include_str!("../assets/review-questions.js");
@@ -80,10 +78,8 @@ pub(crate) enum Visitor {
 impl Visitor {
     pub(crate) fn page(self, page: String) -> String {
         match self {
-            Visitor::Computer => page.replace("__SENPAI_LOCK__\n", "").replace("__SENPAI_LOCK_SCRIPT__\n", ""),
+            Visitor::Computer => page,
             Visitor::Phone => page
-                .replace("__SENPAI_LOCK__", LOCK)
-                .replace("__SENPAI_LOCK_SCRIPT__", LOCK_SCRIPT)
                 .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
                 .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
         }
@@ -97,8 +93,6 @@ impl Visitor {
     }
 }
 
-/// A phone gets the page before it is unlocked, so the page must not show that
-/// there are documents.
 pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
@@ -107,8 +101,9 @@ pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
         match visitor {
-            Visitor::Phone => link("documents", "/documents", "Documents", " hidden"),
-            Visitor::Computer => link("documents", "/documents", "Documents", if documents::has_folders() { "" } else { " data-empty" }),
+            _ if documents::has_folders() => link("documents", "/documents", "Documents", ""),
+            Visitor::Phone => String::new(),
+            Visitor::Computer => link("documents", "/documents", "Documents", " data-empty"),
         },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
@@ -1047,8 +1042,16 @@ pub(crate) fn respond_json(request: tiny_http::Request, value: Object) {
 }
 
 pub(crate) fn respond_with_cookie(request: tiny_http::Request, cookie: &str) {
-    let mut response = tiny_http::Response::empty(204);
-    for (name, value) in [("Set-Cookie", cookie), ("Cache-Control", "no-store")] {
+    respond_empty(request, 204, ("Set-Cookie", cookie));
+}
+
+pub(crate) fn redirect(request: tiny_http::Request, to: &str) {
+    respond_empty(request, 303, ("Location", to));
+}
+
+fn respond_empty(request: tiny_http::Request, status: u16, header: (&str, &str)) {
+    let mut response = tiny_http::Response::empty(status);
+    for (name, value) in [header, ("Cache-Control", "no-store")] {
         if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
             response.add_header(header);
         }
@@ -1150,7 +1153,7 @@ pub(crate) fn diagram_asset(request: tiny_http::Request, path: &str) -> Option<t
     None
 }
 
-fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
+fn route(session: &Session, path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let first = parts.first()?;
     if !constant_time_eq(first, &session.token) {
@@ -1160,7 +1163,6 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     let rest = &parts[1..];
     Some(match rest {
         [] => "page".into(),
-        ["api", "boot"] if visitor != Visitor::Computer => "boot".into(),
         ["api", "review"] => "review".into(),
         ["api", "decision"] => "decision".into(),
         ["api", "doc"] => "doc".into(),
@@ -1233,19 +1235,10 @@ pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkA
     }
 }
 
-/// The same bytes for each address, because a phone gets this page before it is
-/// unlocked: the page asks for the rest with its key.
-pub(crate) fn serve_phone_review(request: tiny_http::Request, visitor: Visitor) {
-    let nonce = os::token_urlsafe(24);
-    let body = visitor.page(render_page(&Value::Null, &nonce, Some(&review_menu(visitor)))).into_bytes();
-    let policy = visitor.policy(format!("{PAGE_POLICY}; img-src 'self' blob:; script-src 'nonce-{nonce}'"));
-    respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
-}
-
 pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_menu: bool, visitor: Visitor) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
-    let route = route(session, &path, visitor);
+    let route = route(session, &path);
     let last = path.rsplit('/').next().unwrap_or("").to_string();
     match request.method() {
         tiny_http::Method::Get => match route.as_deref() {
@@ -1253,10 +1246,10 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
                 let nonce = os::token_urlsafe(24);
                 let body = visitor.page(render_page(&session.boot(), &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
-                let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
+                let frames = if visitor == Visitor::Phone { "; frame-ancestors 'none'" } else { "" };
+                let policy = visitor.policy(format!("{PAGE_POLICY}{images}{frames}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
             }
-            Some("boot") => respond(request, 200, json::dumps(&session.boot(), json::COMPACT).into_bytes(), "application/json; charset=utf-8"),
             Some("screenshot") => {
                 match session.screenshots.as_ref().and_then(|images| images.get(&last)) {
                     Some(bytes) => respond(request, 200, bytes.to_vec(), "image/png"),
@@ -1283,7 +1276,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         },
         tiny_http::Method::Post => match route.as_deref() {
             Some("screenshot") => fail(request, 405, "screenshot needs GET"),
-            Some(other @ ("page" | "boot" | "review" | "doc" | "font" | "vendor" | "questions")) => {
+            Some(other @ ("page" | "review" | "doc" | "font" | "vendor" | "questions")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
             }

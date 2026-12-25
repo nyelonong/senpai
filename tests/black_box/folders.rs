@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use crate::phone::Phones;
-use crate::phone_acts::FaceId;
 use crate::support::*;
 use crate::work::Desk;
 
@@ -216,7 +215,6 @@ fn a_folder_stops_and_comes_back_without_a_change_to_the_config() {
 fn only_the_computer_changes_the_folders() {
     let shop = Shop::everyday();
     let phones = &shop.phones;
-    let pocket = FaceId::add(phones, "pocket", 7);
     let tablet = phones.add("tablet");
     let service = &phones.service;
     let inbox = service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
@@ -228,10 +226,7 @@ fn only_the_computer_changes_the_folders() {
         let body = &body.replace("HOME", &shop.person().display().to_string());
         let send = |host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)]| service.call(method, host, path, key, more, body);
         let on_phone = if *method == "GET" { 404 } else { 403 };
-        if *method == "POST" {
-            assert_eq!(pocket.act(phones, path, body).status, 403, "{path}: a phone with Face ID");
-        }
-        assert_eq!(phones.call(&tablet, method, path, body).status, on_phone, "{path}: a phone that is unlocked");
+        assert_eq!(phones.call(&tablet, method, path, body).status, on_phone, "{path}: a phone");
         assert_eq!(phones.call("", method, path, body).status, 401, "{path}");
         let with_key = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", tablet.as_str()), ("X-Senpai-Key", shop.key.as_str())];
         assert_eq!(phones.call_as(&with_key, method, path, body).status, on_phone, "{path}: the key does not count at the door for phones");
@@ -359,12 +354,9 @@ fn the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page() {
     let shop = Shop::new("");
     let tablet = shop.phones.add("tablet");
     let link = |page: Response| page.text().split("<a data-place=\"documents\" href=\"#/documents\"").nth(1).and_then(|rest| Some(rest.split('>').next()?.to_string()));
-    let on_computer = || link(shop.get("/")).unwrap();
-    let on_phone = || {
-        assert_eq!(link(shop.phones.get(&tablet, "/")).unwrap(), " hidden", "a page that is still locked says nothing");
-        shop.phones.get(&tablet, "/api/works").json()["documents"].clone()
-    };
-    let (empty, some) = ((" data-empty".to_string(), json!(false)), (String::new(), json!(true)));
+    let on_computer = || link(shop.get("/"));
+    let on_phone = || link(shop.phones.get(&tablet, "/"));
+    let (empty, some) = ((Some(" data-empty".to_string()), None), (Some(String::new()), Some(String::new())));
     assert_eq!((on_computer(), on_phone()), empty);
     assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
     assert_eq!((on_computer(), on_phone()), some);

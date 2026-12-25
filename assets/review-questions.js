@@ -76,27 +76,18 @@ function untilShown() {
   return document.hidden ? new Promise((resolve) => document.addEventListener("visibilitychange", () => resolve(untilShown()), {once: true})) : null;
 }
 
-// What comes behind the lock of a phone waits for the person.
-const untilOpen = () => PHONE ? lock.opened() : null;
-
-function readQuestions(url, signal) {
-  return PHONE ? lock.read(url, null, signal) : fetch(url, {cache: "no-store", credentials: "omit", signal});
-}
-
 // A browser opens only a few connections to one address, so a page that nobody
 // looks at holds none.
 async function followQuestions() {
   for (let failures = 0; ;) {
     await untilShown();
-    await untilOpen();
     if (state.submitted) return;
     talk.request = new AbortController();
     try {
       const seen = talk.data && !talk.isLost ? "?seen=" + talk.data.revision : "";
-      const response = await readQuestions(boot.url + "api/questions" + seen, talk.request.signal);
+      const response = await readReview("api/questions" + seen, talk.request.signal);
       if (!response.ok && response.status !== 404) throw new Error("questions " + response.status);
       const data = {questions: [], ...talk.data, ...(response.ok ? await response.json() : {ended: "unknown"})};
-      await untilOpen();
       if (state.submitted) return;
       takeQuestions(data);
       failures = 0;
@@ -129,11 +120,9 @@ async function postQuestion(address, body) {
       talk.unsure = null;
       problem = response.status === 404 ? "This review is over, so nothing was sent." : error || "senpai could not do this, so nothing was sent.";
     }
-  } catch (error) {
-    problem = error instanceof NotSent ? error.message : null;
+  } catch {
+    return null;
   }
-  await untilOpen();
-  if (problem === null) return null;
   if (problem) say(problem, "error");
   return !problem;
 }
@@ -163,17 +152,25 @@ function lockAskFields(isLocked) {
   }
 }
 
-async function takeBackQuestion(thread) {
+async function takeBack(thread) {
+  if (talk.isSending) return false;
+  talk.isSending = true;
   const isGone = await postQuestion("take-back", {number: openTurn(thread).number});
+  talk.isSending = false;
+  return isGone;
+}
+
+async function takeBackQuestion(thread) {
+  const isGone = await takeBack(thread);
   if (isGone === null) say("No answer came back, so the agent maybe still has your question.", "error");
   if (isGone) say("Question removed.");
 }
 
 async function makeItAComment(thread) {
   const {text} = openTurn(thread);
-  const isGone = await postQuestion("take-back", {number: openTurn(thread).number});
+  const isGone = await takeBack(thread);
   if (isGone === false) return;
-  addComment(thread.about, text);
+  if (!isInComments(thread.about, text)) addComment(thread.about, text);
   say("It is a comment now. The agent gets it with your decision." + (isGone ? "" : " No answer came back, so the agent maybe has your question too."));
 }
 

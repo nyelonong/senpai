@@ -122,8 +122,8 @@ To add a phone, tell the user to click **Add a phone** under **Phones** on the p
 It needs no command. `senpai phone add` does the same without that page: it prints an address and a
 code for the user to type on the phone, after **I have a code**. Run it only when the user asks for
 it: it shows their work on one more device. When it says to choose another port with `--port`, let
-the user choose a free one, and run it with `--port PORT`; do not end the other page. senpai opens
-on the phone only with Face ID, a fingerprint or the passcode of the phone. The user can also decide
+the user choose a free one, and run it with `--port PORT`; do not end the other page. The
+phone asks for no password, so tell the user to remove a phone that is lost. The user can also decide
 and answer on the phone, also a task, and park or end a work, and your command gets that answer like
 any other. The user can also disconnect a phone under **Phones**. Run `senpai phone remove NAME`
 only when the user asks for it.

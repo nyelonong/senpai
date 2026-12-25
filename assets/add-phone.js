@@ -1,5 +1,5 @@
 const CARD_MINUTES = 10;
-const POWER = "It can read all your work, and decide with Face ID.";
+const POWER = "It can read all your work and decide.";
 const newPhone = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}, setup: {}, port: null};
 const TURN_ON_MS = 60000;
 

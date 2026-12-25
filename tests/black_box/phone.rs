@@ -1,12 +1,7 @@
-use std::sync::Mutex;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-use p256::ecdsa::SigningKey;
-
 use crate::address::ActivatedService;
-use crate::phone_acts::{FaceId, UNLOCKED};
 use crate::support::*;
 use crate::work::Desk;
 
@@ -15,14 +10,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_code_adds_a_phone_once", a_code_adds_a_phone_once),
     ("wrong_codes_end_the_code", wrong_codes_end_the_code),
     ("a_removed_phone_sees_nothing", a_removed_phone_sees_nothing),
-    ("a_phone_without_face_id_opens_nothing", a_phone_without_face_id_opens_nothing),
+    ("a_list_with_passkeys_still_lets_its_phones_in", a_list_with_passkeys_still_lets_its_phones_in),
     ("a_file_of_a_task_needs_an_address_of_its_phone", a_file_of_a_task_needs_an_address_of_its_phone),
     ("a_phone_gets_no_attached_markdown_with_a_key", a_phone_gets_no_attached_markdown_with_a_key),
     ("a_phone_reads_the_documents_without_a_key", a_phone_reads_the_documents_without_a_key),
     ("a_look_from_a_phone_changes_nothing_on_the_computer", a_look_from_a_phone_changes_nothing_on_the_computer),
     ("the_two_doors_do_not_share_a_key", the_two_doors_do_not_share_a_key),
     ("a_damaged_list_of_phones_lets_nobody_in", a_damaged_list_of_phones_lets_nobody_in),
-    ("a_phone_that_reads_nothing_does_not_open_a_review", a_phone_that_reads_nothing_does_not_open_a_review),
     ("a_failed_setup_leaves_nothing", a_failed_setup_leaves_nothing),
     ("a_computer_with_a_new_name_needs_a_new_setup", a_computer_with_a_new_name_needs_a_new_setup),
     ("a_removal_waits_for_other_changes", a_removal_waits_for_other_changes),
@@ -67,7 +61,8 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 pub const HOST: &str = "desk.example.ts.net";
-pub const NEEDS_FACE_ID: &str = "needs Face ID";
+/// A header with this value stays out of the request.
+pub const LEFT_OUT: &str = "left out";
 
 pub struct Tailscale(pub PathBuf);
 
@@ -156,7 +151,6 @@ pub struct Phones {
     pub service: ActivatedService,
     pub host: String,
     pub tailscale: Tailscale,
-    passkeys_and_live_keys: Mutex<HashMap<String, (SigningKey, String)>>,
 }
 
 impl Phones {
@@ -166,7 +160,7 @@ impl Phones {
 
     pub fn of(desk: Desk) -> Self {
         let tailscale = Tailscale::new(&desk);
-        Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale, passkeys_and_live_keys: Mutex::default() }
+        Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale }
     }
 
     pub fn at_port(port: u16) -> Self {
@@ -182,14 +176,13 @@ impl Phones {
         self.call_slowly(headers, method, path, body, || ())
     }
 
+    /// A POST looks like one of senpai's own page, except for the headers that are given.
     pub fn call_slowly(&self, headers: &[(&str, &str)], method: &str, path: &str, body: &str, before_body: impl FnOnce()) -> Response {
         let mut text = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
-        for (name, value) in headers {
+        let origin = format!("https://{}", headers.iter().find(|(name, _)| *name == "Host").map_or("", |(_, host)| host));
+        let own_page = [("Origin", origin.as_str()), ("Senpai-Page", "1")].into_iter().filter(|(name, _)| method == "POST" && !headers.iter().any(|(given, _)| given == name));
+        for (name, value) in headers.iter().copied().chain(own_page).filter(|(_, value)| *value != LEFT_OUT) {
             text.push_str(&format!("{name}: {value}\r\n"));
-        }
-        let cookie = headers.iter().find(|(name, _)| *name == "Cookie").map_or("", |(_, cookie)| cookie);
-        if let Some((_, key)) = self.passkeys_and_live_keys.lock().unwrap().get(cookie).filter(|_| !headers.iter().any(|(name, _)| *name == UNLOCKED)) {
-            text.push_str(&format!("{UNLOCKED}: {key}\r\n"));
         }
         http_in_parts(&format!("127.0.0.1:{}", self.port()), format!("{text}\r\n").as_bytes(), before_body, body.as_bytes())
     }
@@ -222,30 +215,9 @@ impl Phones {
     }
 
     pub fn add(&self, name: &str) -> String {
-        let seed = 100 + self.passkeys_and_live_keys.lock().unwrap().len() as u8;
-        FaceId::add(self, name, seed).cookie
-    }
-
-    pub fn keep_unlocked(&self, phone: &FaceId) {
-        let key = phone.unlock(self);
-        self.passkeys_and_live_keys.lock().unwrap().insert(phone.cookie.clone(), (phone.key.clone(), key));
-    }
-
-    pub fn unlock_again(&self) {
-        let phones: Vec<_> = self.passkeys_and_live_keys.lock().unwrap().drain().map(|(cookie, (key, _))| FaceId { cookie, key }).collect();
-        let is_added = |phone: &&FaceId| self.get(&phone.cookie, "/api/works").status != 401;
-        phones.iter().filter(is_added).for_each(|phone| self.keep_unlocked(phone));
-    }
-
-    pub fn add_without_face_id(&self, name: &str) -> String {
-        self.add_with_code(name).0
-    }
-
-    pub fn add_with_code(&self, name: &str) -> (String, String) {
-        let code = self.new_code(name);
-        let answer = self.send_code(&code);
+        let answer = self.send_code(&self.new_code(name));
         assert_eq!(answer.status, 204, "{}", answer.text());
-        (answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string(), code)
+        answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string()
     }
 
     pub fn list(&self) -> PathBuf {
@@ -285,10 +257,8 @@ fn a_code_adds_a_phone_once() {
     assert_eq!(phones.send_code(&code).status, 403, "a code works once");
 
     let known = phones.get(&format!("theme=dark; {cookie}"), "/api/works");
-    assert!(known.status == 403 && known.text().contains(NEEDS_FACE_ID), "{}", known.text());
-    let pocket = phones.add("tablet");
-    assert_eq!(phones.get(&pocket, "/api/works").json()["works"][0]["title"], json!("Build with AI"));
-    let page = phones.get(&pocket, "/").text();
+    assert_eq!(known.json()["works"][0]["title"], json!("Build with AI"));
+    let page = phones.get(cookie, "/").text();
     assert!(page.contains("id=\"app\"") && page.contains("data-phone") && page.contains("/phone/manifest.json"), "{page}");
     assert!(!phones.service.get("/", None).text().contains("<html lang=\"en\" data-phone"), "the page of the computer stays the same");
 
@@ -328,7 +298,6 @@ fn a_removed_phone_sees_nothing() {
     assert!(unknown.code == EXIT_ERROR && unknown.stderr.contains("kept"), "{unknown:?}");
     phones.service.stop();
     phones.service.start();
-    phones.unlock_again();
     assert_eq!(phones.get(&kept, "/api/works").status, 200, "a restart keeps the phones");
 }
 
@@ -421,40 +390,21 @@ pub fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) 
     (review, path, key)
 }
 
-fn a_phone_without_face_id_opens_nothing() {
+fn a_list_with_passkeys_still_lets_its_phones_in() {
     let phones = Phones::new();
-    let cookie = phones.add_without_face_id("pocket");
-    let (mut review, path, key) = waiting_review(&phones);
-    for page in ["/", "/inbox/", path.as_str(), "/phone/again"] {
-        let page = phones.get(&cookie, page).text();
-        assert!(page.contains("<h1>This phone needs Face ID</h1>") && !page.contains("id=\"app\""), "{page}");
+    let cookie = phones.add("pocket");
+    let new = read(&phones.list());
+    let passkey = json!({"id": "c0ffee", "key": "3059301306072a8648ce3d020106082a8648ce3d030107034200"});
+    for old in [passkey, json!(null), json!(5)] {
+        let mut list: Value = serde_json::from_str(&new).unwrap();
+        list["phones"][0]["passkey"] = old.clone();
+        write(&phones.list(), &list.to_string());
+        assert_eq!(phones.get(&cookie, "/api/works").status, 200, "{old}");
+        assert_eq!(phones.command(&["list"]).json()["phones"][0]["name"], json!("pocket"), "{old}");
     }
-    let unlocked = phones.add("tablet");
-    assert!(phones.get(&unlocked, &format!("{path}api/doc")).text().contains("Sell cups."));
-    assert_eq!(phones.get("", &format!("{path}api/doc")).status, 401, "the address of a review is not enough");
-    for path in ["/inbox/api/items", "/api/works", "/api/phones", &format!("{path}api/doc")] {
-        let refused = phones.get(&cookie, path);
-        assert!(refused.status == 403 && refused.text().contains(NEEDS_FACE_ID), "{path}: {}", refused.text());
-    }
-
-    let approve = json!({"decision": "approve", "annotations": []}).to_string();
-    for (path, body) in [
-        (format!("{path}api/doc-decision"), approve.as_str()),
-        (format!("{path}api/decision"), approve.as_str()),
-        (format!("{path}api/closing?page=1"), ""),
-        ("/inbox/api/answer".into(), "{}"),
-        ("/api/running/stop".into(), "{}"),
-        ("/api/running/keep".into(), "{}"),
-    ] {
-        let refused = phones.call(&cookie, "POST", &path, body);
-        assert_eq!(refused.status, 403, "{path}");
-        assert!(refused.text().contains(NEEDS_FACE_ID), "{}", refused.text());
-    }
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(review.try_wait().unwrap().is_none(), "the review still waits");
-    assert_eq!(phones.service.get("/inbox/api/items", Some(&key)).json()["items"].as_array().unwrap().len(), 1);
-    review.kill().unwrap();
-    review.wait().unwrap();
+    let tablet = phones.add("tablet");
+    assert!([&cookie, &tablet].iter().all(|cookie| phones.get(cookie, "/api/works").status == 200));
+    assert!(!read(&phones.list()).contains("passkey"), "a senpai that asks for Face ID opens nothing for this list");
 }
 
 fn a_look_from_a_phone_changes_nothing_on_the_computer() {
@@ -489,25 +439,6 @@ fn a_look_from_a_phone_changes_nothing_on_the_computer() {
     assert!(shown.contains("open http://"), "the inbox on a phone is not the one on the computer: {shown}");
     review.kill().unwrap();
     review.wait().unwrap();
-}
-
-fn a_phone_that_reads_nothing_does_not_open_a_review() {
-    let phones = Phones::new();
-    let cookie = phones.add_without_face_id("pocket");
-    let desk = &phones.service.desk;
-    let note = desk.tmp.path().join("plan.md");
-    write(&note, "# Plan\n");
-    let mut command = desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]);
-    command.arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "1").env(IDLE_ENV, "2");
-    let review = spawn(&mut command);
-    let key = phones.service.sign_in();
-    let path = wait_for(10.0, "the review", || {
-        phones.service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
-    });
-    let unlocked = phones.add("tablet");
-    assert_eq!(phones.get(&unlocked, &path).status, 200, "the page holds nothing of the review");
-    assert_eq!(phones.get(&cookie, &format!("{path}api/doc")).status, 403);
-    assert_ne!(finish(review, 15).code, EXIT_OK, "nobody opened it on the computer, so it ends");
 }
 
 fn a_failed_setup_leaves_nothing() {
@@ -1011,14 +942,11 @@ fn wrong_arguments_are_refused() {
 #[cfg(target_os = "macos")]
 fn ask_door(door: u16, method: &str, path: &str, cookie: &str, body: &str) -> Response {
     let ask = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: ada\r\nCookie: {cookie}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: ada\r\nCookie: {cookie}\r\nOrigin: https://{HOST}\r\nSenpai-Page: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     http_raw(&format!("127.0.0.1:{door}"), ask.as_bytes())
 }
-
-#[cfg(target_os = "macos")]
-const KNOWN: u16 = 403;
 
 /// Sets the address up on a free port, adds a phone there and returns the
 /// port for phones with the cookie of that phone.
@@ -1032,7 +960,7 @@ fn add_at_address(desk: &Desk, tailscale: &Tailscale) -> (u16, String) {
     let answer = ask_door(door, "POST", "/phone/code", "", &json!({"code": done.json()["code"]}).to_string());
     assert_eq!(answer.status, 204, "{}", answer.text());
     let cookie = answer.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
-    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, KNOWN);
+    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200);
     (door, cookie)
 }
 
@@ -1054,7 +982,7 @@ fn a_removal_forgets_the_phones_with_a_foreign_agent_file() {
         assert!(removed.code == EXIT_ERROR && removed.stderr.contains("no phone has access") && removed.stderr.contains("was not written by senpai"), "{args:?}: {removed:?}");
         assert_eq!(read(&agent), "<plist>mine</plist>");
         assert_eq!(tailscale.served().trim(), "{}", "{args:?}: the service still knows its port");
-        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, KNOWN, "{args:?}");
+        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "{args:?}");
         write(&agent, &own);
         let again = run(tailscale.command(desk, args));
         assert_eq!(again.code, EXIT_OK, "{args:?}: {again:?}");
@@ -1141,7 +1069,7 @@ fn the_port_stays_taken_until_the_sharing_ends() {
         let failed = run(tailscale.command(desk, args));
         assert!(failed.code == EXIT_ERROR && failed.stderr.contains("does not answer"), "{args:?}: {failed:?}");
         assert!(is_taken(), "{args:?}: Tailscale still sends requests there");
-        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, KNOWN, "{args:?}: the phone is out already");
+        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "{args:?}: the phone is out already");
     }
     tailscale.fails(None);
     let alone = tailscale.served();
@@ -1218,7 +1146,7 @@ fn an_address_that_was_down_forgets_the_phones() {
     let tailscale = Tailscale::new(desk);
     let (door, cookie) = add_at_address(desk, &tailscale);
     assert_eq!(address(desk, &[]).code, EXIT_OK);
-    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, KNOWN, "an address that works keeps its phones");
+    assert_eq!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "an address that works keeps its phones");
     // SAFETY: getuid has no preconditions.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     Command::new("/bin/launchctl").args(["bootout", &domain]).arg(agent_file(desk).unwrap()).output().unwrap();

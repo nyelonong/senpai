@@ -1,4 +1,3 @@
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::Duration;
 
@@ -370,16 +369,14 @@ fn the_page_gets_choices_and_question_from_one_look() {
     page.desk.ok(&["task", "set", "1", "--choice", "Cash", "--choice", "Shop credit"]);
     std::fs::rename(&file, &new).unwrap();
     assert!(Command::new("mkfifo").arg(&file).status().unwrap().success());
-    let mut change = Command::new("/bin/sh")
-        .args(["-c", "cat \"$1\" >\"$3\"; cat \"$2\" >\"$3\"", "change"])
-        .args([&old, &new, &file])
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    // A thread, because a program that waits at the pipe would outlive a run that is stopped here.
+    std::thread::spawn(move || {
+        std::fs::copy(old, &file).unwrap();
+        // Without a pause the first look reads both.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::copy(new, &file)
+    });
     let raced = page.task();
-    // SAFETY: the group holds only this shell and its `cat`, which outlives the shell alone.
-    unsafe { libc::kill(-(change.id() as i32), libc::SIGKILL) };
-    let _ = change.wait();
     assert_eq!((&raced["choices"], &raced["question"]), (&shown["choices"], &shown["question"]));
 }
 

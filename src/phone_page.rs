@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 use crate::error::Result;
 use crate::json::{self, Object, Value};
 use crate::phone::{self, other, Phone, Phones};
-use crate::phone_ask::Asks;
-use crate::phone_lock::Moment;
+use crate::phone_ask::{Asks, Moment};
 use crate::phone_setup::Setup;
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os};
@@ -235,7 +234,7 @@ impl Visits {
         let visits = self.visits.lock().expect("the visits");
         let rows = phones.iter().map(|phone| {
             let visit = visits.iter().find(|visit| visit.phone == phone.id());
-            let row = Object::new().with("name", phone.name()).with("added", phone.added()).with("acts", phone.passkey().is_some()).with("here", here == Some(phone.id()));
+            let row = Object::new().with("name", phone.name()).with("added", phone.added()).with("here", here == Some(phone.id()));
             Value::Object(row.with("used", visit.map(Visit::used_value)).with("device", visit.map(|visit| visit.device_value(&look.network))))
         });
         let problem = match look.network {

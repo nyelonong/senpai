@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
-use crate::passkey::Passkey;
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os, phone_page, phone_setup, process};
 
@@ -32,7 +31,8 @@ const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const NOT_ADDED: &str = "This phone is not added. On your computer, open Phones and click Add a phone. Then open this page again.";
-pub(crate) const NEEDS_FACE_ID: &str = "This phone needs Face ID. On your computer, open Phones, disconnect this phone and add it again.";
+pub(crate) const OLD_PAGE: &str = "This page is old or not from senpai, so nothing was done. Reload it, then try again.";
+const PAGE_HEADER: &str = "Senpai-Page";
 
 const USAGE: &str = "usage: senpai phone add [NAME] [--port PORT] | list | remove NAME | remove --all\n";
 const HELP: &str = "
@@ -41,7 +41,7 @@ The page can add a phone without a code: click Add a phone under Phones.
 
   add [NAME]     print a code for one more phone; it works once, for 5 minutes
     --port PORT  the port of the page, 1 to 65535 (default: 443, or the one in use)
-  list           the phones, and which of them can decide
+  list           the phones, and when you added each
   remove NAME    end the access of one phone at once
   remove --all   end the access of every phone and take the setup back
 
@@ -50,9 +50,8 @@ certificates turned on. It runs `tailscale serve`, so only devices in your own
 network reach the page. When another page has port 443, choose another port in the
 first `add`; it stays until `remove --all`.
 
-A phone needs Face ID, a fingerprint or its passcode. It asks for it each time
-that you open the page and after 5 minutes away, and again for each review that
-you decide, question that you answer and program that you stop.
+A phone that you added asks for no password: whoever can use it can read your work
+and decide. When you lose a phone, remove it here or under Phones.
 ";
 
 pub(crate) fn other(text: impl Into<String>) -> Error {
@@ -63,11 +62,9 @@ pub(crate) struct Phone {
     name: String,
     key: String,
     added: String,
-    passkey: Option<Passkey>,
 }
 
-/// A browser writes the port in the origin and in the `Host` header, except
-/// 443, and never in the name that a passkey is for.
+/// A browser writes the port in the origin and in the `Host` header, except 443.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Host {
     name: String,
@@ -82,10 +79,6 @@ impl Host {
         };
         let host = Self { name: name.to_string(), port };
         (!name.is_empty() && host.to_string() == text).then_some(host)
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
     }
 
     pub(crate) fn origin(&self) -> String {
@@ -147,11 +140,7 @@ impl Phones {
     fn parse(raw: &str) -> Option<Self> {
         let list = json::loads_str(raw).ok()?;
         let phones = list.get("phones")?.as_array()?.iter().map(|phone| {
-            let passkey = match phone.get("passkey") {
-                Some(passkey) => Some(Passkey::parse(passkey)?),
-                None => None,
-            };
-            Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")?, passkey })
+            Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")? })
         });
         Some(Self { host: Host::parse(&text(&list, "host")?)?, phones: phones.collect::<Option<_>>()? })
     }
@@ -163,11 +152,7 @@ impl Phones {
 
     fn write(&self, home: &Path) -> Result<()> {
         let phones = self.phones.iter().map(|phone| {
-            let mut saved = Object::new().with("name", phone.name.as_str()).with("key", phone.key.as_str()).with("added", phone.added.as_str());
-            if let Some(passkey) = &phone.passkey {
-                saved.insert("passkey", passkey.to_value());
-            }
-            Value::Object(saved)
+            Value::Object(Object::new().with("name", phone.name.as_str()).with("key", phone.key.as_str()).with("added", phone.added.as_str()))
         });
         // The port stays a part of `host`: an older senpai would ignore a field
         // of its own, and share the page on port 443.
@@ -188,6 +173,12 @@ impl Phones {
         (is_here && is_person).then_some(list)
     }
 
+    /// A page of another origin cannot write its own `Origin`, and a browser
+    /// sends it `PAGE_HEADER` only if senpai allows it, which senpai never does.
+    pub(crate) fn is_from_own_page(&self, request: &tiny_http::Request) -> bool {
+        address::header(request, "Origin") == Some(self.host.origin().as_str()) && address::header(request, PAGE_HEADER).is_some()
+    }
+
     pub(crate) fn signed_in(&self, request: &tiny_http::Request) -> Option<&Phone> {
         let key = key_of(request)?;
         self.phones.iter().find(|phone| html::constant_time_eq(&phone.key, &key))
@@ -197,8 +188,8 @@ impl Phones {
         &self.host
     }
 
-    pub(crate) fn owner_of_file_token(&self, token: &str, secret: &str) -> Option<&Phone> {
-        self.phones.iter().find(|phone| html::constant_time_eq(&phone.file_token(secret), token))
+    pub(crate) fn owns_file_token(&self, token: &str, secret: &str) -> bool {
+        self.phones.iter().any(|phone| html::constant_time_eq(&phone.file_token(secret), token))
     }
 }
 
@@ -219,10 +210,6 @@ impl Phone {
 
     pub(crate) fn added(&self) -> &str {
         &self.added
-    }
-
-    pub(crate) fn passkey(&self) -> Option<&Passkey> {
-        self.passkey.as_ref()
     }
 }
 
@@ -301,21 +288,19 @@ pub(crate) enum AddPage {
     Closed,
     Open,
     Waiting(u8),
-    Again,
-    NeedsFaceId,
+    Refused,
 }
 
 pub(crate) fn serve_add_page(request: tiny_http::Request, kind: AddPage) {
     let nonce = os::token_urlsafe(24);
     let number = if let AddPage::Waiting(number) = kind { number.to_string() } else { String::new() };
-    let (view, title) = match kind {
-        AddPage::Closed => ("closed", ""),
-        AddPage::Open => ("start", ""),
-        AddPage::Waiting(_) => ("waiting", ""),
-        AddPage::Again => ("again", "Add this phone again"),
-        AddPage::NeedsFaceId => ("again", "This phone needs Face ID"),
+    let view = match kind {
+        AddPage::Closed => "closed",
+        AddPage::Open => "start",
+        AddPage::Waiting(_) => "waiting",
+        AddPage::Refused => "refused",
     };
-    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_ADD_VIEW__", view).replace("__SENPAI_ADD_TITLE__", title).replace("__SENPAI_ADD_NUMBER__", &number).replace("__SENPAI_NONCE__", &nonce);
+    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_ADD_VIEW__", view).replace("__SENPAI_ADD_NUMBER__", &number).replace("__SENPAI_NONCE__", &nonce);
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
 }
 
@@ -325,23 +310,23 @@ pub(crate) fn new_key() -> NewPhone {
     NewPhone { id: hash(&key), cookie: format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict") }
 }
 
-fn add_to_list(name: &str, id: &str, passkey: Option<Passkey>) -> Result<()> {
+fn add_to_list(name: &str, id: &str) -> Result<()> {
     let home = inbox::home()?;
     change(&home, |list| {
         let mut list = list.ok_or_else(|| other("the phones were removed"))?;
         refuse_used_name(&list, name)?;
-        list.phones.push(Phone { name: name.to_string(), key: id.to_string(), added: os::utc_timestamp(), passkey });
+        list.phones.push(Phone { name: name.to_string(), key: id.to_string(), added: os::utc_timestamp() });
         list.write(&home)
     })
 }
 
 pub(crate) fn add(name: &str) -> Result<NewPhone> {
     let new = new_key();
-    add_to_list(name, &new.id, None)?;
+    add_to_list(name, &new.id)?;
     Ok(new)
 }
 
-pub(crate) fn allow(name: &str, id: &str, passkey: &Passkey) -> std::result::Result<(), (u16, String)> {
+pub(crate) fn allow(name: &str, id: &str) -> std::result::Result<(), (u16, String)> {
     if !is_name(name) {
         return Err((400, "Give the phone a name of 1 to 60 letters.".into()));
     }
@@ -349,17 +334,7 @@ pub(crate) fn allow(name: &str, id: &str, passkey: &Passkey) -> std::result::Res
     if list.is_some_and(|list| list.phones.iter().any(|phone| phone.name == name)) {
         return Err((409, "Another phone has this name.".into()));
     }
-    add_to_list(name, id, Some(passkey.clone())).map_err(|error| (500, error.message()))
-}
-
-pub(crate) fn add_passkey(id: &str, passkey: Passkey) -> Result<()> {
-    let home = inbox::home()?;
-    change(&home, |list| {
-        let mut list = list.ok_or_else(|| other("the phones were removed"))?;
-        let phone = list.phones.iter_mut().find(|phone| phone.key == id && phone.passkey.is_none());
-        phone.ok_or_else(|| other("this phone was removed, or it has Face ID already"))?.passkey = Some(passkey);
-        list.write(&home)
-    })
+    add_to_list(name, id).map_err(|error| (500, error.message()))
 }
 
 fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
@@ -692,7 +667,7 @@ fn list_phones() -> Result<()> {
         answer.insert("address", format!("{}/", list.host.origin()).as_str().into());
     }
     let phones = list.iter().flat_map(|list| &list.phones);
-    let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str()).with("acts", phone.passkey.is_some())));
+    let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str())));
     inbox::print_json(answer.with("phones", phones.collect::<Vec<_>>()));
     Ok(())
 }

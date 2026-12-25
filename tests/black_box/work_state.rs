@@ -1,6 +1,6 @@
 use crate::address::ActivatedService;
 use crate::phone::Phones;
-use crate::phone_acts::{Answer, FaceId, UNLOCKED};
+use crate::phone_acts::OTHER_PAGE;
 use crate::support::*;
 use crate::work::Desk;
 
@@ -16,7 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_page_learns_that_a_change_was_not_saved", the_page_learns_that_a_change_was_not_saved),
     ("the_page_gets_the_rules_of_the_config_and_the_closing_answers", the_page_gets_the_rules_of_the_config_and_the_closing_answers),
     ("only_a_signed_in_browser_at_the_fixed_address_changes_a_work", only_a_signed_in_browser_at_the_fixed_address_changes_a_work),
-    ("a_phone_changes_a_work_with_face_id_each_time", a_phone_changes_a_work_with_face_id_each_time),
+    ("a_phone_changes_a_work_only_from_its_own_page", a_phone_changes_a_work_only_from_its_own_page),
 ];
 
 fn log(desk: &Desk, id: &str) -> Vec<String> {
@@ -315,28 +315,22 @@ fn only_a_signed_in_browser_at_the_fixed_address_changes_a_work() {
     assert_eq!(page.state(ID), "active");
 }
 
-fn a_phone_changes_a_work_with_face_id_each_time() {
+fn a_phone_changes_a_work_only_from_its_own_page() {
     let phones = Phones::new();
-    let phone = FaceId::add(&phones, "pocket", 7);
+    let cookie = phones.add("pocket");
     let desk = &phones.service.desk;
     let path = "/api/work-state";
     let body = park(ID).to_string();
     let state = || desk.work(ID)["state"].clone();
-    assert_eq!(phones.call(&phone.cookie, "POST", path, &body).status, 403, "no signature");
-    let sign = |path: &str, body: &str| Answer { origin: format!("https://{}", phones.host), ..Answer::good() }.sign(&phone.key, &phone.nonce(&phones), path, body);
-    let proof = sign(path, &body);
-    let locked = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie), ("Senpai-Passkey", &proof), (UNLOCKED, "")];
-    assert_eq!(phones.call_as(&locked, "POST", path, &body).status, 423);
-    assert_eq!(phone.send(&phones, path, &body, &sign(path, &body.replace("the bank", "a friend"))).status, 403, "Face ID confirmed another reason");
-    assert_eq!(phone.send(&phones, path, &body, &sign("/api/task-answer", &body)).status, 403, "Face ID confirmed another action");
+    let of_phone = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &cookie)];
+    assert_eq!(phones.call_as(&[&of_phone[..], &OTHER_PAGE].concat(), "POST", path, &body).status, 401);
     assert_eq!(state(), json!("active"));
-    let proof = sign(path, &body);
-    let accepted = phone.send(&phones, path, &body, &proof);
+    let accepted = phones.call(&cookie, "POST", path, &body);
     assert_eq!((accepted.status, state()), (204, json!("parked")), "{}", accepted.text());
+    let again = phones.call(&cookie, "POST", path, &body);
+    assert_eq!((again.status, state()), (409, json!("parked")), "{}", again.text());
     let resume = json!({"work": ID, "from": "parked", "to": "active"}).to_string();
-    assert_eq!(phone.send(&phones, path, &resume, &proof).status, 403, "one Face ID is one action");
-    assert_eq!(phone.act(&phones, path, &resume).status, 204);
-    assert_eq!(state(), json!("active"));
+    assert_eq!((phones.call(&cookie, "POST", path, &resume).status, state()), (204, json!("active")));
     let closed = json!({"work": ID, "from": "active", "to": "done", "answers": []}).to_string();
-    assert_eq!((phone.act(&phones, path, &closed).status, state()), (204, json!("closed")));
+    assert_eq!((phones.call(&cookie, "POST", path, &closed).status, state()), (204, json!("closed")));
 }

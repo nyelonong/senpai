@@ -136,10 +136,6 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .phones .wide.soft,.phones .in-use{white-space:nowrap}
 .phones .device{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:400;color:var(--muted)}
 .phones .red{font-size:14px;font-weight:400}
-.phones .wide.cannot,.phones .cannot .device{white-space:normal}
-.phones:has(.cannot) th:nth-child(1){width:17%}
-.phones:has(.cannot) th:nth-child(2){width:22%}
-.phones:has(.cannot) th:nth-child(3){width:23%}
 .new{margin-left:8px;font-size:13px;font-weight:650;color:var(--hot)}
 .in-use::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--ok);margin-right:7px;vertical-align:1px}
 .phones tr.asks td,.phones tbody tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
@@ -172,7 +168,6 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .ask .choices{align-items:center}
 .ask .choices button{border-radius:21px}
 .ask .error{margin:10px 0 0}
-.ask .face{margin:12px 0 0;color:var(--faint);font-size:13.5px;text-align:right}
 .ask>.said{font-size:17px;font-weight:600}
 .ask>.said:has(+.words){margin-bottom:4px}
 .ask :is(.said,.words){white-space:pre-wrap}
@@ -259,7 +254,6 @@ iframe.file{height:calc(100dvh - 190px);min-height:300px}
   :is(.question,.ask) .choices button{flex:1;min-height:50px;border-radius:25px}
   .ask .answers{display:grid}
   .ask .answers button{min-height:48px;border-radius:24px}
-  .ask .face{text-align:center}
   #app .head.after{padding:0 14px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
@@ -274,7 +268,6 @@ __SENPAI_FOLDERS_LOOK__
 </style>
 </head>
 <body>
-__SENPAI_LOCK__
 __SENPAI_MENU__
 <div id="page">
   <p class="notice offline" id="offline" role="status" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
@@ -289,7 +282,6 @@ __SENPAI_MENU__
 "use strict";
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
-__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 __SENPAI_FIND__
 __SENPAI_ADD_PHONE__
@@ -655,7 +647,6 @@ function fileInside(file) {
 }
 
 function toast(text) {
-  if (isLocked()) return void lock.opened().then(() => toast(text));
   document.getElementById("toast")?.remove();
   const node = el("div", "", text);
   node.id = "toast";
@@ -731,8 +722,7 @@ async function send(action, body) {
     const answer = await postAction(BASE + "api/" + action, JSON.stringify(body), {headers: keyHeader()});
     const said = answer.status === 204 ? {} : await answer.json();
     return answer.ok ? said : {...said, problem: said.error, status: answer.status};
-  } catch (failure) {
-    if (failure instanceof NotSent) return {problem: failure.message, notSent: true};
+  } catch {
     return {problem: "The senpai service did not answer, so this is maybe not done. " + (PHONE ? "Reload this page" : "Run senpai open") + " and look again."};
   }
 }
@@ -785,30 +775,18 @@ function askToStop(project, program) {
   title.id = "stop-title";
   const text = el("p", "", stopText(project, program));
   text.setAttribute("role", "status");
-  const unsent = el("p");
-  unsent.setAttribute("role", "alert");
-  unsent.hidden = true;
   const also = alsoEnds(project, program);
   let force = false;
   let rest;
   const close = button("Cancel", () => box.close());
   const stop = button("Stop", async () => {
     stop.disabled = true;
-    unsent.hidden = true;
     stop.textContent = "Stopping…";
     close.textContent = "Close";
     runningProblem = "";
     const wasAsked = stoppedPrograms.some(before => before.id === program.id);
     const asked = Date.now();
     const answer = await send("running/stop", {id: program.id, force, rest});
-    if (answer.notSent && box.open) {
-      unsent.textContent = answer.problem;
-      unsent.hidden = false;
-      stop.textContent = force ? "Force stop" : "Stop";
-      stop.disabled = false;
-      stop.focus();
-      return;
-    }
     const ended = answer.ended || (wasAsked && !rest && answer.status === 404);
     rest = answer.rest;
     const stillRuns = name + (answer.partly ? " did not end completely" : " still runs");
@@ -836,7 +814,7 @@ function askToStop(project, program) {
     close.focus();
     rescan();
   });
-  const box = el("dialog", "", title, text, unsent, el("div", "choices", close, stop));
+  const box = el("dialog", "", title, text, el("div", "choices", close, stop));
   box.setAttribute("aria-labelledby", title.id);
   box.addEventListener("close", () => {
     box.remove();
@@ -1018,8 +996,6 @@ function usedText(used) {
 
 const isInUse = phone => phone.used?.minutes === 0;
 const usedMark = phone => el("span", isInUse(phone) ? "in-use" : "", usedText(phone.used));
-const CANNOT_OPEN = "Cannot open: no Face ID";
-const whatItDoes = phone => phone.acts ? ["Can decide"] : [el("div", "red", CANNOT_OPEN), el("div", "device", "Disconnect it, then add it again")];
 
 function deviceTexts({device}, data) {
   if (!device) return ["Not known yet", "No use recorded yet"];
@@ -1037,9 +1013,8 @@ function changeDisconnecting(change, focused) {
 
 async function disconnect(name) {
   changeDisconnecting({isSent: true});
-  const {problem, status, notSent} = await send("phones/remove", {name});
-  const isRefused = Boolean(status || notSent);
-  const outcome = name + (isRefused ? " is not disconnected." : " may still have access.");
+  const {problem, status} = await send("phones/remove", {name});
+  const outcome = name + (status ? " is not disconnected." : " may still have access.");
   const failure = problem ? outcome + " " + capital(problem) : "";
   Object.assign(disconnecting, {name: "", isSent: false, failed: failure && name, problem: failure});
   if (!failure) toast(name + " is disconnected.");
@@ -1071,14 +1046,13 @@ function askRow(name, title) {
   text.id = "disconnect-text";
   cancel.setAttribute("aria-describedby", text.id);
   const cell = el("td", "", el("div", "choices", text, out, cancel));
-  cell.colSpan = 5;
+  cell.colSpan = 4;
   return el("tr", "asks strong", el("td", "", ...title), cell);
 }
 
 function phoneRow(phone, data) {
   const [device, details] = deviceTexts(phone, data);
-  const does = phone.acts ? "Can decide" : CANNOT_OPEN;
-  const small = PHONE ? [device, does] : [device, does, usedText(phone.used)];
+  const small = PHONE ? [device] : [device, usedText(phone.used)];
   const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
@@ -1088,7 +1062,7 @@ function phoneRow(phone, data) {
   const deviceLine = el("div", "device", details);
   deviceLine.title = details;
   return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
-    el("td", "wide", device, deviceLine), el("td", phone.acts ? "wide soft" : "wide soft cannot", ...whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
+    el("td", "wide", device, deviceLine), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
     out && el("td", "", el("div", "choices", out)));
 }
@@ -1102,15 +1076,14 @@ function phonesLead(phones) {
 
 function phonesView(data) {
   const {phones} = data;
-  const canOpen = phones.filter(phone => phone.acts).length;
   const hasModel = phones.some(phone => phone.device?.model);
   const problem = disconnecting.problem ? el("p", "notice offline", disconnecting.problem) : null;
   problem?.setAttribute("role", "alert");
   return [
     problem,
-    el("div", "head top", el("div", "", heading((canOpen ? count(canOpen, "phone") : "No phone") + " can open senpai"), phonesLead(phones)), PHONE ? null : addPhoneButton()),
+    el("div", "head top", el("div", "", heading((phones.length ? count(phones.length, "phone") : "No phone") + " can open senpai"), phonesLead(phones)), PHONE ? null : addPhoneButton()),
     PHONE ? null : addPhoneCard(data),
-    phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
+    phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
       el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : null,
     data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
   ];
@@ -1368,11 +1341,11 @@ async function sendAnswer(form, task, option) {
   form.sent = null;
   form.show();
   keepDraft(key, {question: task.question, text: form.text.value, option});
-  const {problem, status, notSent} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
+  const {problem, status} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
   form.isSending = false;
   form.show();
   if (problem) {
-    form.why = status || notSent ? capital(problem) : "";
+    form.why = status ? capital(problem) : "";
     form.sent = {option};
     form.error.textContent = capital(problem);
     shown.body = null;
@@ -1436,7 +1409,7 @@ function newAnswerForm(task, carried, notice) {
   text.addEventListener("input", change);
   form.show();
   form.node = el("section", "card ask", ...askingLines(task), picks.length ? el("div", "answers", ...picks) : null, text, error,
-    el("div", "choices", keep, note, main), PHONE ? el("p", "face", "Face ID, because an agent acts on it.") : null);
+    el("div", "choices", keep, note, main));
   return form;
 }
 
@@ -1518,7 +1491,6 @@ let askedAt = 0;
 let reportedAs = "";
 let isLoading = false;
 let wantsJump = false;
-const isLocked = () => PHONE && lock.isShut();
 let quietUntil = 0;
 const isQuiet = () => Date.now() < quietUntil;
 const stopped = [...offline.childNodes];
@@ -1623,7 +1595,7 @@ async function refresh() {
   }
   const hash = location.hash;
   // The address changes before its hashchange event starts the next refresh.
-  const isOld = () => mine !== turn || hash !== location.hash || isLocked();
+  const isOld = () => mine !== turn || hash !== location.hash;
   try {
     await load(hash, isOld);
   } catch (failure) {
@@ -1836,7 +1808,7 @@ const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (te
 
 function openJump() {
   if (document.getElementById("jump")) return;
-  const documentsLink = document.querySelector(".rail>[data-place=documents]:not([hidden])");
+  const documentsLink = document.querySelector(".rail>[data-place=documents]");
   const hasDocuments = Boolean(documentsLink) && !("empty" in documentsLink.dataset);
   const words = el("input");
   words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");
@@ -1915,7 +1887,7 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("keydown", event => {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || isLocked()) return;
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
   event.preventDefault();
   openJump();
 });
@@ -1937,7 +1909,7 @@ const HIDDEN_SECONDS = 15;
 const LOADING_SECONDS = 30;
 const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;
 const isDue = () => !document.hidden || reportedAs === "visible" || Date.now() - askedAt >= HIDDEN_SECONDS * 1000;
-setInterval(() => { if (!isLocked() && !isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
+setInterval(() => { if (!isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
 addEventListener("pageshow", event => { if (event.persisted) refresh(); });
 addEventListener("pagehide", () => { if (!PHONE) fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
 try {
@@ -1945,6 +1917,10 @@ try {
   sessionStorage.removeItem("senpai-said");
   if (said) toast(said);
 } catch {}
+if (location.search === "?ended") {
+  history.replaceState(null, "", "/" + location.hash);
+  toast("This review does not wait any more.");
+}
 refresh();
 </script>
 </body>

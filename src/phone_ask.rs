@@ -1,13 +1,11 @@
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::json::{self, Object, Value};
-use crate::passkey::{self, Challenge, Passkey};
 use crate::phone::{self, AddPage, Phones};
-use crate::phone_lock::Moment;
 use crate::phone_page::{Caller, Visits};
 use crate::pystr::PyStr;
-use crate::{html, inbox, os};
+use crate::{html, os};
 
 const CARD_ALIVE: Duration = Duration::from_secs(10 * 60);
 /// Chrome runs the timers of a background tab only once a minute.
@@ -15,13 +13,29 @@ const PAGE_ALIVE: Duration = Duration::from_secs(75);
 const MAX_WAITING: usize = 4;
 const MAX_ASKS_OF_DEVICE: usize = 5;
 const MAX_ASKS: usize = 20;
-const MAX_ASK_BYTES: usize = 8 << 10;
-const ASK_PATH: &str = "/phone/ask";
 
 const NOT_OPEN: &str = "Your computer does not wait for a phone. Open Phones there and click Add a phone.";
 const NOT_ASKING: &str = "This phone does not ask any more, so nothing was added. Look at the numbers again.";
 
 type Refusal = (u16, &'static str);
+
+/// `Instant` stops while a Mac sleeps, and a person can set the clock back, so
+/// something is alive only while both say so.
+#[derive(Clone, Copy)]
+pub(crate) struct Moment {
+    clock: u64,
+    awake: Instant,
+}
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        Self { clock: os::unix_seconds(), awake: Instant::now() }
+    }
+
+    fn is_within(self, alive: Duration, start: Self) -> bool {
+        self.clock.abs_diff(start.clock) < alive.as_secs() && self.awake.duration_since(start.awake) < alive
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Standing {
@@ -34,7 +48,6 @@ pub(crate) enum Standing {
 struct Ask {
     id: String,
     key: String,
-    passkey: Passkey,
     caller: Caller,
     standing: Standing,
 }
@@ -49,7 +62,6 @@ impl Ask {
 }
 
 struct Card {
-    nonce: String,
     opened: Moment,
     page_seen: Moment,
     is_closed: bool,
@@ -80,10 +92,7 @@ impl Card {
         number
     }
 
-    fn add(&mut self, key: String, passkey: Passkey, caller: Caller) -> Result<(), Refusal> {
-        if self.asks.iter().any(|ask| ask.passkey.has_same_key(&passkey)) {
-            return Err((409, "This request came in already. Try again."));
-        }
+    fn add(&mut self, key: String, caller: Caller) -> Result<(), Refusal> {
         let is_same_device = |ask: &Ask| ask.caller.is_same_device(&caller);
         if self.asks.len() >= MAX_ASKS || self.asks.iter().filter(|ask| is_same_device(ask)).count() >= MAX_ASKS_OF_DEVICE {
             return Err((429, "Too many requests came in. On your computer, click Cancel, then Add a phone."));
@@ -95,7 +104,7 @@ impl Card {
             ask.standing = Standing::Ended;
         }
         let standing = Standing::Waiting(self.new_number());
-        self.asks.push(Ask { id: os::token_urlsafe(24), key, passkey, caller, standing });
+        self.asks.push(Ask { id: os::token_urlsafe(24), key, caller, standing });
         Ok(())
     }
 }
@@ -111,7 +120,7 @@ impl Asks {
     fn open(&self, now: Moment) {
         let mut card = self.lock();
         if !card.as_ref().is_some_and(|card| card.is_open(now)) {
-            *card = Some(Card { nonce: os::token_urlsafe(32), opened: now, page_seen: now, is_closed: false, used_numbers: Vec::new(), asks: Vec::new() });
+            *card = Some(Card { opened: now, page_seen: now, is_closed: false, used_numbers: Vec::new(), asks: Vec::new() });
         }
     }
 
@@ -122,17 +131,11 @@ impl Asks {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.nonce(Moment::now()).is_some()
+        self.lock().as_ref().is_some_and(|card| card.is_open(Moment::now()))
     }
 
-    fn nonce(&self, now: Moment) -> Option<String> {
-        self.lock().as_ref().filter(|card| card.is_open(now)).map(|card| card.nonce.clone())
-    }
-
-    fn ask(&self, now: Moment, nonce: &str, key: String, passkey: Passkey, caller: Caller) -> Result<(), Refusal> {
-        let mut card = self.lock();
-        let card = card.as_mut().filter(|card| card.is_open(now) && card.nonce == nonce).ok_or((403, NOT_OPEN))?;
-        card.add(key, passkey, caller)
+    fn ask(&self, now: Moment, key: String, caller: Caller) -> Result<(), Refusal> {
+        self.lock().as_mut().filter(|card| card.is_open(now)).ok_or((403, NOT_OPEN))?.add(key, caller)
     }
 
     pub(crate) fn standing(&self, key: Option<&str>, now: Moment) -> Standing {
@@ -153,14 +156,14 @@ impl Asks {
     }
 
     /// Holds the requests until `add` wrote the phone, so a double click finds none.
-    fn allow(&self, now: Moment, id: &str, add: impl FnOnce(&str, &Passkey) -> Result<(), (u16, String)>) -> Result<(), (u16, String)> {
+    fn allow(&self, now: Moment, id: &str, add: impl FnOnce(&str) -> Result<(), (u16, String)>) -> Result<(), (u16, String)> {
         let mut card = self.lock();
         let found = card.as_mut().filter(|card| card.is_open(now)).and_then(|card| {
             let at = card.asks.iter().position(|ask| ask.number().is_some() && html::constant_time_eq(&ask.id, id))?;
             Some((card, at))
         });
         let (card, at) = found.ok_or((409, NOT_ASKING.to_string()))?;
-        add(&card.asks[at].key, &card.asks[at].passkey)?;
+        add(&card.asks[at].key)?;
         card.asks[at].standing = Standing::Allowed;
         for ask in card.asks.iter_mut().filter(|ask| ask.number().is_some()) {
             ask.standing = Standing::Refused;
@@ -201,42 +204,22 @@ fn answer(request: tiny_http::Request, done: Result<(), (u16, String)>) {
     }
 }
 
-/// One nonce for the whole card: a page of another site cannot read it, and a
-/// phone could fill a list of nonces.
-pub(crate) fn serve_start(asks: &Asks, request: tiny_http::Request) {
-    match asks.nonce(Moment::now()) {
-        Some(nonce) => html::respond_json(request, Object::new().with("nonce", nonce)),
-        None => html::fail(request, 403, NOT_OPEN),
-    }
-}
-
 pub(crate) fn serve_page(asks: &Asks, request: tiny_http::Request) {
     let page = match asks.standing(phone::key_of(&request).as_deref(), Moment::now()) {
         Standing::Waiting(number) => AddPage::Waiting(number),
+        Standing::Refused => AddPage::Refused,
         _ if asks.is_open() => AddPage::Open,
         _ => AddPage::Closed,
     };
     phone::serve_add_page(request, page);
 }
 
-pub(crate) fn serve_ask(asks: &Asks, visits: &Visits, mut request: tiny_http::Request) {
-    let body = match inbox::read_body(&mut request, MAX_ASK_BYTES) {
-        Ok(body) => body,
-        Err((status, message)) => return html::fail(request, status, message),
-    };
-    let Some(phones) = Phones::for_request(&request) else { return html::fail(request, 404, "not found") };
+pub(crate) fn serve_ask(asks: &Asks, visits: &Visits, request: tiny_http::Request, phones: &Phones) {
     if phones.signed_in(&request).is_some() {
         return html::fail(request, 409, "This phone is added already. Open senpai.");
     }
-    let Some((sent, passkey)) = sent(&body).and_then(|sent| Passkey::parse(&sent).map(|passkey| (sent, passkey))) else {
-        return html::fail(request, 400, "senpai cannot use this passkey");
-    };
-    let now = Moment::now();
-    let Some(nonce) = asks.nonce(now).filter(|nonce| passkey::is_new_for(&sent, &Challenge::new(nonce, ASK_PATH, b""), phones.host())) else {
-        return html::fail(request, 403, NOT_OPEN);
-    };
     let new = phone::new_key();
-    match asks.ask(now, &nonce, new.id, passkey, visits.caller_of(&request)) {
+    match asks.ask(Moment::now(), new.id, visits.caller_of(&request)) {
         Ok(()) => html::respond_with_cookie(request, &new.cookie),
         Err((status, message)) => html::fail(request, status, message),
     }
@@ -275,7 +258,7 @@ pub(crate) fn serve_allow(asks: &Asks, request: tiny_http::Request, body: &[u8])
     let Some((id, name)) = sent(body).and_then(|sent| Some((text(&sent, "id")?, text(&sent, "name")?))) else {
         return html::fail(request, 400, "give the id of a phone that asks, and a name");
     };
-    answer(request, asks.allow(Moment::now(), &id, |key, passkey| phone::allow(name.trim(), key, passkey)));
+    answer(request, asks.allow(Moment::now(), &id, |key| phone::allow(name.trim(), key)));
 }
 
 pub(crate) fn serve_refuse(asks: &Asks, request: tiny_http::Request, body: &[u8]) {
@@ -285,24 +268,15 @@ pub(crate) fn serve_refuse(asks: &Asks, request: tiny_http::Request, body: &[u8]
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
-    use p256::ecdsa::SigningKey;
-
     use super::*;
 
     fn moments() -> impl Fn(u64, u64) -> Moment {
         let start = Instant::now();
-        move |clock, awake| Moment::new(1_800_000_000 + clock, start + Duration::from_secs(awake))
+        move |clock, awake| Moment { clock: 1_800_000_000 + clock, awake: start + Duration::from_secs(awake) }
     }
 
     fn ask(asks: &Asks, now: Moment, seed: u8) -> Result<(), Refusal> {
-        let point = SigningKey::from_slice(&[seed; 32]).unwrap().verifying_key().to_encoded_point(false);
-        let point: String = point.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
-        let sent = Object::new().with("id", format!("{seed:02x}")).with("key", format!("3059301306072a8648ce3d020106082a8648ce3d030107034200{point}"));
-        let nonce = asks.nonce(now).unwrap_or_default();
-        let caller = Caller::at(std::net::Ipv4Addr::new(100, 64, 0, seed).into());
-        asks.ask(now, &nonce, format!("key {seed}"), Passkey::parse(&Value::Object(sent)).unwrap(), caller)
+        asks.ask(now, format!("key {seed}"), Caller::at(std::net::Ipv4Addr::new(100, 64, 0, seed).into()))
     }
 
     fn id(asks: &Asks, now: Moment) -> String {
@@ -327,7 +301,7 @@ mod tests {
         let id = id(&asks, at(599, 599));
         assert_eq!(ask(&asks, at(600, 600), 2), Err((403, NOT_OPEN)), "a second click on Add a phone gives no more time");
         assert_eq!(asks.standing(Some("key 1"), at(600, 600)), Standing::Ended);
-        assert!(asks.allow(at(600, 600), &id, |_, _| panic!("nobody comes in")).is_err() && !look(&asks, at(600, 600)));
+        assert!(asks.allow(at(600, 600), &id, |_| panic!("nobody comes in")).is_err() && !look(&asks, at(600, 600)));
     }
 
     #[test]
@@ -349,11 +323,11 @@ mod tests {
         asks.open(now);
         ask(&asks, now, 1).unwrap();
         let id = id(&asks, now);
-        assert_eq!(asks.allow(now, &id, |_, _| Err((500, "the disk is full".into()))), Err((500, "the disk is full".into())));
+        assert_eq!(asks.allow(now, &id, |_| Err((500, "the disk is full".into()))), Err((500, "the disk is full".into())));
         assert!(matches!(asks.standing(Some("key 1"), now), Standing::Waiting(_)));
-        assert_eq!(asks.allow(now, &id, |key, _| if key == "key 1" { Ok(()) } else { panic!("{key}") }), Ok(()));
+        assert_eq!(asks.allow(now, &id, |key| if key == "key 1" { Ok(()) } else { panic!("{key}") }), Ok(()));
         assert_eq!(asks.standing(Some("key 1"), now), Standing::Allowed);
-        assert!(asks.allow(now, &id, |_, _| panic!("a second click")).is_err());
+        assert!(asks.allow(now, &id, |_| panic!("a second click")).is_err());
     }
 
     #[test]

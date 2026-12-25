@@ -319,7 +319,7 @@ async function addFolder(at, way, error) {
   error.textContent = "";
   const answer = await send("folders/add", {at, only: way.only});
   if (answer.problem) {
-    const problem = (answer.status || answer.notSent ? "Not added. " : "") + capital(answer.problem);
+    const problem = (answer.status ? "Not added. " : "") + capital(answer.problem);
     buttons.forEach(node => { node.disabled = false; });
     if (step === adding?.step) error.textContent = problem;
     else change.problem = problem;

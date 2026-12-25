@@ -41,14 +41,14 @@ li b,p b{color:var(--fg)}
 <section data-view="closed" hidden>
 <h1>Add this phone</h1>
 <p>On your computer, open Phones and click <b>Add a phone</b>.</p>
-<button id="look">Try again</button>
+<button data-ask>Try again</button>
 <p class="problem" role="alert" hidden></p>
 <button id="has-code" class="quiet">I have a code</button>
 </section>
 <section data-view="start" hidden>
 <h1>Add this phone</h1>
-<p>Only you can open senpai here. Your phone asks for your face, your finger or its passcode.</p>
-<button data-ask>Turn on Face ID</button>
+<p>Your computer must allow it.</p>
+<button data-ask>Ask my computer</button>
 <p class="problem" role="alert" hidden></p>
 </section>
 <section data-view="waiting" hidden>
@@ -70,14 +70,6 @@ li b,p b{color:var(--fg)}
 <button data-ask>Try again</button>
 <p class="problem" role="alert" hidden></p>
 </section>
-<section data-view="again" hidden>
-<h1>__SENPAI_ADD_TITLE__</h1>
-<ol>
-<li>On your computer, open <b>Phones</b> and disconnect this phone</li>
-<li>Click <b>Add a phone</b> there</li>
-</ol>
-<button id="go-on">Continue</button>
-</section>
 <section data-view="code" hidden>
 <h1>Add this phone</h1>
 <p>Run <code>senpai phone add</code> on your computer. It prints a code that works once, for 5 minutes.</p>
@@ -88,12 +80,6 @@ li b,p b{color:var(--fg)}
 <p class="problem" role="alert" hidden></p>
 </form>
 </section>
-<section data-view="face" hidden>
-<h1>Turn on Face ID</h1>
-<p>Only you can open senpai here. Your phone asks for your face, your finger or its passcode.</p>
-<button id="turn-on">Turn on</button>
-<p class="problem" role="alert" hidden></p>
-</section>
 </main>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
@@ -101,9 +87,8 @@ __SENPAI_SEND__
 const START = "__SENPAI_ADD_VIEW__";
 const LOOK_MS = 2000;
 const NO_ANSWER = "Your computer does not answer. Check that it is awake, then try again.";
-const NO_FACE_ID = "Face ID is not on yet. Check that this phone has a passcode, then try again.";
-const [skip, look, hasCode, number, stop, goOn, form, code, send, turnOn] =
-  ["skip", "look", "has-code", "number", "stop", "go-on", "form", "code", "send", "turn-on"].map(id => document.getElementById(id));
+const NOT_WAITING = "Your computer does not wait for a phone yet.";
+const [skip, hasCode, number, stop, form, code, send] = ["skip", "has-code", "number", "stop", "form", "code", "send"].map(id => document.getElementById(id));
 const views = [...document.querySelectorAll("[data-view]")];
 let view = "";
 
@@ -122,7 +107,6 @@ function tell(problem) {
 }
 
 const enter = () => location.pathname === "/" ? location.reload() : location.replace("/" + location.hash);
-const post = (path, body = "") => fetch(path, {method: "POST", cache: "no-store", body});
 
 async function pressed(button, work) {
   button.disabled = true;
@@ -134,45 +118,38 @@ async function pressed(button, work) {
   }
 }
 
-async function newPasskey(path, from) {
-  if (!window.PublicKeyCredential) throw new NotSent("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
-  const {challenge} = await newChallenge(path, "", from);
-  const {rawId, response} = await navigator.credentials.create({publicKey: {
-    challenge, timeout: CONFIRM_MS,
-    rp: {name: "senpai"},
-    user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "senpai", displayName: "senpai"},
-    pubKeyCredParams: [{type: "public-key", alg: -7}],
-    authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"},
-  }}).catch(() => { throw new NotSent(NO_FACE_ID); });
-  return {id: toHex(rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON)};
-}
-
 async function askToComeIn() {
-  let passkey;
+  const isFirst = view === "waiting";
+  isStopped = false;
+  isLooking = true;
   try {
-    passkey = await newPasskey("/phone/ask", "/phone/ask/start");
-  } catch (failure) {
-    if (!(failure instanceof NotSent)) throw failure;
-    return failure.status === 403 ? show(view === "start" ? "closed" : view, NOT_WAITING) : tell(failure.message);
-  }
-  try {
-    const answer = await post("/phone/ask", JSON.stringify(passkey));
+    const answer = await postAction("/phone/ask", "");
     if (answer.ok) return await lookAtAnswer();
-    if (answer.status === 403) return show("late");
-    tell((await answer.json()).error);
+    if (answer.status === 403) return show(isFirst || view === "start" ? "closed" : view, NOT_WAITING);
+    show(isFirst ? "start" : view, (await answer.json()).error);
   } catch {
-    tell(NO_ANSWER);
+    show(isFirst ? "start" : view, NO_ANSWER);
+  } finally {
+    isLooking = false;
   }
 }
 
-const NOT_WAITING = "Your computer does not wait for a phone yet.";
+function begin() {
+  if (START !== "start") return show(START);
+  stop.disabled = true;
+  show("waiting");
+  askToComeIn();
+}
 
 async function lookAtAnswer() {
-  const answer = await post("/phone/ask/wait");
+  const answer = await postAction("/phone/ask/wait", "");
   const said = answer.ok ? await answer.json() : {state: "ended"};
   if (isStopped) return;
   if (said.state === "in") return enter();
-  if (said.state === "waiting") number.textContent = said.number;
+  if (said.state === "waiting") {
+    number.textContent = said.number;
+    stop.disabled = false;
+  }
   show({waiting: "waiting", refused: "refused"}[said.state] || "late");
 }
 
@@ -186,50 +163,24 @@ async function keepLooking() {
   isLooking = false;
 }
 
-for (const button of document.querySelectorAll("[data-ask]")) button.addEventListener("click", () => pressed(button, () => {
-  isStopped = false;
-  return askToComeIn();
-}));
-look.addEventListener("click", () => pressed(look, async () => {
-  const answer = await post("/phone/ask/start").catch(() => null);
-  answer?.ok ? show("start") : tell(answer ? NOT_WAITING : NO_ANSWER);
-}));
+for (const button of document.querySelectorAll("[data-ask]")) button.addEventListener("click", () => pressed(button, askToComeIn));
 stop.addEventListener("click", () => pressed(stop, async () => {
   isStopped = true;
-  const answer = await post("/phone/ask/stop").catch(() => null);
+  const answer = await postAction("/phone/ask/stop", "").catch(() => null);
   if (answer?.ok) return show("start");
   isStopped = false;
   tell(NO_ANSWER);
 }));
 hasCode.addEventListener("click", () => { show("code"); code.focus(); });
-goOn.addEventListener("click", enter);
-skip.addEventListener("click", () => show(START));
+skip.addEventListener("click", begin);
 form.addEventListener("submit", event => {
   event.preventDefault();
   pressed(send, async () => {
-    if (!window.PublicKeyCredential) return tell("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
-    const answer = await post("/phone/code", JSON.stringify({code: code.value})).catch(() => null);
-    if (answer?.ok) return show("face");
+    const answer = await postAction("/phone/code", JSON.stringify({code: code.value})).catch(() => null);
+    if (answer?.ok) return enter();
     tell(answer ? (await answer.json()).error : NO_ANSWER);
   });
 });
-let isMaybeOn = false;
-turnOn.addEventListener("click", () => pressed(turnOn, async () => {
-  if (isMaybeOn) return enter();
-  let isSent = false;
-  try {
-    const passkey = await newPasskey("/phone/passkey");
-    isSent = true;
-    const answer = await post("/phone/passkey", JSON.stringify({...passkey, code: code.value}));
-    if (answer.ok) return enter();
-    tell((await answer.json()).error);
-  } catch (failure) {
-    if (!isSent) return tell(failure instanceof NotSent ? failure.message : NO_FACE_ID);
-    tell("No answer came back, so Face ID is maybe on. Open senpai to see it.");
-    turnOn.textContent = "Open senpai";
-    isMaybeOn = true;
-  }
-}));
 
 const agent = navigator.userAgent;
 const isApple = /iPhone|iPad/.test(agent) || /Macintosh/.test(agent) && navigator.maxTouchPoints > 1;
@@ -240,7 +191,7 @@ if (/Android/.test(agent)) share.replaceChildren("Open the menu of the browser")
 else if (safari < 26) share.replaceChildren("Tap ", Object.assign(document.createElement("b"), {textContent: "Share"}));
 if (!safari) skip.textContent = "Use this browser instead";
 const canInstall = !isInstalled && (isApple || /Android/.test(agent)) && ["closed", "start"].includes(START);
-show(canInstall ? "install" : START);
+canInstall ? show("install") : begin();
 setInterval(keepLooking, LOOK_MS);
 document.addEventListener("visibilitychange", keepLooking);
 </script>

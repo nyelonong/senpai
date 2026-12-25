@@ -1,5 +1,4 @@
-use crate::phone::{Phones, HOST, NEEDS_FACE_ID};
-use crate::phone_acts::{new_key, new_passkey_from, Answer, FaceId, SigningKey};
+use crate::phone::{Phones, HOST, LEFT_OUT};
 use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -7,10 +6,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_can_ask_only_while_the_card_is_open", a_phone_can_ask_only_while_the_card_is_open),
     ("a_phone_that_asks_learns_nothing", a_phone_that_asks_learns_nothing),
     ("only_the_computer_opens_allows_and_refuses", only_the_computer_opens_allows_and_refuses),
-    ("allow_counts_for_one_phone_and_its_passkey", allow_counts_for_one_phone_and_its_passkey),
+    ("allow_counts_for_one_phone", allow_counts_for_one_phone),
     ("a_replaced_request_never_comes_in", a_replaced_request_never_comes_in),
-    ("a_replayed_request_never_comes_in", a_replayed_request_never_comes_in),
-    ("a_phone_without_a_new_passkey_cannot_ask", a_phone_without_a_new_passkey_cannot_ask),
+    ("only_the_page_that_adds_a_phone_can_ask", only_the_page_that_adds_a_phone_can_ask),
     ("the_number_of_requests_has_a_limit", the_number_of_requests_has_a_limit),
     ("two_addresses_of_a_device_are_one_phone", two_addresses_of_a_device_are_one_phone),
     ("a_refused_or_stopped_phone_is_out", a_refused_or_stopped_phone_is_out),
@@ -30,7 +28,7 @@ struct Shop {
 }
 
 struct Asker {
-    phone: FaceId,
+    cookie: String,
     id: String,
     number: i64,
 }
@@ -61,30 +59,19 @@ impl Shop {
         self.phones.call_as(&headers, "POST", path, body)
     }
 
-    fn nonce(&self) -> String {
-        let answer = self.from(POCKET, "", "/phone/ask/start", "");
-        assert_eq!(answer.status, 200, "{}", answer.text());
-        answer.json()["nonce"].as_str().unwrap().to_string()
-    }
-
-    fn passkey(&self, key: &SigningKey) -> String {
-        new_passkey_from(Answer::good(), key, &self.nonce(), ASK, "")
-    }
-
     fn state(&self, cookie: &str) -> Value {
         self.from(POCKET, cookie, "/phone/ask/wait", "").json()
     }
 
-    fn ask(&self, ip: &str, seed: u8) -> Asker {
-        let key = new_key(seed);
-        let answer = self.from(ip, "", ASK, &self.passkey(&key));
+    fn ask(&self, ip: &str) -> Asker {
+        let answer = self.from(ip, "", ASK, "");
         assert_eq!(answer.status, 204, "{}", answer.text());
         let cookie = answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string();
         let state = self.state(&cookie);
         assert_eq!(state["state"], "waiting", "{state}");
         let card = self.card();
         let shown = card["asks"].as_array().unwrap().iter().find(|ask| ask["number"] == state["number"]).unwrap_or_else(|| panic!("{card}"));
-        Asker { id: shown["id"].as_str().unwrap().to_string(), number: state["number"].as_i64().unwrap(), phone: FaceId { cookie, key } }
+        Asker { id: shown["id"].as_str().unwrap().to_string(), number: state["number"].as_i64().unwrap(), cookie }
     }
 
     fn allow(&self, asker: &Asker, name: &str) -> Response {
@@ -97,8 +84,7 @@ impl Shop {
     }
 
     fn is_out(&self, asker: &Asker) -> bool {
-        ["/api/works", "/api/phones", "/api/items"].iter().all(|path| self.phones.get(&asker.phone.cookie, path).status == 401)
-            && self.phones.call(&asker.phone.cookie, "POST", "/phone/challenge", "").status == 401
+        ["/api/works", "/api/phones", "/api/items"].iter().all(|path| self.phones.get(&asker.cookie, path).status == 401)
     }
 }
 
@@ -108,40 +94,33 @@ fn a_phone_is_in_only_after_allow() {
     shop.open();
     assert_eq!(shop.card()["asks"], json!([]));
     let before = read(&shop.phones.list());
-    let pocket = shop.ask(POCKET, 7);
+    let pocket = shop.ask(POCKET);
     assert!(shop.is_out(&pocket) && read(&shop.phones.list()) == before && shop.names().is_empty(), "the list that gives access knows no phone yet");
     let answer = shop.allow(&pocket, " Pocket ");
     assert_eq!(answer.status, 204, "{}", answer.text());
-    assert_eq!(shop.state(&pocket.phone.cookie), json!({"state": "in"}));
-    assert_eq!(shop.phones.command(&["list"]).json()["phones"][0]["acts"], json!(true), "it never was in without Face ID");
-    assert_eq!(shop.phones.get(&pocket.phone.cookie, "/api/works").status, 423, "it still unlocks with Face ID");
-    shop.phones.keep_unlocked(&pocket.phone);
-    assert_eq!(shop.phones.get(&pocket.phone.cookie, "/api/works").json()["works"][0]["title"], json!("Build with AI"));
+    assert_eq!(shop.state(&pocket.cookie), json!({"state": "in"}));
+    assert_eq!(shop.phones.get(&pocket.cookie, "/api/works").json()["works"][0]["title"], json!("Build with AI"));
     assert_eq!((shop.names(), shop.card()), (vec!["Pocket".to_string()], json!(null)));
-    let page = shop.phones.get(&pocket.phone.cookie, "/").text();
+    let page = shop.phones.get(&pocket.cookie, "/").text();
     assert!(page.contains("Add or disconnect a phone on your computer") && !page.contains("Point the camera") && !page.contains("__SENPAI_ADD"), "only the computer has the card");
-    let again = shop.from(POCKET, &pocket.phone.cookie, ASK, "{}");
+    let again = shop.from(POCKET, &pocket.cookie, ASK, "{}");
     assert!(again.status == 409 && again.text().contains("added already"), "{}", again.text());
 }
 
 fn a_phone_can_ask_only_while_the_card_is_open() {
     let shop = Shop::new();
-    let refuses = |what: &str, body: &str| {
-        let answer = shop.from(POCKET, "", ASK, body);
+    let refuses = |what: &str| {
+        let answer = shop.from(POCKET, "", ASK, "");
         assert!(answer.status == 403 && answer.text().contains("click Add a phone"), "{what}: {}", answer.text());
         assert_eq!(answer.header("Set-Cookie"), None, "{what}");
     };
-    let start = shop.from(POCKET, "", "/phone/ask/start", "");
-    assert!(start.status == 403 && !start.text().contains("nonce"), "{}", start.text());
-    refuses("before", &new_passkey_from(Answer::good(), &new_key(7), "guess", ASK, ""));
+    refuses("before");
     shop.open();
-    let of_old_card = shop.passkey(&new_key(7));
-    let waiting = shop.ask(TABLET, 8);
+    let waiting = shop.ask(TABLET);
     assert_eq!(shop.click("cancel", &json!({})).status, 204);
-    refuses("after Cancel", &of_old_card);
-    assert_eq!((shop.card(), shop.state(&waiting.phone.cookie)), (json!(null), json!({"state": "ended"})));
+    refuses("after Cancel");
+    assert_eq!((shop.card(), shop.state(&waiting.cookie)), (json!(null), json!({"state": "ended"})));
     shop.open();
-    refuses("a request made for the card before", &of_old_card);
     assert_eq!(shop.allow(&waiting, "Tablet").status, 409);
     assert!(shop.card()["asks"] == json!([]) && shop.is_out(&waiting) && shop.names().is_empty());
 }
@@ -156,14 +135,14 @@ fn a_phone_that_asks_learns_nothing() {
         page.replace(&nonce, "")
     };
     let answers = |cookie: &str| {
-        let posts = ["/phone/ask/start", "/phone/ask/wait", "/phone/ask/stop", ASK].map(|path| shop.from(POCKET, cookie, path, "{}").text());
+        let posts = ["/phone/ask/wait", "/phone/ask/stop", ASK].map(|path| shop.from(POCKET, cookie, path, "{}").text());
         [posts.concat(), page_of(cookie)].concat()
     };
     let closed = answers("");
     shop.open();
     let open = answers("");
-    let asker = shop.ask(POCKET, 7);
-    for text in [closed, open, answers(&asker.phone.cookie)] {
+    let asker = shop.ask(POCKET);
+    for text in [closed, open, answers(&asker.cookie)] {
         for private in ["Build with AI", "Sell cups", "counter-tablet", HOST, "ada@example.com", shop.key.as_str(), asker.id.as_str()] {
             assert!(!text.contains(private), "{private}: {text}");
         }
@@ -174,8 +153,7 @@ fn a_phone_that_asks_learns_nothing() {
 
 fn only_the_computer_opens_allows_and_refuses() {
     let mut shop = Shop::new();
-    let in_use = FaceId::add(&shop.phones, "till", 9);
-    let drawer = shop.phones.add_without_face_id("drawer");
+    let drawer = shop.phones.add("drawer");
     let desk = &shop.phones.service.desk;
     write(&desk.tmp.path().join("cups.html"), "<p>cups</p>");
     desk.ok(&["task", "add", "Cups"]);
@@ -189,8 +167,7 @@ fn only_the_computer_opens_allows_and_refuses() {
         for (action, body) in [("turn-on", json!({})), ("open", json!({})), ("cancel", json!({})), ("allow", json!({"id": id, "name": "mine"})), ("refuse", json!({"id": id}))] {
             let (path, body) = (format!("/api/phones/{action}"), body.to_string());
             let send = |method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)]| shop.phones.service.call(method, host, path, key, more, &body).status;
-            assert_eq!(in_use.act(&shop.phones, &path, &body).status, 403, "{action}: a phone that can decide");
-            assert_eq!(shop.phones.call(&drawer, "POST", &path, &body).status, 403, "{action}: a phone without Face ID");
+            assert_eq!(shop.phones.call(&drawer, "POST", &path, &body).status, 403, "{action}: a phone that can decide");
             assert_eq!(shop.phones.call("", "POST", &path, &body).status, 401, "{action}: a phone that is not added");
             let with_key = [("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", drawer.as_str()), ("X-Senpai-Key", shop.key.as_str())];
             assert_eq!(shop.phones.call_as(&with_key, "POST", &path, &body).status, 403, "{action}: the key at the door for phones");
@@ -213,10 +190,10 @@ fn only_the_computer_opens_allows_and_refuses() {
     try_all(&shop, "guess");
     assert_eq!((shop.card(), shop.phones.tailscale.served()), (json!(null), shared), "nobody else opened it or turned it on");
     shop.open();
-    let asker = shop.ask(POCKET, 7);
+    let asker = shop.ask(POCKET);
     try_all(&shop, &asker.id);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1, "it is open and still waits");
-    assert_eq!(shop.names(), ["till", "drawer"]);
+    assert_eq!(shop.names(), ["drawer"]);
     for action in ["allow", "refuse"] {
         for bad in [json!([]), json!({}), json!({"id": 5, "name": "mine"}), json!({"name": "mine"})] {
             assert_eq!(shop.click(action, &bad).status, 400, "{action}: {bad}");
@@ -233,10 +210,10 @@ fn only_the_computer_opens_allows_and_refuses() {
     assert_eq!((old.status, shop.card()), (401, json!(null)), "a key from before");
 }
 
-fn allow_counts_for_one_phone_and_its_passkey() {
+fn allow_counts_for_one_phone() {
     let shop = Shop::new();
     shop.open();
-    let (mine, strange) = (shop.ask(POCKET, 7), shop.ask(TABLET, 8));
+    let (mine, strange) = (shop.ask(POCKET), shop.ask(TABLET));
     assert_ne!(mine.number, strange.number);
     std::thread::scope(|scope| {
         let clicks: Vec<_> = (0..4).map(|_| scope.spawn(|| shop.allow(&mine, "Mine").status)).collect();
@@ -245,96 +222,54 @@ fn allow_counts_for_one_phone_and_its_passkey() {
         assert_eq!(answers, [204, 409, 409, 409], "a double click adds one phone once");
     });
     assert_eq!(shop.allow(&strange, "Strange").status, 409, "the card is done");
-    assert_eq!((shop.names(), shop.state(&strange.phone.cookie)), (vec!["Mine".to_string()], json!({"state": "refused"})));
+    assert_eq!((shop.names(), shop.state(&strange.cookie)), (vec!["Mine".to_string()], json!({"state": "refused"})));
     assert!(shop.is_out(&strange));
-    let with_other_passkey = FaceId { cookie: mine.phone.cookie.clone(), key: strange.phone.key.clone() };
-    assert_eq!(with_other_passkey.act(&shop.phones, "/phone/unlock", "").status, 403, "the cookie of one with the passkey of the other");
-    mine.phone.unlock(&shop.phones);
+    assert_eq!(shop.phones.get(&mine.cookie, "/api/works").status, 200);
 }
 
 fn a_replaced_request_never_comes_in() {
     let shop = Shop::new();
     shop.open();
-    let before = shop.ask(POCKET, 7);
-    let after = shop.ask(POCKET, 8);
+    let before = shop.ask(POCKET);
+    let after = shop.ask(POCKET);
     assert_ne!(before.number, after.number);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1, "one phone has one request");
     let late = shop.allow(&before, "Before");
     assert!(late.status == 409 && late.text().contains("nothing was added"), "{}", late.text());
     assert!(shop.is_out(&before) && shop.is_out(&after) && shop.names().is_empty());
-    assert_eq!(shop.state(&before.phone.cookie), json!({"state": "ended"}));
+    assert_eq!(shop.state(&before.cookie), json!({"state": "ended"}));
     assert_eq!(shop.allow(&after, "After").status, 204);
     assert!(shop.is_out(&before) && !shop.is_out(&after));
 }
 
-fn a_replayed_request_never_comes_in() {
+fn only_the_page_that_adds_a_phone_can_ask() {
     let shop = Shop::new();
     shop.open();
-    let body = shop.passkey(&new_key(7));
-    assert_eq!(shop.from(POCKET, "", ASK, &body).status, 204);
-    for ip in [POCKET, TABLET] {
-        let again = shop.from(ip, "", ASK, &body);
-        assert_eq!((again.status, again.header("Set-Cookie")), (409, None), "{}", again.text());
+    let own = format!("https://{HOST}");
+    let on_other_port = format!("{own}:8443");
+    for (what, origin, header) in [("another site", "https://shop.example.com", "1"), ("another port", on_other_port.as_str(), "1"), ("a frame without an origin", "null", "1"), ("a form", own.as_str(), LEFT_OUT)] {
+        let headers = [("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("X-Forwarded-For", POCKET), ("Origin", origin), ("Senpai-Page", header)];
+        let answer = shop.phones.call_as(&headers, "POST", ASK, "");
+        assert_eq!((answer.status, answer.header("Set-Cookie")), (401, None), "{what}: {}", answer.text());
     }
-    let mut other_letters: Value = serde_json::from_str(&body).unwrap();
-    other_letters["key"] = other_letters["key"].as_str().unwrap().chars().enumerate().map(|(i, letter)| if i < 60 { letter } else { letter.to_ascii_uppercase() }).collect::<String>().into();
-    assert_eq!(shop.from(TABLET, "", ASK, &other_letters.to_string()).status, 409, "the same key in capital letters");
-    let id = shop.card()["asks"][0]["id"].clone();
-    assert_eq!(shop.click("refuse", &json!({"id": id})).status, 204);
-    assert_eq!(shop.from(TABLET, "", ASK, &body).status, 409, "also after it was refused");
-    assert_eq!(shop.card()["asks"], json!([]));
-}
-
-fn a_phone_without_a_new_passkey_cannot_ask() {
-    let shop = Shop::new();
-    shop.open();
-    let (key, good) = (new_key(7), Answer::good());
-    let nonce = shop.nonce();
-    let refused = |what: &str, status: u16, body: &str| {
-        let answer = shop.from(POCKET, "", ASK, body);
-        assert_eq!((answer.status, answer.header("Set-Cookie")), (status, None), "{what}: {}", answer.text());
-    };
-    let passkey = |answer: Answer, nonce: &str, path: &str| new_passkey_from(answer, &key, nonce, path, "");
-    refused("another site", 403, &passkey(Answer { origin: "https://shop.example.com".into(), ..good.clone() }, &nonce, ASK));
-    refused("another port", 403, &passkey(Answer { origin: format!("https://{HOST}:8443"), ..good.clone() }, &nonce, ASK));
-    refused("in a frame", 403, &passkey(Answer { cross_origin: true, ..good.clone() }, &nonce, ASK));
-    refused("a guess", 403, &passkey(good.clone(), "guess", ASK));
-    refused("made for a code", 403, &passkey(good.clone(), &nonce, "/phone/passkey"));
-    let whole: Value = serde_json::from_str(&passkey(good, &nonce, ASK)).unwrap();
-    for (part, wrong) in [("id", json!("")), ("id", json!("zz")), ("key", json!("")), ("key", json!("3059")), ("key", json!(null)), ("client", json!("7b7d"))] {
-        let mut body = whole.clone();
-        body[part] = wrong.clone();
-        refused(&format!("{part} {wrong}"), if part == "client" { 403 } else { 400 }, &body.to_string());
-    }
-    for body in ["", "[]", "{}", "{"] {
-        refused(body, 400, body);
-    }
-    refused("too large", 413, &"x".repeat(9000));
-    assert_eq!(shop.card()["asks"], json!([]));
-
-    let code = shop.phones.new_code("drawer");
-    let cookie = shop.phones.send_code(&code).header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
-    let answer = shop.phones.get(&cookie, "/api/works");
-    assert!(answer.status == 403 && answer.text().contains(NEEDS_FACE_ID), "a code alone still opens nothing");
-    assert_eq!(shop.phones.call("", "POST", ASK, "{}").status, 400);
-    let not_in_network = shop.phones.call_as(&[("Host", HOST)], "POST", "/phone/ask/start", "");
-    assert_eq!(not_in_network.status, 404, "the internet has no Tailscale account");
+    let not_in_network = shop.phones.call_as(&[("Host", HOST)], "POST", ASK, "");
+    assert_eq!((not_in_network.status, shop.card()["asks"].clone()), (404, json!([])), "the internet has no Tailscale account");
 }
 
 fn the_number_of_requests_has_a_limit() {
     let shop = Shop::new();
     shop.open();
-    let send = |ip: &str, seed: u8| shop.from(ip, "", ASK, &shop.passkey(&new_key(seed))).status;
-    let of_one_phone: Vec<u16> = (1..=7).map(|seed| send(TABLET, seed)).collect();
+    let send = |ip: &str| shop.from(ip, "", ASK, "").status;
+    let of_one_phone: Vec<u16> = (1..=7).map(|_| send(TABLET)).collect();
     assert_eq!(of_one_phone, [204, 204, 204, 204, 204, 429, 429]);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1, "one phone cannot fill the card");
-    let mine = shop.ask(POCKET, 10);
-    let of_many: Vec<u16> = (11..=14).map(|seed| send(&format!("100.64.1.{seed}"), seed)).collect();
+    let mine = shop.ask(POCKET);
+    let of_many: Vec<u16> = (11..=14).map(|last| send(&format!("100.64.1.{last}"))).collect();
     assert_eq!(of_many, [204, 204, 429, 429]);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 4);
     assert_eq!(shop.allow(&mine, "Mine").status, 204, "a phone that asked in time is not pushed out");
     shop.open();
-    assert_eq!(send(TABLET, 15), 204, "a new card starts again");
+    assert_eq!(send(TABLET), 204, "a new card starts again");
 }
 
 fn two_addresses_of_a_device_are_one_phone() {
@@ -345,11 +280,11 @@ fn two_addresses_of_a_device_are_one_phone() {
         "Peer": {"a": device("pocket", [POCKET, "fd7a:115c:a1e0::7"]), "b": device("strange", [four, six])}}));
     shop.open();
     wait_for(5.0, "the devices", || shop.card()["online"].is_array().then_some(()));
-    let send = |ip: &str, seed: u8| shop.from(ip, "", ASK, &shop.passkey(&new_key(seed))).status;
-    assert_eq!([send(four, 1), send(six, 2), send(four, 3), send(six, 4), send(four, 5), send(six, 6)], [204, 204, 204, 204, 204, 429]);
+    let send = |ip: &str| shop.from(ip, "", ASK, "").status;
+    assert_eq!([send(four), send(six), send(four), send(six), send(four), send(six)], [204, 204, 204, 204, 204, 429]);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1);
-    let mine = shop.ask("fd7a:115c:a1e0::7", 7);
-    let again = shop.ask(POCKET, 8);
+    let mine = shop.ask("fd7a:115c:a1e0::7");
+    let again = shop.ask(POCKET);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 2);
     assert_eq!((shop.allow(&mine, "Old").status, shop.allow(&again, "Mine").status), (409, 204));
 }
@@ -357,30 +292,30 @@ fn two_addresses_of_a_device_are_one_phone() {
 fn a_refused_or_stopped_phone_is_out() {
     let shop = Shop::new();
     shop.open();
-    let refused = shop.ask(POCKET, 7);
+    let refused = shop.ask(POCKET);
     assert_eq!(shop.click("refuse", &json!({"id": refused.id})).status, 204);
-    assert_eq!(shop.state(&refused.phone.cookie), json!({"state": "refused"}));
-    let stopped = shop.ask(TABLET, 8);
+    assert_eq!(shop.state(&refused.cookie), json!({"state": "refused"}));
+    let stopped = shop.ask(TABLET);
     assert_eq!(shop.from(TABLET, "", "/phone/ask/stop", "").status, 204);
     assert_eq!(shop.card()["asks"].as_array().unwrap().len(), 1, "only the phone itself stops its request");
-    assert_eq!(shop.from(TABLET, &stopped.phone.cookie, "/phone/ask/stop", "").status, 204);
+    assert_eq!(shop.from(TABLET, &stopped.cookie, "/phone/ask/stop", "").status, 204);
     for asker in [&refused, &stopped] {
         assert_eq!(shop.allow(asker, "Late").status, 409);
         assert_eq!(shop.click("refuse", &json!({"id": asker.id})).status, 409);
         assert!(shop.is_out(asker));
     }
     assert_eq!((shop.card()["asks"].clone(), shop.names().len()), (json!([]), 0), "the card still waits for the right phone");
-    assert_eq!(shop.allow(&shop.ask(POCKET, 9), "Mine").status, 204);
+    assert_eq!(shop.allow(&shop.ask(POCKET), "Mine").status, 204);
 }
 
 fn a_restart_refuses_the_phones_that_ask() {
     let mut shop = Shop::new();
     shop.open();
-    let asker = shop.ask(POCKET, 7);
+    let asker = shop.ask(POCKET);
     shop.phones.service.stop();
     shop.phones.service.start();
     assert_eq!(shop.phones.service.get("/", None).status, 200);
-    assert_eq!((shop.card(), shop.state(&asker.phone.cookie)), (json!(null), json!({"state": "ended"})));
+    assert_eq!((shop.card(), shop.state(&asker.cookie)), (json!(null), json!({"state": "ended"})));
     assert_eq!(shop.allow(&asker, "Pocket").status, 409);
     shop.open();
     assert_eq!(shop.allow(&asker, "Pocket").status, 409);
@@ -390,13 +325,13 @@ fn a_restart_refuses_the_phones_that_ask() {
 fn a_damaged_list_lets_no_new_phone_in() {
     let shop = Shop::new();
     shop.open();
-    let asker = shop.ask(POCKET, 7);
+    let asker = shop.ask(POCKET);
     let good = read(&shop.phones.list());
     for damaged in ["", "{", "{\"phones\": []}", &json!({"host": HOST}).to_string()] {
         write(&shop.phones.list(), damaged);
         assert_eq!(shop.allow(&asker, "Pocket").status, 500, "{damaged}");
         assert_eq!(shop.click("open", &json!({})).status, 500, "{damaged}");
-        assert_eq!(shop.from(POCKET, "", "/phone/ask/start", "").status, 404, "{damaged}");
+        assert_eq!(shop.from(POCKET, "", ASK, "").status, 404, "{damaged}");
         assert_eq!(read(&shop.phones.list()), damaged, "a list that senpai cannot read stays as it is");
     }
     std::fs::remove_file(shop.phones.list()).unwrap();
@@ -408,7 +343,7 @@ fn a_damaged_list_lets_no_new_phone_in() {
 fn a_removal_of_the_phones_ends_the_card() {
     let shop = Shop::new();
     shop.open();
-    let asker = shop.ask(POCKET, 7);
+    let asker = shop.ask(POCKET);
     assert_eq!(shop.phones.command(&["remove", "--all"]).code, EXIT_OK);
     assert_eq!(shop.allow(&asker, "Pocket").status, 409);
     shop.phones.new_code("first");
@@ -420,7 +355,7 @@ fn a_new_phone_needs_a_name_of_its_own() {
     let shop = Shop::new();
     shop.phones.add("till");
     shop.open();
-    let asker = shop.ask(POCKET, 7);
+    let asker = shop.ask(POCKET);
     let long = "x".repeat(61);
     for (name, status) in [("", 400), ("  ", 400), ("-x", 400), ("a\nb", 400), ("till\u{202e}", 400), ("\u{2067}Kasir", 400), (long.as_str(), 400), ("till", 409)] {
         let answer = shop.allow(&asker, name);

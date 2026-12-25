@@ -100,6 +100,8 @@ impl ActivatedService {
             });
         }
         self.child = Some(spawn(&mut command));
+        // A command that runs before the service answers finds none.
+        self.get("/", None);
     }
 
     pub fn port(&self) -> u16 {

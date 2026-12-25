@@ -195,8 +195,8 @@ senpai open             # signs your browser in, once
 
 A phone can show your work, the waiting reviews and the running programs through
 [Tailscale](https://tailscale.com), your own private network. You can also decide a review, answer
-a question or a task, park or end a work, and stop or keep a program there. The page opens only with Face ID, your
-fingerprint or the passcode of the phone.
+a question or a task, park or end a work, and stop or keep a program there. Only a phone that you
+allowed gets in, and it asks for no password: whoever can use that phone can use senpai on it.
 
 1. Turn Tailscale on, on the computer and on the phone, and turn on
    [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) for your network. The
@@ -206,8 +206,7 @@ fingerprint or the passcode of the phone.
    When another page has port 443, senpai leaves it alone and offers another port. The page stays on
    its port until `senpai phone remove --all`.
 3. Point the camera of the phone at the QR code, which holds only the address. Add the page to the
-   Home Screen, open it from there and turn on Face ID. A phone without Face ID, a fingerprint or a
-   passcode cannot open senpai.
+   Home Screen and open it from there.
 4. The phone and the computer show the same number. Click **Allow** on the computer.
 
 - A phone can ask only while the card of **Add a phone** is open, for at most 10 minutes. Until you
@@ -215,21 +214,13 @@ fingerprint or the passcode of the phone.
   number that your phone shows, and the other one is refused.
 - `senpai phone add` in a terminal does the same setup and prints a code, for a computer without a
   screen. Type it on the phone after **I have a code**. It works once, for 5 minutes, and ends after 5
-  wrong ones. Then turn on Face ID at once.
-- The phone asks for your face or finger each time that you open the page, and again after 5 minutes
-  away from it. While you read it stays open. Until you confirm, your computer sends the phone nothing
-  of your work. An iPhone that ends the page in the background asks sooner.
-- The phone asks again for each action. That signature is for one review, task, work or
-  program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
-  still compares the diff with the one that you saw, as it does for each approval.
-- When a phone lost its passkey, or cannot open senpai, disconnect it under **Phones** and add it again.
-  **Phones** shows which ones cannot open it.
-- senpai covers the page when you leave it, but the picture in the list of open apps can still show
-  what was on it.
-- Each phone has a key of its own. `senpai phone remove NAME`, or **Disconnect** under **Phones** on
-  the page of the computer, ends it at once. `senpai phone remove --all` also takes the setup back.
-- A page on another port of the same computer name receives the phone's cookie, but opens nothing
-  with it.
+  wrong ones.
+- When you lose a phone, end its access at once: **Disconnect** under **Phones** on the page of the
+  computer, or `senpai phone remove NAME`. `senpai phone remove --all` also takes the setup back.
+- senpai does an action only when it comes from its own page. Your computer still compares the diff
+  with the one that you saw, as it does for each approval.
+- Share only programs that you trust on the other ports of the same Tailscale name. The browser sends
+  the phone's cookie to each of them, and a program that keeps it can use senpai as that phone.
 - The computer must be awake.
 - Only the system holds the port for phones, which is the port of the address plus one. When
   senpai cannot be sure of that, it signs every phone out. It cannot notice a program of this
