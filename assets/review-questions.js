@@ -4,8 +4,6 @@ const LONG_WAIT = 300;
 const QUESTION_ICON = "M4 6.500A2.500 2.500 0 016.500 4h11A2.500 2.500 0 0120 6.500v7a2.500 2.500 0 01-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 014 13.500z";
 const talk = {data: null, at: 0, threads: [], own: new Map(), isLost: false, outcome: null, isSending: false, unsure: null, request: null, tick: 0, composer: null, strip: null, isListOpen: false, noticeDrawn: "", headDrawn: "", listDrawn: "", listLabels: []};
 
-// ------------------------------------------------------------------- reading
-
 function questionThreads(questions) {
   const threads = new Map();
   for (const question of questions) {
@@ -121,8 +119,6 @@ async function learnOutcome() {
   showQuestions();
 }
 
-// ------------------------------------------------------------------- sending
-
 // Null means that nobody knows if it was done.
 async function postQuestion(address, body) {
   let problem = "";
@@ -201,8 +197,6 @@ function isInComments(about, text) {
   const place = JSON.stringify(about);
   return state.threads.some((thread) => thread.text === text && JSON.stringify(thread.target) === place);
 }
-
-// --------------------------------------------------------------------- cards
 
 const sectionOf = (about) => state.data.guide.sections.find(({title}) => title === about.name);
 
@@ -347,8 +341,6 @@ function writeComment(about) {
   if (!field.value.trim() && about.scope !== "review") field.value = placeOf(about) + ": ";
   field.focus();
 }
-
-// -------------------------------------------------------------------- places
 
 function keepFocus(change) {
   const active = document.activeElement;
@@ -557,8 +549,6 @@ function showPart({id, kind}) {
 
 const isNarrow = () => matchMedia("(max-width:760px)").matches;
 
-// ----------------------------------------------------------------- decisions
-
 const openQuestions = () => talk.data ? talk.data.questions.filter(isUnanswered) : [];
 const isApprovalOff = () => Boolean(talk.data && (talk.data.changed || talk.data.ended));
 const hasTypedQuestion = () => talk.threads.some(({number}) => ownOf(number).more?.field.value.trim());
@@ -647,8 +637,6 @@ async function copyTalk() {
     say("Your browser did not let senpai copy. Select the text on this page instead.", "error");
   }
 }
-
-// ------------------------------------------------------------------ composer
 
 function openComposer(target, only) {
   state.pendingTarget = target;

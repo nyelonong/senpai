@@ -892,7 +892,6 @@ impl Session {
         &self.talk
     }
 
-    /// The same check as for the target of a comment.
     fn line_target(&self, target: &Value) -> std::result::Result<Value, String> {
         let comment = Object::new().with("text", "a question").with("target", target.clone());
         let decision = Object::new().with("decision", "request-changes").with("annotations", vec![Value::Object(comment)]);
