@@ -11,7 +11,7 @@ use crate::pystr::PyStr;
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
 use crate::question::{self, Question};
-use crate::{agents, documents, html, inbox, keys, ledger, os, request, running};
+use crate::{agents, documents, html, inbox, keys, ledger, os, request, running, work_state};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
@@ -133,6 +133,16 @@ pub(crate) fn serve_task_answer(request: tiny_http::Request, body: &[u8]) {
     match question::save_answer(body) {
         Ok(()) => html::respond(request, 204, Vec::new(), ""),
         Err((status, error)) => html::fail(request, status, &error),
+    }
+}
+
+pub(crate) fn serve_work_state(request: tiny_http::Request, body: &[u8]) {
+    match work_state::change_from_page(body) {
+        Ok(()) => html::respond(request, 204, Vec::new(), ""),
+        Err((status, refusal)) => {
+            let refusal = json::dumps(&Value::Object(refusal), json::COMPACT).into_bytes();
+            html::respond(request, status, refusal, "application/json; charset=utf-8");
+        }
     }
 }
 

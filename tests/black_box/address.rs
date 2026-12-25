@@ -58,7 +58,7 @@ impl ActivatedService {
         Self::at(desk, Some(TcpListener::bind("127.0.0.1:0").unwrap()))
     }
 
-    fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
+    pub fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
         let mut service = Self { desk, listeners: both_loopbacks(), phone_door, child: None };
         service.start();
         wait_for(10.0, "the service", || service.desk.home().join("senpai.sock").exists().then_some(()));

@@ -777,9 +777,8 @@ fn saved(work: &Work, saved: Result<work_state::Saved, Refused>) -> Outcome<Repl
 
 fn change_state(id: &str, change: Change) -> Outcome<Reply> {
     let store = Store::open()?;
-    let work = store.work(id)?;
-    let made = work_state::make(&store, &[(&work, change)]);
-    saved(&work, made)
+    let changes = [(store.work(id)?, change)];
+    saved(&changes[0].0, work_state::make(&store, &changes))
 }
 
 fn work_set(argv: &[String]) -> Outcome<Reply> {

@@ -3,10 +3,12 @@
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 
-use crate::json::{Object, Value};
+use crate::diag;
+use crate::json::{self, Object, Value};
 use crate::os::{self, Staged};
+use crate::pystr::PyStr;
 use crate::question::Question;
-use crate::work::{one_line, work_rules, NoRoom, Outcome, Store, Work, OPEN_STATUSES};
+use crate::work::{check_work_id, one_line, work_rules, NoRoom, Outcome, Store, Work, OPEN_STATUSES};
 
 pub(crate) enum Change {
     Park { reason: String },
@@ -57,6 +59,26 @@ impl Refused {
             Self::NotSaved(error) => format!("nothing is changed: {error}"),
         }
     }
+
+    fn for_page(self) -> PageRefusal {
+        let conflict = |reason: &str, text: &str| (409, says(text).with("reason", reason));
+        match self {
+            Self::Closed | Self::AlreadyActive => (409, says("This work changed in the meantime, so nothing is changed.")),
+            Self::OpenTasks(_) => conflict("open", "This work still has open tasks, so nothing is changed."),
+            Self::UnreadAnswer(_) => conflict("unread", "No agent has read your answer yet, so nothing is changed."),
+            Self::Answers { .. } => conflict("questions", "The closing questions changed in the meantime, so nothing is changed."),
+            Self::NoRoom(NoRoom { max, active }) => {
+                let text = format!("{} works are active and the limit is {max}, so nothing is changed.", active.len());
+                let active: Vec<Value> = active.into_iter().map(|(id, _)| id.into()).collect();
+                (409, says(&text).with("limit", max).with("active", active))
+            }
+            Self::Cannot(error) | Self::NotSaved(error) => (500, says(&format!("Nothing is changed. {error}"))),
+        }
+    }
+}
+
+fn says(text: &str) -> Object {
+    Object::new().with("error", text)
 }
 
 pub(crate) fn closed_text(id: &str) -> String {
@@ -156,7 +178,7 @@ fn with_reason(note: Option<&str>) -> String {
 }
 
 /// All of `changes` or none, in this order. A work that an earlier one parks leaves its place to the next.
-pub(crate) fn make(store: &Store, changes: &[(&Work, Change)]) -> Result<Saved, Refused> {
+pub(crate) fn make(store: &Store, changes: &[(Work, Change)]) -> Result<Saved, Refused> {
     let mut parked = Vec::new();
     let mut planned = Vec::new();
     for (work, change) in changes {
@@ -225,4 +247,76 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
     }
     let names: Vec<String> = planned.iter().map(|change| format!("work {}", change.work.id)).collect();
     Ok(Saved { not_in_history: store.record(&names.join(" and ")).err() })
+}
+
+pub(crate) type PageRefusal = (u16, Object);
+
+struct Asked {
+    id: String,
+    /// The state that the person saw.
+    from: String,
+    change: Change,
+    questions: Option<Vec<String>>,
+}
+
+impl Asked {
+    /// The work that the person parks to make room comes first.
+    fn parse(body: &[u8]) -> Outcome<Vec<Self>> {
+        let sent = std::str::from_utf8(body).ok().and_then(|text| json::loads_str(text).ok()).ok_or("the request is not valid JSON")?;
+        let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_pystr).map(PyStr::display);
+        let id = |value: &Value| {
+            let id = text(value, "work").ok_or("name the work")?;
+            check_work_id(&id)?;
+            Ok::<_, String>(id)
+        };
+        let reason = |value: &Value| one_line("reason", &text(value, "note").unwrap_or_default());
+        let pairs = sent.get("answers").and_then(Value::as_array).into_iter().flatten().map(|pair| match pair.as_array().map(|pair| pair.as_slice()) {
+            Some([question, answer]) => Some((question.as_pystr()?.display(), answer.as_pystr()?.display())),
+            _ => None,
+        });
+        let (questions, answers) = pairs.collect::<Option<Vec<_>>>().ok_or("each answer needs its question")?.into_iter().unzip();
+        let to = text(&sent, "to").unwrap_or_default();
+        let change = match to.as_str() {
+            "active" => Change::Resume,
+            "parked" => Change::Park { reason: reason(&sent)? },
+            "done" => Change::Finish { note: None, answers },
+            "dropped" => Change::Drop { reason: reason(&sent)?, answers },
+            _ => return Err("the new state must be active, parked, done or dropped".into()),
+        };
+        let mut asked = Vec::new();
+        if let Some(first) = sent.get("first").filter(|first| **first != Value::Null) {
+            if to != "active" {
+                return Err("only a work that starts again needs another one parked first".into());
+            }
+            asked.push(Self { id: id(first)?, from: "active".into(), change: Change::Park { reason: reason(first)? }, questions: None });
+        }
+        let from = text(&sent, "from").ok_or("name the state that the work has now")?;
+        asked.push(Self { id: id(&sent)?, from, change, questions: ["done", "dropped"].contains(&to.as_str()).then_some(questions) });
+        Ok(asked)
+    }
+}
+
+pub(crate) fn change_from_page(body: &[u8]) -> Result<(), PageRefusal> {
+    let asked = Asked::parse(body).map_err(|error| (400, says(&format!("Nothing is changed: {error}."))))?;
+    let failure = |error| Refused::Cannot(error).for_page();
+    let store = Store::open_existing().map_err(failure)?.ok_or_else(|| (409, says("This work is not there any more.")))?;
+    let mut works = Vec::new();
+    for Asked { id, from, change, questions } in asked {
+        let work = store.work(&id).map_err(failure)?;
+        let now = work.state();
+        if now != from {
+            return Err((409, says(&format!("{} changed in the meantime and is {now} now, so nothing is changed.", work.title)).with("reason", "moved")));
+        }
+        if let Some(questions) = questions {
+            if questions != work_rules().map_err(failure)?.close_questions {
+                return Err(Refused::Answers { given: 0, questions }.for_page());
+            }
+        }
+        works.push((work, change));
+    }
+    let saved = make(&store, &works).map_err(Refused::for_page)?;
+    if let Some(error) = saved.not_in_history {
+        diag::write(&format!("senpai serve: {error}\n"));
+    }
+    Ok(())
 }
