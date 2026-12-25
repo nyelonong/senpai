@@ -18,6 +18,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_answer_that_nobody_read_stops_a_change_of_the_task", an_answer_that_nobody_read_stops_a_change_of_the_task),
     ("an_answer_survives_a_wait_that_was_killed", an_answer_survives_a_wait_that_was_killed),
     ("a_wait_ends_when_nobody_can_answer_any_more", a_wait_ends_when_nobody_can_answer_any_more),
+    ("a_wait_never_gets_the_answer_to_another_question", a_wait_never_gets_the_answer_to_another_question),
+    ("the_page_gets_choices_and_question_from_one_look", the_page_gets_choices_and_question_from_one_look),
     ("one_answer_goes_to_one_waiting_agent", one_answer_goes_to_one_waiting_agent),
     ("a_wait_without_its_agent_leaves_the_answer", a_wait_without_its_agent_leaves_the_answer),
     ("an_answer_waits_for_the_next_session", an_answer_waits_for_the_next_session),
@@ -179,11 +181,13 @@ fn a_waiting_agent_gets_the_answer_and_starts_the_task() {
     page.answer(json!("Shop credit"), " Tell the buyer.\nToday. ");
     let done = finish(waiting, 10);
     assert_eq!(done.code, EXIT_OK, "{done:?}");
-    let answer = json!({"version": "1", "work": "build-with-ai", "task": 1, "option": "Shop credit", "text": "Tell the buyer.\nToday."});
+    let question = json!({"name": "Refunds", "note": "The bank closes on Monday", "choices": ["Back to the card", "Shop credit"]});
+    let answer = json!({"version": "1", "work": "build-with-ai", "task": 1, "option": "Shop credit", "text": "Tell the buyer.\nToday.", "question": question});
     assert_eq!(done.json(), answer);
     let task = page.listed();
     assert_eq!((&task["status"], &task["waits"], &task["note"]), (&json!("doing"), &Value::Null, &Value::Null));
     assert_eq!((&task["answer"]["option"], &task["answer"]["read"]["by"]), (&json!("Shop credit"), &json!("Claude")));
+    assert_eq!(task["answer"]["question"], question);
 
     let again = run(&mut page.command(&["task", "wait", "1"]));
     assert_eq!((again.code, again.json()), (EXIT_OK, answer), "the output of the first one can get lost");
@@ -324,7 +328,6 @@ fn a_wait_ends_when_nobody_can_answer_any_more() {
 
     let waiting = page.wait();
     page.desk.ok(&["task", "set", "1", "--next", "Call the bank"]);
-    page.desk.ok(&["task", "set", "1", "--note", "Which bank?"]);
     page.desk.ok(&["task", "set", "1", "--status", "later"]);
     refused(&finish(waiting, 10), "--waits me");
     page.desk.ok(&[&["task", "set", "1"], &REFUNDS[..]].concat());
@@ -332,6 +335,49 @@ fn a_wait_ends_when_nobody_can_answer_any_more() {
     page.desk.ok(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Too large"]);
     refused(&finish(waiting, 10), "is closed");
     refused(&run(&mut page.command(&["task", "wait", "1"])), "is closed");
+}
+
+fn a_wait_never_gets_the_answer_to_another_question() {
+    let page = Page::with_refunds();
+    let logo = ["task", "set", "1", "--note", "Keep the new logo?", "--choice", "Yes", "--choice", "No"];
+    let first = page.wait();
+    page.desk.ok(&["task", "set", "1", "--next", "Call the bank", "--due", "2026-12-28 05:00"]);
+    page.desk.ok(&logo);
+    refused(&finish(first, 10), "the question of task 1 changed");
+
+    let same_words = page.wait();
+    page.desk.ok(&logo);
+    refused(&finish(same_words, 10), "the question of task 1 changed");
+
+    let stopped = page.wait();
+    let pid = stopped.id().to_string();
+    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+    page.desk.ok(&["task", "set", "1", "--note", "Paint it red?", "--choice", "Yes", "--choice", "No"]);
+    page.answer(json!("Yes"), "");
+    assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
+    refused(&finish(stopped, 10), "the question of task 1 changed");
+    let done = run(&mut page.command(&["task", "wait", "1"]));
+    assert_eq!((done.code, &done.json()["question"]["note"]), (EXIT_OK, &json!("Paint it red?")), "{done:?}");
+}
+
+fn the_page_gets_choices_and_question_from_one_look() {
+    let page = Page::with_refunds();
+    let shown = page.task();
+    let file = page.desk.file("tasks/1.question.json");
+    let (old, new) = (page.desk.tmp.path().join("old"), page.desk.tmp.path().join("new"));
+    std::fs::rename(&file, &old).unwrap();
+    page.desk.ok(&["task", "set", "1", "--choice", "Cash", "--choice", "Shop credit"]);
+    std::fs::rename(&file, &new).unwrap();
+    assert!(Command::new("mkfifo").arg(&file).status().unwrap().success());
+    let mut change = Command::new("/bin/sh")
+        .args(["-c", "cat \"$1\" >\"$3\"; cat \"$2\" >\"$3\"", "change"])
+        .args([&old, &new, &file])
+        .spawn()
+        .unwrap();
+    let raced = page.task();
+    let _ = change.kill();
+    let _ = change.wait();
+    assert_eq!((&raced["choices"], &raced["question"]), (&shown["choices"], &shown["question"]));
 }
 
 fn one_answer_goes_to_one_waiting_agent() {
@@ -357,13 +403,13 @@ fn a_wait_without_its_agent_leaves_the_answer() {
             None => agent.env_remove(name),
         };
     }
-    agent.stdin(std::process::Stdio::piped());
+    agent.env(TIMEOUT_ENV, "0").stdin(std::process::Stdio::piped());
     let mut agent = agent.spawn().unwrap();
     wait_for(10.0, "the wait", || (page.waits() == 1).then_some(()));
     drop(agent.stdin.take());
     agent.wait().unwrap();
+    wait_for(10.0, "the end of the wait, before anything else happens", || (page.waits() == 0).then_some(()));
     page.answer(json!("Shop credit"), "");
-    wait_for(10.0, "the end of the wait", || page.task()["reader"].is_null().then_some(()));
     assert_eq!((&page.task()["group"], &page.task()["answer"]["read"]), (&json!("answered"), &Value::Null));
     assert_eq!(run(&mut page.command(&["task", "wait", "1"])).code, EXIT_OK);
 }
@@ -382,6 +428,13 @@ fn an_answer_waits_for_the_next_session() {
     page.answer(json!("Shop credit"), "");
     assert!(start().contains("`senpai task wait 1 --work build-with-ai`"), "{}", start());
     assert!(line().contains("open: 0"), "an answered task does not wait for the user: {}", line());
+
+    assert_eq!(run(&mut page.command(&["task", "wait", "1"])).code, EXIT_OK);
+    let told = start();
+    assert!(told.contains("An agent read the user's answer") && told.contains("`senpai task wait 1 --work build-with-ai`"), "the reader can be gone: {told}");
+    std::thread::sleep(Duration::from_millis(1100));
+    page.desk.ok(&["task", "set", "1", "--next", "Send the money"]);
+    assert!(!start().contains("task wait"), "somebody continued with it: {}", start());
 }
 
 fn an_answer_is_saved_when_the_history_fails() {

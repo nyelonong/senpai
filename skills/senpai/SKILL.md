@@ -65,7 +65,7 @@ senpai task set 4 --work shop-checkout --status waiting --waits me \
   --note "The bank closes its old form on Monday. How are refunds paid?" \
   --choice "Back to the card" --choice "Shop credit" --why "The buyer has the money in 3 days" \
   --due "2026-12-28 17:00"
-senpai task wait 4 --work shop-checkout    # {"version": "1", "work": …, "task": 4, "option": "Shop credit", "text": ""}
+senpai task wait 4 --work shop-checkout    # {"version": "1", "work": …, "task": 4, "option": "Shop credit", "text": "", "question": {…}}
 ```
 
 - `--choice` once for each answer, short, and the one that you recommend first. `--why` says why it is the
@@ -75,7 +75,9 @@ senpai task wait 4 --work shop-checkout    # {"version": "1", "work": …, "task
 - `task wait` blocks like `senpai review`. Run it the way your runtime waits for a long command, with a deadline
   longer than `TASK_REVIEW_TIMEOUT` (default 3600 seconds). Continue with other work that does not need
   the answer. It opens no page, so tell the user in the chat that a question is there.
-- Exit 0 prints the answer and sets the task to `doing`. Exit 2 is no answer: read stderr. After a timeout, run
+- Exit 0 prints the answer and sets the task to `doing`. Its `question` holds the name, note and choices that the
+  user saw: check that it is what you asked, because another session can change the task. Then write the new
+  `--next`. Exit 2 is no answer: read stderr. After a timeout, run
   it again or leave the question for a later session. Never take a missing answer for a yes.
 - When you continue a task that says `answered`, or the user says that they answered, run `task wait` first:
   it prints the answer at once. An answer that nobody read stops a `task set` with a new question, and a `work close`.

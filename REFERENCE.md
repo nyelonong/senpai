@@ -475,19 +475,25 @@ senpai task list
 #### Wait for the answer to a task
 
 `senpai task wait N [--work ID]` blocks until the person answers the task on the page, as `ask` does. It
-prints `{"version": "1", "work": …, "task": N, "option": TEXT or null, "text": TEXT}` with exit 0, and
-sets the task to `doing`.
+prints `{"version": "1", "work": …, "task": N, "option": TEXT or null, "text": TEXT, "question":
+{"name": …, "note": …, "choices": […]}}` with exit 0, and sets the task to `doing`. `question` is what the
+person saw. `task list --json` keeps it with an answer that was read.
 
-- Exit 2 means that there is no answer: the task does not wait for `me`, its work closed, another
+- Exit 2 means that there is no answer: the task does not wait for `me`, its question changed since the
+  command started, its work closed, another
   agent read the answer first, or `TASK_REVIEW_TIMEOUT` seconds passed (3600; `0` waits without an end).
   After a timeout the question stays on the page, so run the command again.
 - An answer that came before the command is printed at once. The same command prints it again
   while the task is `doing`, so an interrupted wait loses nothing.
-- It needs no service and opens no page. The system wakes it when a file of the work changes.
+- It needs no service and opens no page. The system wakes it when a file of the work changes, and when
+  the program that started it ends. Before Linux 5.3 it sees that end only at the next change of a file.
+- When a shell stands between the agent and the command, a wait can outlive its agent and read the answer. So
+  the [session hook](#the-agents-that-run-now) names an answer that was read until the first `task set` after it.
 - The first agent that reads an answer locks it. Until then the person can change it, and a `task set` that
   would ask something else, and a `work close`, are refused. `task list --json` shows only the time of such an answer.
 - An answer counts for the question that the person saw. When its name, note or choices changed
-  in the meantime, the page keeps the typed words and asks to read the question again. Words that you did not send stay until you close the tab.
+  in the meantime, the page keeps the typed words and asks to read the question again. When another
+  device answered first, it keeps your choice and words too, and names the other answer. Words that you did not send stay until you close the tab.
 - An answer is no approval of a review: it writes no ledger, and `verify` does not see it.
 - An older senpai still reads and changes the tasks, but does not know the deadline, the choices and the
   answer. When it changes the question, the choices and the answer to the old one do not count any more.

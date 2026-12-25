@@ -170,15 +170,15 @@ fn work_value(work: &Work) -> Outcome<Object> {
 }
 
 fn list_value(work: &Work, id: u32) -> Object {
-    let shown = work.task(id).and_then(|task| task_value(work, id, &task));
+    let shown = work.task(id).and_then(|task| task_value(work, id, &task, &Question::read(work, id, &task)?));
     shown.unwrap_or_else(|error| {
         Object::new().with("id", id).with("name", format!("Task {id}")).with("group", "damaged").with("note", error)
     })
 }
 
-fn task_value(work: &Work, id: u32, task: &Task) -> Outcome<Object> {
+fn task_value(work: &Work, id: u32, task: &Task, question: &Question) -> Outcome<Object> {
     let after = task.waits_for_task()?;
-    let value = work.task_value(id, task)?;
+    let value = work.task_value(id, task, question)?;
     let answered_at = value.get("answer").and_then(|answer| answer.get("at")).cloned();
     let group = match (task.status.as_str(), task.waits.as_deref()) {
         ("waiting", Some("me")) if answered_at.is_some() => "answered",
@@ -217,8 +217,8 @@ fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
         })
         .collect::<Vec<_>>();
     let task = work.task(id)?;
-    let mut value = task_value(&work, id, &task)?;
     let question = Question::read(&work, id, &task)?;
+    let mut value = task_value(&work, id, &task, &question)?;
     let can_answer = task.waits_for_me() && work.state() != "closed";
     let reader = question.has_unread_answer().then(|| question::reader(&work.id, id)).flatten();
     value.insert("question", can_answer.then(|| question.key(&task)).into());

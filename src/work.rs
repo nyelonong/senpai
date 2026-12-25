@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use crate::config::{Config, WorkRules};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
-use crate::question::{self, Question};
+use crate::question::{self, Answer, Question};
 use crate::{diag, inbox, os, yaml};
 
 pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
@@ -75,8 +75,9 @@ statuses: todo, doing, waiting, blocked, later, done
 --choice is an answer that the user can pick, for a task that waits for \"me\". The first
   one is what you recommend, and --why says why. One alone is an action, such as
   \"I restarted it\". Without any, the user writes the answer. A new status drops both.
-wait exits 0 with {\"option\": TEXT or null, \"text\": TEXT}, and 2 when it ends without an
-  answer, also after TASK_REVIEW_TIMEOUT seconds (3600). The question then stays on the page
+wait exits 0 with {\"option\": TEXT or null, \"text\": TEXT, \"question\": {...}}, and 2 when it ends without an
+  answer: the question changed, or TASK_REVIEW_TIMEOUT seconds passed (3600). After that
+  time the question stays on the page
 ";
 
 pub(crate) type Outcome<T> = Result<T, String>;
@@ -538,10 +539,8 @@ impl Work {
         os::write_atomic(&self.path(id), task.to_yaml().as_bytes())
     }
 
-    pub(crate) fn task_value(&self, id: u32, task: &Task) -> Outcome<Object> {
+    pub(crate) fn task_value(&self, id: u32, task: &Task, question: &Question) -> Outcome<Object> {
         let files = visible_names(&self.files(id))?.into_iter().map(Value::from).collect::<Vec<_>>();
-        let question = Question::read(self, id, task)?;
-        let choices = question.choices.iter().map(|choice| choice.as_str().into()).collect::<Vec<Value>>();
         Ok(Object::new()
             .with("id", id)
             .with("name", task.name.as_str())
@@ -552,10 +551,10 @@ impl Work {
             .with("updated", task.updated.clone())
             .with("sketch", self.sketch(id).is_file())
             .with("files", files)
-            .with("due", question.due)
-            .with("choices", choices)
-            .with("why", question.why)
-            .with("answer", question.answer.map(|answer| answer.listed_value())))
+            .with("due", question.due.clone())
+            .with("choices", question.choices_value())
+            .with("why", question.why.clone())
+            .with("answer", question.answer.as_ref().map(Answer::listed_value)))
     }
 
     fn summary(&self, tasks: &[(u32, Task)]) -> Object {
@@ -1050,7 +1049,8 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
     let work = store.work(&id)?;
     let tasks = work.tasks()?;
     if args.option("--json").is_some() {
-        let values = tasks.iter().map(|(id, task)| work.task_value(*id, task).map(Value::Object)).collect::<Outcome<Vec<_>>>()?;
+        let value = |(id, task): &(u32, Task)| work.task_value(*id, task, &Question::read(&work, *id, task)?).map(Value::Object);
+        let values = tasks.iter().map(value).collect::<Outcome<Vec<_>>>()?;
         return Ok(Reply::Json(Value::Object(work.summary(&tasks).with("tasks", values))));
     }
     let mut text = work.headline(&tasks) + "\n";

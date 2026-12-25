@@ -222,6 +222,10 @@ impl Starter {
         Starter { parent: unsafe { libc::getppid() }, client }
     }
 
+    pub fn parent(&self) -> libc::pid_t {
+        self.parent
+    }
+
     pub fn is_gone(&self) -> bool {
         // SAFETY: getppid has no preconditions, and signal 0 only asks whether the process exists.
         unsafe {

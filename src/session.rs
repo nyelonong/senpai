@@ -389,7 +389,11 @@ fn task_text(target: &Target) -> Outcome<String> {
         return Ok(lines.join("\n"));
     };
     lines.push(format!("Next: {}", task.next.as_deref().unwrap_or("not written; ask the user if the log and the sketch do not tell it.")));
-    if Question::read(&progress.work, *id, task)?.has_unread_answer() {
+    let question = Question::read(&progress.work, *id, task)?;
+    if let Some(reader) = question.is_left_after_reading(task) {
+        lines.push(format!("{reader} read the user's answer to this task, and the task did not change after that. Run `senpai task wait {id} --work {work}` to print the answer again, and continue with it if nobody else does."));
+    }
+    if question.has_unread_answer() {
         lines.push(format!("The user answered this task. Run `senpai task wait {id} --work {work}` first: it prints the answer."));
     }
     let sketch = progress.work.sketch(*id);

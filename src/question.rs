@@ -10,7 +10,7 @@ use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::reviewer::{self, Starter};
 use crate::snapshot::sha256_hex;
-use crate::watch::Watch;
+use crate::watch::{Event, Watch};
 use crate::work::{self, failed, task_id, usage, Arguments, Outcome, Reply, Store, Task, Work};
 use crate::{agents, diag, inbox, os, process, request};
 
@@ -22,7 +22,9 @@ pub(crate) struct Question {
     pub(crate) choices: Vec<String>,
     pub(crate) why: Option<String>,
     pub(crate) answer: Option<Answer>,
-    /// Another one for each new question and each new answer, also when the words stay the same.
+    /// Another one for each new question, also when the words stay the same.
+    asked: String,
+    /// Another one for each new question and each new answer.
     id: String,
 }
 
@@ -32,6 +34,10 @@ pub(crate) struct Answer {
     text: String,
     pub(crate) at: String,
     read: Option<Read>,
+    /// The words that the person saw, because the task and its next question replace them.
+    question: Value,
+    /// `Question::asked_key` of that question.
+    asked: String,
 }
 
 #[derive(Clone)]
@@ -57,6 +63,8 @@ impl Answer {
             text: text(value, "text").ok_or("the answer has no text")?,
             at: text(value, "at").ok_or("the answer has no time")?,
             read,
+            question: value.get("question").cloned().unwrap_or(Value::Null),
+            asked: text(value, "asked").unwrap_or_default(),
         }))
     }
 
@@ -69,7 +77,7 @@ impl Answer {
     }
 
     pub(crate) fn value(&self) -> Object {
-        self.time_value().with("option", self.option.clone()).with("text", self.text.as_str())
+        self.time_value().with("option", self.option.clone()).with("text", self.text.as_str()).with("question", self.question.clone())
     }
 
     /// Without the words, so an agent gets them only from `task wait`, which locks the answer.
@@ -111,6 +119,7 @@ impl Question {
             question.choices = choices.into_iter().flatten().filter_map(Value::as_pystr).map(PyStr::display).collect();
             question.why = text(&value, "why");
             question.answer = answer.filter(|answer| !answer.is_read());
+            question.asked = text(&value, "asked").unwrap_or_default();
             question.id = text(&value, "id").unwrap_or_default();
         }
         Ok(question)
@@ -122,12 +131,12 @@ impl Question {
         if is_empty && !path.exists() {
             return Ok(());
         }
-        let choices = self.choices.iter().map(|choice| choice.as_str().into()).collect::<Vec<Value>>();
         let value = Object::new()
             .with("due", self.due.clone())
-            .with("choices", choices)
+            .with("choices", self.choices_value())
             .with("why", self.why.clone())
-            .with("answer", self.answer.as_ref().map(Answer::value))
+            .with("answer", self.answer.as_ref().map(|answer| answer.value().with("asked", answer.asked.as_str())))
+            .with("asked", self.asked.as_str())
             .with("id", self.id.as_str())
             .with("words", words_of(task));
         os::write_atomic(&path, (json::dumps(&Value::Object(value), json::DEFAULT) + "\n").as_bytes())
@@ -145,11 +154,21 @@ impl Question {
 
     /// What an answer must name, so that it never answers a question that the person did not see.
     pub(crate) fn key(&self, task: &Task) -> String {
-        format!("{}.{}", words_of(task), self.id)
+        format!("{}.{}", self.asked_key(task), self.id)
     }
 
-    fn renew(&mut self) {
-        self.id = os::token_urlsafe(9);
+    fn asked_key(&self, task: &Task) -> String {
+        format!("{}.{}", words_of(task), self.asked)
+    }
+
+    pub(crate) fn choices_value(&self) -> Vec<Value> {
+        self.choices.iter().map(|choice| choice.as_str().into()).collect()
+    }
+
+    /// True until the first `task set` after the answer was read: the agent that read it can be gone.
+    pub(crate) fn is_left_after_reading(&self, task: &Task) -> Option<&str> {
+        let read = self.answer.as_ref()?.read.as_ref()?;
+        (task.status == "doing" && task.updated.as_ref() <= Some(&read.at)).then_some(read.by.as_str())
     }
 
     pub(crate) fn set_due(&mut self, args: &Arguments, task: &Task) -> Outcome<()> {
@@ -191,7 +210,7 @@ impl Question {
         }
         if task.waits_for_me() {
             self.answer = None;
-            self.renew();
+            (self.asked, self.id) = (os::token_urlsafe(9), os::token_urlsafe(9));
         }
         Ok(())
     }
@@ -234,8 +253,10 @@ pub(crate) fn save_answer(body: &[u8]) -> Result<(), Refusal> {
     if option.as_ref().is_some_and(|option| !question.choices.contains(option)) {
         return Err(bad("that option is not one of the choices"));
     }
-    question.answer = Some(Answer { option, text: said, at: os::utc_timestamp(), read: None });
-    question.renew();
+    let asked = Object::new().with("name", task.name.as_str()).with("note", task.note.clone()).with("choices", question.choices_value());
+    question.answer =
+        Some(Answer { option, text: said, at: os::utc_timestamp(), read: None, question: Value::Object(asked), asked: question.asked_key(&task) });
+    question.id = os::token_urlsafe(9);
     question.save(&work, number, &task).map_err(failure)?;
     if let Err(error) = store.record(&format!("{id}: the answer of task {number}")) {
         diag::write(&format!("senpai serve: {error}\n"));
@@ -294,7 +315,8 @@ fn own_name() -> &'static str {
     }
 }
 
-fn take_answer(work_id: &str, id: u32, has_waited: bool) -> Outcome<Option<Answer>> {
+/// `waits_for` is the question of the first look, so a wait never gets the answer to another one.
+fn take_answer(work_id: &str, id: u32, waits_for: &mut Option<String>) -> Outcome<Option<Answer>> {
     let store = Store::open()?;
     let work = store.work(work_id)?;
     if work.state() == "closed" {
@@ -302,13 +324,17 @@ fn take_answer(work_id: &str, id: u32, has_waited: bool) -> Outcome<Option<Answe
     }
     let mut task = work.task(id)?;
     let mut question = Question::read(&work, id, &task)?;
-    let Some(mut answer) = question.answer.take().filter(|answer| task.status == "doing" || !answer.is_read()) else {
-        let asks = task.waits_for_me();
-        return if asks { Ok(None) } else { Err(format!("task {id} does not wait for the user; ask with `senpai task set {id} --status waiting --waits me --note TEXT`")) };
+    let answer = question.answer.take().filter(|answer| task.status == "doing" || !answer.is_read());
+    let asked = answer.as_ref().map(|answer| answer.asked.clone()).or_else(|| task.waits_for_me().then(|| question.asked_key(&task)));
+    if waits_for.as_ref().zip(asked.as_ref()).is_some_and(|(first, now)| first != now) {
+        return Err(format!("the question of task {id} changed while this command waited, so it ends without an answer. Read the task, and run this again only if you want the answer to the new question"));
+    }
+    let Some(mut answer) = answer else {
+        return if asked.is_some() { *waits_for = asked; Ok(None) } else { Err(format!("task {id} does not wait for the user; ask with `senpai task set {id} --status waiting --waits me --note TEXT`")) };
     };
     if let Some(read) = &answer.read {
         let was_read = format!("{} read", read.by);
-        if has_waited {
+        if waits_for.is_some() {
             return Err(format!("{was_read} the answer of task {id} at {}, so another agent continues with it", read.at));
         }
         diag::write(&format!("senpai task: {was_read} this answer before, at {}\n", read.at));
@@ -341,13 +367,15 @@ pub(crate) fn wait(argv: &[String]) -> Outcome<Reply> {
     if !tasks.is_dir() {
         return Err(format!("no task {id} in {work_id}"));
     }
-    let watch = Watch::new(&[tasks, tasks.parent().ok_or("a work has a folder")?]).map_err(|e| failed("watch", tasks, &e))?;
+    let watch = Watch::new(&[tasks, tasks.parent().ok_or("a work has a folder")?], starter.parent()).map_err(|e| failed("watch", tasks, &e))?;
+    let gone = || Err("the program that started this wait is gone, so the answer stays for the next one".into());
     let mut waiting = None;
+    let mut waits_for = None;
     let answer = loop {
         if starter.is_gone() {
-            return Err("the agent of this wait is gone, so the answer stays for the next one".into());
+            return gone();
         }
-        if let Some(answer) = take_answer(&work_id, id, waiting.is_some())? {
+        if let Some(answer) = take_answer(&work_id, id, &mut waits_for)? {
             break answer;
         }
         if waiting.is_none() {
@@ -355,10 +383,14 @@ pub(crate) fn wait(argv: &[String]) -> Outcome<Reply> {
             diag::write(&format!("senpai task: waiting for the answer to task {id} on the page of `senpai open`\n"));
         }
         let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if !watch.wait(left).map_err(|e| failed("watch", tasks, &e))? {
-            let seconds = limit.unwrap_or_default();
-            let unit = if seconds == 1 { "second" } else { "seconds" };
-            return Err(format!("nobody answered within {seconds} {unit}. The question stays on the page; run this again to wait on"));
+        match watch.wait(left).map_err(|e| failed("watch", tasks, &e))? {
+            Event::Change => {}
+            Event::ProcessEnd => return gone(),
+            Event::Timeout => {
+                let seconds = limit.unwrap_or_default();
+                let unit = if seconds == 1 { "second" } else { "seconds" };
+                return Err(format!("nobody answered within {seconds} {unit}. The question stays on the page; run this again to wait on"));
+            }
         }
     };
     Ok(Reply::Json(Value::Object(
@@ -367,6 +399,7 @@ pub(crate) fn wait(argv: &[String]) -> Outcome<Reply> {
             .with("work", work_id)
             .with("task", id)
             .with("option", answer.option)
-            .with("text", answer.text),
+            .with("text", answer.text)
+            .with("question", answer.question),
     )))
 }
