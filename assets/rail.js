@@ -59,7 +59,9 @@ function forYou(data) {
   const now = [...data.items.map(item => itemRow(item, data.items)), ...data.agents.filter(isAsking).map(agent => askingRow(agent))];
   const works = data.works.filter(isOpen).map(work => ({title: work.title, work: work.id,
     rows: work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, "#/you/"))}));
-  return [{title: "An agent is waiting now", rows: now}, ...works].filter(group => group.rows.length);
+  const dated = works.flatMap(group => group.rows.filter(row => row.task.due)).sort((a, b) => a.task.due < b.task.due ? -1 : 1);
+  const undated = works.map(group => ({...group, rows: group.rows.filter(row => !row.task.due)}));
+  return [{title: "With a deadline", rows: dated}, {title: "An agent is waiting now", rows: now}, ...undated].filter(group => group.rows.length);
 }
 
 const waitingCount = data => forYou(data).reduce((sum, group) => sum + group.rows.length, 0);

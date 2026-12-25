@@ -1552,6 +1552,7 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
 enum PhoneAction {
     Decide { session: Arc<Session>, is_document: bool },
     Answer,
+    AnswerTask,
     Keep,
     Stop,
 }
@@ -1560,6 +1561,7 @@ impl PhoneAction {
     fn find(service: &Service, parts: &[&str]) -> Option<Self> {
         match *parts {
             ["inbox", "api", "answer"] | ["api", "answer"] => Some(Self::Answer),
+            ["inbox", "api", "task-answer"] | ["api", "task-answer"] => Some(Self::AnswerTask),
             ["api", "running", "keep"] => Some(Self::Keep),
             ["api", "running", "stop"] => Some(Self::Stop),
             [token, "api", kind @ ("decision" | "doc-decision")] => {
@@ -1599,6 +1601,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str
     match action {
         PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
         PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone { acts: true }),
+        PhoneAction::AnswerTask => work_page::serve_task_answer(request, &body),
         PhoneAction::Keep => work_page::serve_keep(request, &body),
         PhoneAction::Stop => work_page::serve_stop(request, &body),
     }

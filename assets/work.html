@@ -38,6 +38,8 @@ a.it:hover:not([aria-current]){background:var(--raised)}
 .it[aria-current]{background:var(--accent-soft)}
 .it b{font-weight:600;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .it .end{font-size:13px;line-height:1.55;color:var(--faint)}
+.it .end.near{color:var(--fg);font-weight:600}
+.it .end.late,.due.late b{color:var(--hot);font-weight:600}
 .it p{grid-column:1/-1;margin:2px 0 0;color:var(--muted);font-size:14px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .it.now b::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--hot);margin-right:7px;vertical-align:2px}
 .it.over b{color:var(--muted);font-weight:500}
@@ -55,8 +57,8 @@ a.it:hover:not([aria-current]){background:var(--raised)}
 .open{display:inline-block;font-weight:600;text-decoration:none}
 textarea{display:block;width:100%;min-height:76px;background:var(--raised);color:var(--fg);border:0;border-radius:14px;padding:11px 14px;font:16px/1.45 var(--font);resize:vertical;field-sizing:content}
 textarea::placeholder,#jump input::placeholder{color:var(--faint)}
-.question .choices{margin-top:12px}
-.question .choices button{min-height:42px;padding:9px 18px}
+:is(.question,.ask) .choices{margin-top:12px}
+:is(.question,.ask) .choices button{min-height:42px;padding:9px 18px}
 .quiet{background:none;color:var(--muted)}
 .question>[inert]:is(textarea,.open),.question>[inert] button{opacity:.6}
 .error{color:var(--hot);font-weight:600;margin:10px 0 0}
@@ -151,6 +153,25 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .card h2{margin:0;font-size:17px}
 #app .head{margin:0 0 20px}
 #app .head p{max-width:100ch;margin:8px 0 0}
+#app .head .due{color:var(--fg);margin-top:10px;font-variant-numeric:tabular-nums}
+#app .head.after{padding:0 22px}
+#app .head.after p{margin:0}
+.ask>*{max-width:720px}
+.ask>p{margin:0 0 14px}
+.ask .best{color:var(--muted)}
+.ask .best b{color:var(--fg);font-weight:600}
+.ask textarea{min-height:48px}
+.ask .choices{align-items:center}
+.ask .choices button{border-radius:21px}
+.ask .error{margin:10px 0 0}
+.ask .face{margin:12px 0 0;color:var(--faint);font-size:13.5px;text-align:right}
+.ask ul{margin:0 0 14px;padding-left:20px}
+.ask>.said{font-size:17px;font-weight:600}
+.ask>.said:has(+.words){margin-bottom:4px}
+.ask :is(.said,.words){white-space:pre-wrap}
+.hand{display:flex;align-items:center;gap:8px;background:var(--raised);border-radius:14px;padding:8px 8px 8px 14px}
+.hand code{flex:1;min-width:0;white-space:pre-wrap}
+.hand button{background:var(--surface)}
 #app :is(.head,.question,.reading) h1{font-size:22px;line-height:1.25;letter-spacing:-.012em}
 .head b{font-weight:600;color:var(--fg)}
 .head .ok{color:var(--ok)}
@@ -226,7 +247,11 @@ code{font-family:var(--mono);font-size:.88em}
   .card{padding:16px 14px}
   .back{display:inline-block}
   .top button{display:none}
-  .question .choices button{flex:1;min-height:50px;border-radius:25px}
+  :is(.question,.ask) .choices button{flex:1;min-height:50px;border-radius:25px}
+  .ask .answers{display:grid}
+  .ask .answers button{min-height:48px;border-radius:24px}
+  .ask .face{text-align:center}
+  #app .head.after{padding:0 14px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
   .shows-detail:not([data-place=running],[data-place=phones]) .tabs{display:none}
@@ -254,7 +279,7 @@ __SENPAI_SEND__
 __SENPAI_RAIL__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
-  ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
+  ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["answered", "Answered, not read yet"], ["blocked", "Blocked"], ["doing", "In progress"],
   ["people", "Waiting for others"], ["tasks", "Waiting for a task"], ["todo", "To do"], ["later", "Later"],
 ];
 const LABELS = Object.fromEntries([...GROUPS, ["done", "Done"]]);
@@ -338,9 +363,9 @@ function folds(...groups) {
   return filled.length ? el("div", "folds", ...filled) : null;
 }
 
-function listRow({pick, href, className = "", title, name = "", end = "", sub = "", mark = null}) {
+function listRow({pick, href, className = "", title, name = "", end = "", endTone = "", sub = "", mark = null}) {
   const to = href || pick;
-  const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", "end", end), sub || mark ? el("p", "", mark, sub) : null);
+  const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", ("end " + endTone).trim(), end), sub || mark ? el("p", "", mark, sub) : null);
   if (to) node.href = to;
   if (name) node.title = name;
   if (pick) node.dataset.pick = node.dataset.key = pick;
@@ -349,18 +374,42 @@ function listRow({pick, href, className = "", title, name = "", end = "", sub = 
 
 const isAtFixedAddress = BASE === "/";
 
+function dueParts(due) {
+  const time = new Date(due);
+  const minutes = Math.floor((time - Date.now()) / 60000);
+  const clock = time.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  const day = time.toLocaleDateString("en-GB", {weekday: "short"}) + " " + time.toLocaleDateString("en-GB", {day: "numeric", month: "short"});
+  if (minutes < 0) {
+    const late = age(-minutes) + " late";
+    return {tone: "late", short: late, full: day + ", " + clock, left: late};
+  }
+  const left = minutes < 60 ? minutes + " min" : minutes < 2880 ? Math.floor(minutes / 60) + " h" : Math.floor(minutes / 1440) + " days";
+  const near = days === 0 ? "Today" : days === 1 ? "Tomorrow" : "";
+  return {tone: near ? "near" : "", short: (near || day) + " " + clock, full: (near ? near.toLowerCase() : day) + ", " + clock, left: "in " + left};
+}
+
+function dueLine(due) {
+  const {tone, full, left} = dueParts(due);
+  const isLate = tone === "late";
+  const node = el("p", ("due " + tone).trim(), el("b", "", (isLate ? "Was due " : "Due ") + full), " · ", isLate ? el("b", "", left) : left);
+  node.dataset.due = due;
+  return node;
+}
+
 function waitingRow(row, names) {
   const isReview = row.item?.url;
   const title = row.item ? row.title : shortName(row.title, names);
   const saysWhyInDetail = Boolean(row.task);
-  const node = listRow({...row, href: isReview ? row.item.url : "", title, name: row.title, className: row.task ? "strong" : "now",
-    end: row.minutes === null ? "" : age(row.minutes), sub: saysWhyInDetail ? "" : row.sub || "No note"});
+  const {short, tone} = row.task?.due ? dueParts(row.task.due) : {short: row.minutes === null ? "" : age(row.minutes)};
+  const node = listRow({...row, href: isReview ? row.item.url : "", title, name: row.title, className: !row.task ? "now" : row.task.group === "you" ? "strong" : "",
+    end: short, endTone: tone, sub: saysWhyInDetail ? "" : row.sub || "No note"});
   if (isReview && !isAtFixedAddress) outside(node);
   return node;
 }
 
 const NEEDS_PERSON = ["damaged", "you", "blocked"];
-const OPEN_GROUPS = [...NEEDS_PERSON, "doing"];
+const OPEN_GROUPS = [...NEEDS_PERSON, "answered", "doing"];
 const firstSentence = text => text.split(/(?<=;)\s|(?<=\.)\s+(?=\p{Lu})/u)[0].replace(/[.;]$/, "");
 
 const workTaskRow = (work, names) => task => {
@@ -410,12 +459,14 @@ function agentFolds(agents, start) {
 
 function youList(data) {
   const waiting = waitingCount(data);
+  const answered = data.works.filter(isOpen).flatMap(work => work.tasks.filter(task => task.group === "answered").map(task => taskRow(work, task, "#/you/")));
   return [
     el("div", "head", heading(!waiting ? data.error ? "No review or question waits for you" : "Nothing waits for you" : waiting === 1 ? "1 thing for you" : waiting + " things for you")),
     ...forYou(data).map(group => {
       const names = group.rows.map(row => row.title);
       return section(group.title, group.rows.map(row => waitingRow(row, names)));
     }),
+    section(LABELS.answered, answered.map(row => waitingRow(row, answered.map(other => other.title)))),
     folds(...agentFolds(data.agents)),
   ];
 }
@@ -523,7 +574,7 @@ function newQuestion(item) {
   const where = [kindNames.question, ...item.places].join(" · ");
   const back = link("back", "#", "‹ For you");
   const title = heading(item.title || "(no description)");
-  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", "Answer it on your computer. To answer here, remove this phone and add it again with Face ID."));
+  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", ONLY_LOOKS));
   const choices = item.options.map(option => {
     const choice = button(option, () => {
       chosen = chosen === option ? null : option;
@@ -1177,11 +1228,11 @@ function splitProperties(text) {
   return {properties, text: text.slice(all.length)};
 }
 
-async function copyPath(path) {
+async function copyText(text, name) {
   try {
-    await navigator.clipboard.writeText(path);
-    toast("Path copied.");
-  } catch { prompt("Copy this path:", path); }
+    await navigator.clipboard.writeText(text);
+    toast(name + " copied.");
+  } catch { prompt("Copy this:", text); }
 }
 
 function readingView(file, back, ...facts) {
@@ -1196,7 +1247,7 @@ function readingView(file, back, ...facts) {
   const changed = file.changed === null ? null : changedSpan(new Date(file.changed * 1000).toISOString());
   const about = properties && el("details", "", el("summary", "", "Properties"), el("div", "text", el("pre", "", properties)));
   if (about) about.dataset.key = "properties";
-  return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyPath(file.path))),
+  return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyText(file.path, "Path"))),
     el("p", "lead", ...facts, changed), about, markdown(tokens, env))];
 }
 
@@ -1231,16 +1282,148 @@ function changedSpan(time) {
   return node;
 }
 
+const ONLY_LOOKS = "Answer it on your computer. To answer here, remove this phone and add it again with Face ID.";
+const answerForms = new Map();
+const changingAnswers = new Set();
+const answerKey = task => task.work.id + "/" + task.id;
+
+function clockOf(time) {
+  const at = new Date(time);
+  const day = at.toDateString() === new Date().toDateString() ? "" : at.toLocaleDateString("en-GB", {day: "numeric", month: "short"}) + ", ";
+  return day + at.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+}
+
+function quietButton(text, press) {
+  const node = button(text, press);
+  node.className = "quiet";
+  return node;
+}
+
+async function redrawAnswer() {
+  shown.body = null;
+  await refresh();
+  hold();
+}
+
+function changeAnswer(key, isOn) {
+  answerForms.delete(key);
+  if (isOn) changingAnswers.add(key);
+  else changingAnswers.delete(key);
+  redrawAnswer();
+}
+
+async function sendAnswer(form, task, option) {
+  const key = answerKey(task);
+  form.error.textContent = "";
+  form.isSending = true;
+  form.show();
+  const {problem} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
+  form.isSending = false;
+  form.show();
+  if (problem) {
+    form.error.textContent = capital(problem);
+    shown.body = null;
+    return;
+  }
+  answerForms.delete(key);
+  changingAnswers.delete(key);
+  toast("Answer saved.");
+  const here = route();
+  // Without its own address, the page would leave this task as soon as an agent reads the answer.
+  if (here.place === "you" && !here.task && shown.pick === "#/you/" + key) history.replaceState(null, "", "#/you/" + key);
+  redrawAnswer();
+}
+
+const askingLines = task => [task.note ? el("p", "", task.note) : null,
+  task.why ? el("p", "best", el("b", "", "Recommended: " + task.choices[0] + "."), " " + task.why) : null];
+
+function newAnswerForm(task, typed, hasChanged) {
+  const {choices, answer} = task;
+  const key = answerKey(task);
+  if (PHONE && !ACTS) return {question: task.question, isTyped: () => false, node: el("section", "card ask", ...askingLines(task),
+    choices.length > 1 ? el("ul", "", ...choices.map(choice => el("li", "", choice))) : null, el("p", "", ONLY_LOOKS))};
+  const text = el("textarea");
+  const error = el("p", "error");
+  const before = answer?.text || "";
+  const isAction = choices.length === 1;
+  let chosen = answer?.option || null;
+  text.rows = 1;
+  text.value = typed ?? before;
+  text.placeholder = isAction ? "Did it go another way? Write it here" : choices.length ? "Add a note, or answer in your own words" : "Write your answer";
+  text.dataset.key = "answer " + key;
+  text.setAttribute("aria-label", "Answer");
+  error.setAttribute("role", "alert");
+  if (hasChanged) error.textContent = "This question changed while you were writing, so nothing was sent. Read it again.";
+  const picks = isAction ? [] : choices.map(choice => button(choice, () => {
+    chosen = chosen === choice ? null : choice;
+    form.show();
+  }));
+  const main = button(isAction ? choices[0] : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
+  main.className = "primary";
+  const note = isAction ? quietButton("Send only the note", () => sendAnswer(form, task, null)) : null;
+  const keep = answer ? quietButton("Keep my answer", () => changeAnswer(key, false)) : null;
+  const form = {
+    question: task.question, text, error, isSending: false,
+    isTyped: () => Boolean(text.value.trim()) && text.value !== before,
+    isSaved: saved => saved?.text === text.value.trim(),
+    show() {
+      const hasText = Boolean(text.value.trim());
+      for (const node of [...picks, note, keep, text].filter(Boolean)) node.disabled = form.isSending;
+      picks.forEach((node, i) => node.setAttribute("aria-pressed", String(choices[i] === chosen)));
+      main.disabled = form.isSending || !isAction && !chosen && !hasText;
+      if (note) note.hidden = !hasText;
+    },
+  };
+  text.addEventListener("input", form.show);
+  form.show();
+  form.node = el("section", "card ask", ...askingLines(task), picks.length ? el("div", "answers", ...picks) : null, text, error,
+    el("div", "choices", keep, note, main), PHONE ? el("p", "face", "Face ID, because an agent acts on it.") : null);
+  return form;
+}
+
+const handOver = (text, name) => el("div", "hand", el("code", "", text), button("Copy", () => copyText(text, name)));
+
+function answerCard(task) {
+  const {answer, reader} = task;
+  const key = answerKey(task);
+  const state = answer.read ? [el("p", "best", answer.read.by + " read this at " + clockOf(answer.read.at) + (task.group === "doing" ? " and continues with it." : "."))]
+    : reader ? [el("p", "best", reader + " waits for this and reads it now.")]
+    : [el("p", "best", el("b", "", "No agent waits for this answer, so nothing happens yet."), " Give this to an agent, and it gets your answer:"),
+      handOver("Continue task " + task.id + " of " + task.work.id + " in senpai", "Message")];
+  const canChange = task.question && (!PHONE || ACTS);
+  return el("section", "card ask", el("p", "best", "Your answer, " + clockOf(answer.at)), el("p", "said", answer.option || answer.text),
+    answer.option && answer.text ? el("p", "words", answer.text) : null, ...state,
+    canChange ? el("div", "choices", quietButton("Change answer", () => changeAnswer(key, true))) : null);
+}
+
+const unsentCard = text => el("section", "card ask", el("p", "best", el("b", "", "Your answer was not sent."), " This task does not wait for it any more. You wrote:"), handOver(text, "Answer"));
+
+function answerParts(task) {
+  const key = answerKey(task);
+  const form = answerForms.get(key);
+  if (form?.isSending) return [form.node];
+  const typed = form?.isTyped() && !form.isSaved(task.answer) ? form.text.value : undefined;
+  if (task.question && (task.group === "you" || changingAnswers.has(key))) {
+    if (form?.question !== task.question) answerForms.set(key, newAnswerForm(task, typed, Boolean(typed || form?.error?.textContent)));
+    return [answerForms.get(key).node];
+  }
+  changingAnswers.delete(key);
+  return [typed ? unsentCard(typed) : null, task.answer ? answerCard(task) : null].filter(Boolean);
+}
+
 function taskView(task) {
-  const reason = taskNote(task);
+  const answers = answerParts(task);
+  const isAsked = Boolean(task.question);
+  const reason = isAsked ? "" : taskNote(task);
+  const next = task.next ? el("p", "", el("b", "", "Next: "), task.next) : null;
   const facts = el("p", "", el("b", "", LABELS[task.group]), " · " + task.work.title + " · Task " + task.id + (reason ? " · " + reason : ""));
-  if (task.sketch) facts.append(" · ", sketchState(task.sketch));
+  if (task.sketch && !isAsked) facts.append(" · ", sketchState(task.sketch));
   if (task.updated) facts.append(changedSpan(task.updated));
   return [
     route().place === "you" ? link("back", "#", "‹ For you") : link("back", "#" + task.work.id, "‹ " + task.work.title),
-    el("div", "head", heading(task.name), facts,
-      task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
-    task.sketch ? sketchParts(task.sketch) : el("p", "none", "This task has no sketch yet."),
+    el("div", "head", heading(task.name), facts, task.due ? dueLine(task.due) : null, isAsked ? null : next),
+    ...answers, isAsked && next ? el("div", "head after", next) : null,
+    task.sketch ? sketchParts(task.sketch) : answers.length ? null : el("p", "none", "This task has no sketch yet."),
     filesCard(task),
   ];
 }
@@ -1511,6 +1694,10 @@ function showDetail(open, answer, {hash, listBody, moved}) {
 
 function retellAgesWithoutRedraw() {
   for (const node of app.querySelectorAll("[data-since]")) node.textContent = sinceChange(node.dataset.since);
+  for (const node of app.querySelectorAll("[data-due]")) {
+    const now = dueLine(node.dataset.due);
+    if (now.textContent !== node.textContent) node.replaceWith(now);
+  }
 }
 
 const HOLD_MS = 700;

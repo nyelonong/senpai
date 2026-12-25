@@ -1347,6 +1347,12 @@ test('one list holds the items, the asking agents and the tasks of open works', 
     ['Shop', [['#/you/shop/1', 'Pick a price']]],
   ]);
   assert.deepEqual(forYou({items: [], agents: [], works: []}), []);
+  const due = (id, day) => shopTask(id, 'you', {due: '2026-12-' + day + 'T10:00:00Z'});
+  const work = (id, ...tasks) => ({id, title: id, state: 'active', over: false, tasks});
+  const works = [work('cups', due(1, 28), shopTask(2, 'you'), shopTask(3, 'answered')), work('plates', due(1, 24))];
+  assert.deepEqual(forYou({...shopData, agents: [], works}).map(group => [group.title, group.rows.map(row => row.pick)]), [
+    ['With a deadline', ['#/you/plates/1', '#/you/cups/1']], ['An agent is waiting now', ['#/item/3']], ['cups', ['#/you/cups/2']],
+  ]);
   const [asked] = forYou({...shopData, agents: [], items: [{...shopData.items[0], places: ['/home/ada/cups', 'port 80']}]});
   assert.equal(asked.rows[0].sub, 'Question · cups · port 80');
 });
@@ -1720,21 +1726,22 @@ test('the phones have a place of their own only when phones are set up', () => {
   assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
 });
 
-function listPage() {
-  const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
+function listPage(more = {}) {
+  const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {}, listeners: {}, value: '',
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
+    replaceChildren(...children) { this.children = children; }, addEventListener(name, listener) { this.listeners[name] = listener; }, focus() {},
     setAttribute(name, value) { this.attributes[name] = value; }});
-  const context = vm.createContext({BASE: '/', PHONE: false, LOGOS: {}, Date, location: {hash: '#shop/1'},
+  const context = vm.createContext({BASE: '/', PHONE: false, ACTS: false, LOGOS: {}, Date, location: {hash: '#shop/1'}, ...more,
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
   vm.runInContext(pageOf('rail.js') + part('const GROUPS = [', 'const questions = new Map')
-    + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
+    + page.match(/function button\([\s\S]*?\n\}/)[0] + page.match(/function date\([\s\S]*?\n\}/)[0] + 'const capital = text => text;' + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
     + part('function filesCard(', 'const route = ') + 'const route = () => pageRoute(location.hash);', context);
   return context;
 }
 
-const textOf = node => typeof node === 'string' ? node : node.children.map(textOf).join('');
+const textOf = node => typeof node === 'string' ? node : (node.textContent || '') + node.children.map(textOf).join('');
 const all = (nodes, is) => nodes.filter(node => node && typeof node !== 'string').flatMap(node => [...(is(node) ? [node] : []), ...all(node.children, is)]);
 const rowsIn = nodes => plain(all(nodes, node => node.className.split(' ').includes('it')).map(row => {
   const [name, end, sub] = row.children;
@@ -1806,6 +1813,82 @@ test('the head of a task says when it changed', () => {
   const task = {id: 1, name: 'Price', group: 'doing', work: {id: 'shop', title: 'Shop'}, files: [], sketch: null};
   assert.match(textOf(page.taskView({...task, updated})[1]), /Task 1 · changed 21 h ago/);
   assert.doesNotMatch(textOf(page.taskView(task)[1]), /changed/);
+});
+
+test('a deadline says how late or how near it is', () => {
+  const page = listPage();
+  const now = new Date();
+  const at = (days, hours) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hours).toISOString();
+  const said = due => plain(page.dueParts(due));
+  assert.deepEqual([said(new Date(now - 21.5 * 3600000).toISOString()).tone, said(new Date(now - 21.5 * 3600000).toISOString()).short], ['late', '21 h late']);
+  assert.deepEqual([said(at(1, 9)).tone, said(at(1, 9)).short], ['near', 'Tomorrow 09:00']);
+  const far = said(at(3, 5));
+  assert.equal(far.tone, '');
+  assert.match(far.short, /^\w{3} \d{1,2} \w{3,4} 05:00$/);
+  assert.match(far.left, /^in \d+ (h|days)$/);
+  const works = [{id: 'shop', title: 'Shop', state: 'active', over: false, tasks: [
+    shopTask(1, 'you', {due: at(1, 9), updated: now.toISOString()}), shopTask(2, 'you', {updated: now.toISOString()}), shopTask(3, 'answered', {due: at(1, 9), updated: now.toISOString()})]}];
+  const parts = page.youList({items: [], agents: [], works});
+  assert.deepEqual(titlesIn(parts), ['With a deadline', 'Shop', 'Answered, not read yet']);
+  assert.deepEqual(rowsIn(parts).map(row => row.end), ['Tomorrow 09:00', 'now', 'Tomorrow 09:00']);
+  assert.match(textOf(parts[0]), /2 things for you/);
+});
+
+const askedTask = more => ({id: 4, name: 'Refunds', group: 'you', work: {id: 'shop', title: 'Shop'}, files: [], sketch: null, note: 'The bank closes on Monday',
+  next: 'Call the bank', due: null, choices: ['Card', 'Credit'], why: 'No new screen', answer: null, question: 'q1', reader: null, ...more});
+const buttonsIn = nodes => all(nodes, node => node.tag === 'button' && !node.hidden);
+const labelsIn = nodes => plain(buttonsIn(nodes).map(textOf));
+
+test('a task that waits for you takes its answer on its own page', () => {
+  const page = listPage();
+  const parts = page.taskView(askedTask());
+  assert.match(textOf(parts[2]), /The bank closes on Monday.*Recommended: Card\. No new screen/);
+  assert.deepEqual(labelsIn(parts), ['Card', 'Credit', 'Send answer']);
+  assert.doesNotMatch(textOf(parts[1]), /The bank|Call the bank/, 'the card says it, and the next step follows it');
+  const [card, , send] = buttonsIn(parts);
+  assert.equal(send.disabled, true);
+  card.listeners.click();
+  assert.deepEqual([card.attributes['aria-pressed'], send.disabled], ['true', false]);
+  assert.deepEqual(labelsIn(listPage().taskView(askedTask({choices: ['I restarted it'], why: null}))), ['I restarted it']);
+  assert.deepEqual(labelsIn(listPage().taskView(askedTask({choices: [], why: null}))), ['Send answer']);
+  assert.deepEqual(labelsIn(listPage().taskView(askedTask({question: null}))), [], 'the work is closed');
+});
+
+test('the page says what happens with an answer', () => {
+  const at = new Date().toISOString();
+  const answered = more => askedTask({group: 'answered', answer: {option: 'Credit', text: 'Tell the buyer', at, read: null}, ...more});
+  const parts = listPage().taskView(answered());
+  assert.match(textOf(parts[2]), /CreditTell the buyerNo agent waits for this answer, so nothing happens yet\..*Continue task 4 of shop in senpai/);
+  assert.deepEqual(labelsIn(parts), ['Copy', 'Change answer']);
+  const waited = listPage().taskView(answered({reader: 'Pi'}));
+  assert.match(textOf(waited[2]), /Pi waits for this and reads it now/);
+  const read = listPage().taskView(answered({group: 'doing', question: null, answer: {option: null, text: 'Both', at, read: {by: 'Pi', at}}}));
+  assert.match(textOf(read[2]), /BothPi read this at \d\d:\d\d and continues with it\./);
+  assert.deepEqual(labelsIn(read), [], 'a read answer is corrected in the chat');
+});
+
+test('a phone that only looks gets no button for an answer', () => {
+  const phone = listPage({PHONE: true}).taskView(askedTask());
+  assert.deepEqual(labelsIn(phone), []);
+  assert.match(textOf(phone[2]), /CardCredit.*Answer it on your computer/);
+  assert.deepEqual(labelsIn(listPage({PHONE: true, ACTS: true}).taskView(askedTask())), ['Card', 'Credit', 'Send answer']);
+});
+
+test('words that you typed stay when the question changes or closes', () => {
+  const page = listPage();
+  const fieldIn = parts => all(parts, node => node.tag === 'textarea')[0];
+  const field = fieldIn(page.taskView(askedTask()));
+  field.value = 'Ask the buyer';
+  assert.equal(fieldIn(page.taskView(askedTask({next: 'Call them'}))), field, 'another change keeps the same field');
+  const changed = page.taskView(askedTask({question: 'q2', note: 'Which bank?'}));
+  assert.equal(fieldIn(changed).value, 'Ask the buyer');
+  assert.match(textOf(changed[2]), /changed while you were writing/);
+  const closed = page.taskView(askedTask({group: 'doing', question: null}));
+  assert.match(textOf(closed[2]), /was not sent.*Ask the buyer/);
+  assert.deepEqual(labelsIn(closed), ['Copy']);
+  const quiet = listPage();
+  quiet.taskView(askedTask());
+  assert.doesNotMatch(textOf(quiet.taskView(askedTask({question: 'q2'}))[2]), /changed while/, 'nothing was typed');
 });
 
 test('a direct link opens the group that holds its task, and a refresh leaves a closed one closed', async () => {
