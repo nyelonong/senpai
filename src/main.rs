@@ -44,6 +44,7 @@ mod request;
 mod skill;
 mod result;
 mod reviewer;
+mod rule;
 mod running;
 mod simulators;
 mod screenshots;

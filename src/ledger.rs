@@ -2,8 +2,9 @@
 //! directory, shared with approvals the Python client recorded.
 
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -13,6 +14,7 @@ use crate::json::{self, Object, Value};
 use crate::os;
 use crate::pystr::{py_splitlines, py_strip, PyStr};
 use crate::request::{value_repr, Repository};
+use crate::rule::{decide, Question, Refusal, Word};
 use crate::snapshot::{hex, sha256_hex};
 
 pub const LEDGER_NAME: &str = "task-review-approval.jsonl";
@@ -124,6 +126,23 @@ pub struct Entry {
     pub annotations: Value,
     pub error: Option<String>,
     pub document: Option<PyStr>,
+    pub used: Option<Used>,
+}
+
+/// The commit that used an approval, and the run of `senpai commit` that made it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Used {
+    pub run: String,
+    pub root: PyStr,
+    pub commit: String,
+}
+
+impl Used {
+    fn of(entry: &Object) -> Option<Used> {
+        let commit = entry.get("commit")?;
+        let text = |value: Option<&Value>| value.and_then(Value::as_pystr).cloned();
+        Some(Used { run: text(entry.get("run"))?.display(), root: text(commit.get("root"))?, commit: text(commit.get("id"))?.display() })
+    }
 }
 
 impl Entry {
@@ -137,6 +156,7 @@ impl Entry {
             annotations: Value::Array(Vec::new()),
             error: None,
             document: None,
+            used: None,
         }
     }
 
@@ -153,6 +173,10 @@ impl Entry {
         if let Some(document) = &self.document {
             object.insert("document", Value::from(document));
         }
+        if let Some(used) = &self.used {
+            object.insert("run", Value::from(used.run.as_str()));
+            object.insert("commit", Value::Object(Object::new().with("root", &used.root).with("id", used.commit.as_str())));
+        }
         if let Some(error) = &self.error {
             object.insert("error", Value::from(error.as_str()));
         }
@@ -162,31 +186,63 @@ impl Entry {
 
 pub(crate) const CANNOT_APPEND: &str = "unable to append to the approval ledger";
 
-pub fn append_entry(path: &[u8], entry: &Value) -> Result<()> {
-    let mut payload = json::dumps(entry, json::SORTED);
-    payload.push('\n');
-    let display = PyStr::decode_surrogateescape(path).display();
-    let fail = |e: std::io::Error| {
-        Error::Other(format!("{CANNOT_APPEND} {display}: {}", os_error(&e, Some(path))))
-    };
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(os::os_path(path))
-        .map_err(fail)?;
-    file.write_all(payload.as_bytes()).map_err(fail)?;
-    drop(file);
-    fs::set_permissions(os::os_path(path), fs::Permissions::from_mode(0o600)).map_err(fail)?;
-    Ok(())
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Ledgers that no other senpai writes to until this is dropped. One `flock` of
+/// a process keeps out another one of the same process, so never open two.
+pub struct Locked(Vec<(Vec<u8>, fs::File)>);
+
+impl Locked {
+    pub fn open(paths: &[Vec<u8>]) -> Result<Self> {
+        // The same order in each process, so two of them never wait for each other.
+        let mut paths = paths.to_vec();
+        paths.sort();
+        paths.dedup();
+        let lock = |path: Vec<u8>| {
+            let file = fs::OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(os::os_path(&path));
+            let file = file.map_err(|e| cannot_append(&path, &os_error(&e, Some(&path))))?;
+            match os::hold(&file, LOCK_WAIT) {
+                Ok(true) => Ok((path, file)),
+                Ok(false) => Err(cannot_append(&path, "another senpai command has held it for 10 seconds")),
+                Err(e) => Err(cannot_append(&path, &os_error(&e, Some(&path)))),
+            }
+        };
+        paths.into_iter().map(lock).collect::<Result<_>>().map(Locked)
+    }
+
+    /// Writes the whole entry on a line of its own, or leaves the file as it was.
+    pub fn append(&mut self, entry: &Entry) -> Result<()> {
+        let line = json::dumps(&entry.to_value(), json::SORTED) + "\n";
+        for (path, file) in &mut self.0 {
+            append_line(file, &line).map_err(|e| cannot_append(path, &os_error(&e, Some(path))))?;
+        }
+        Ok(())
+    }
+}
+
+fn cannot_append(path: &[u8], detail: &str) -> Error {
+    Error::Other(format!("{CANNOT_APPEND} {}: {detail}", PyStr::decode_surrogateescape(path).display()))
+}
+
+fn append_line(file: &mut fs::File, line: &str) -> std::io::Result<()> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let mut last = *b"\n";
+    if length > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+    }
+    // Something that was killed can leave half a line, which must not take this one with it.
+    let start = if &last == b"\n" { "" } else { "\n" };
+    let written = file.write_all(format!("{start}{line}").as_bytes()).and_then(|()| file.sync_data());
+    if written.is_err() {
+        let _ = file.set_len(length);
+    }
+    written?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
 }
 
 pub fn append_ledger(paths: &[Vec<u8>], entry: &Entry) -> Result<()> {
-    let value = entry.to_value();
-    for path in paths {
-        append_entry(path, &value)?;
-    }
-    Ok(())
+    Locked::open(paths)?.append(entry)
 }
 
 /// Every well-formed ledger line; a malformed line is skipped.
@@ -220,27 +276,73 @@ pub fn newest_entry(path: &[u8]) -> Result<Option<Object>> {
     Ok(read_entries(path)?.pop())
 }
 
-/// Whether a ledger entry approves exactly this state. The producer check
-/// comes first: another tool's bookkeeping never validates this decision.
+fn names(entry: &Object, root: &PyStr) -> bool {
+    entry.get("repositories").and_then(Value::as_array).into_iter().flatten().any(|repository| {
+        repository.get("root").and_then(Value::as_pystr).is_some_and(|named| named == root)
+    })
+}
+
+/// Worktrees of one repository share a ledger, so the newest line can be about
+/// another one.
+pub fn newest_for(path: &[u8], root: &PyStr) -> Result<Option<Object>> {
+    Ok(read_entries(path)?.into_iter().rev().find(|entry| names(entry, root)))
+}
+
+/// The commit that a run of `senpai commit` made in `root`.
+pub fn commit_of_run(path: &[u8], root: &PyStr, run: &str) -> Result<Option<String>> {
+    let used = read_entries(path)?.iter().rev().filter_map(Used::of).find(|used| used.run == run && used.root == *root);
+    Ok(used.map(|used| used.commit))
+}
+
+pub fn used_by(entry: Option<&Object>) -> Option<Used> {
+    entry.filter(|entry| entry.get("state").is_some_and(|state| state.is_str("consumed"))).and_then(Used::of)
+}
+
+/// What an entry says to a run of `senpai commit`, or to a command that commits
+/// nothing. The producer check comes first: another tool's bookkeeping never
+/// validates this decision.
+pub fn word_of(entry: Option<&Object>, run: Option<&str>) -> Word {
+    let Some(entry) = entry else { return Word::Missing };
+    let is = |key: &str, text: &str| entry.get(key).is_some_and(|value| value.is_str(text));
+    if !is("producer", PRODUCER) {
+        Word::OtherProducer
+    } else if run.is_some() && used_by(Some(entry)).map(|used| used.run).as_deref() == run {
+        Word::UsedByThisCommand
+    } else if !is("state", "approved") {
+        Word::Ended
+    } else if !is("decision", APPROVING_DECISION) {
+        Word::OtherDecision
+    } else {
+        Word::Approved
+    }
+}
+
+pub fn approved_fingerprint(entry: Option<&Object>) -> String {
+    entry.and_then(|entry| entry.get("fingerprint")).and_then(Value::as_pystr).map(PyStr::display).unwrap_or_default()
+}
+
+pub fn explain(refusal: Refusal, entry: Option<&Object>) -> String {
+    let field = |key: &str| value_repr(entry.and_then(|entry| entry.get(key)));
+    match refusal {
+        Refusal::Word(Word::Missing) => "no task review approval is recorded".into(),
+        Refusal::Word(Word::OtherProducer) => format!("the newest ledger entry was not written by {PRODUCER}"),
+        Refusal::Word(Word::OtherDecision) => format!("the newest ledger entry decided {}", field("decision")),
+        Refusal::Word(_) => format!("the newest ledger entry is {}", field("state")),
+        Refusal::ShownOther => "the page showed other content than the approval names".into(),
+        Refusal::ChangedSince => "the working tree changed since the approval was recorded".into(),
+        Refusal::OtherTree => "the commit would hold other content than the person approved, because a Git hook or another program changed the staged files".into(),
+        Refusal::OtherParents => "the branch moved, or a merge started or ended, since the approval".into(),
+    }
+}
+
+/// Whether a ledger entry approves exactly this state.
 pub fn approval_state(entry: Option<&Object>, fingerprint: &str) -> (bool, String) {
-    let Some(entry) = entry else {
-        return (false, "no task review approval is recorded".into());
-    };
-    if !matches!(entry.get("producer"), Some(v) if v.is_str(PRODUCER)) {
-        return (false, format!("the newest ledger entry was not written by {PRODUCER}"));
+    let approved = approved_fingerprint(entry);
+    let question = Question { word: word_of(entry, None), shown: None, approved: &approved, now: &fingerprint.to_string(), commit: None };
+    match decide(&question) {
+        Ok(()) => (true, "the approval matches the current state".into()),
+        Err(refusal) => (false, explain(refusal, entry)),
     }
-    let state = entry.get("state");
-    if !matches!(state, Some(v) if v.is_str("approved")) {
-        return (false, format!("the newest ledger entry is {}", value_repr(state)));
-    }
-    let decision = entry.get("decision");
-    if !matches!(decision, Some(v) if v.is_str(APPROVING_DECISION)) {
-        return (false, format!("the newest ledger entry decided {}", value_repr(decision)));
-    }
-    if !matches!(entry.get("fingerprint"), Some(v) if v.is_str(fingerprint)) {
-        return (false, "the working tree changed since the approval was recorded".into());
-    }
-    (true, "the approval matches the current state".into())
 }
 
 /// A field carried over from the previous entry, unless it is missing or empty.
@@ -288,6 +390,20 @@ mod tests {
         assert_eq!(carried(Some(&previous), "fingerprint", Value::str("d")), Value::str("abc"));
         assert_eq!(carried(Some(&previous), "criterion", Value::str("d")), Value::str("d"));
         assert_eq!(carried(Some(&previous), "n", Value::str("d")), Value::Int(0));
+    }
+
+    #[test]
+    fn half_a_line_never_takes_the_next_entry_with_it() {
+        let dir = std::env::temp_dir().join(format!("senpai-ledger-{}", os::uuid4_hex()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = os::path_bytes(&dir.join(LEDGER_NAME));
+        fs::write(os::os_path(&path), b"{\"producer\": \"task_rev").unwrap();
+        for state in ["superseded", "error"] {
+            append_ledger(&[path.clone(), path.clone()], &Entry::new(state, Value::Null, Value::Null, Value::Null, &[])).unwrap();
+        }
+        let states: Vec<_> = read_entries(&path).unwrap().iter().map(|e| e.get("state").cloned()).collect();
+        assert_eq!(states, [Some(Value::str("superseded")), Some(Value::str("error"))]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

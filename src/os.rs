@@ -355,6 +355,11 @@ pub fn programs(name: &str) -> impl Iterator<Item = PathBuf> + '_ {
 /// Holds `path` until the file is dropped. None when another process holds it for longer than `wait`.
 pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
     let file = fs::File::options().create(true).truncate(false).write(true).open(path)?;
+    Ok(hold(&file, wait)?.then_some(file))
+}
+
+/// Locks an open file until it is closed. False when another process holds it for longer than `wait`.
+pub fn hold(file: &fs::File, wait: Duration) -> std::io::Result<bool> {
     let deadline = Instant::now() + wait;
     // SAFETY: flock on a descriptor that `file` owns; closing it releases the lock.
     while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -363,11 +368,11 @@ pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
             return Err(error);
         }
         if Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    Ok(Some(file))
+    Ok(true)
 }
 
 pub struct Staged {
