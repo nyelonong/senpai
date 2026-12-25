@@ -36,6 +36,7 @@ pub(crate) const NEEDS_FACE_ID: &str = "This phone needs Face ID. On your comput
 const USAGE: &str = "usage: senpai phone add [NAME] [--port PORT] | list | remove NAME | remove --all\n";
 const HELP: &str = "
 Look at your work and decide from a phone, through your private Tailscale network.
+The page can add a phone without a code: click Add a phone under Phones.
 
   add [NAME]     print a code for one more phone; it works once, for 5 minutes
     --port PORT  the port of the page, 1 to 65535 (default: 443, or the one in use)

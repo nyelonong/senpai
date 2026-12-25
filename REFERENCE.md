@@ -522,7 +522,7 @@ of a small screen:
 - **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
   phone it opens from **Jump to**.
 - **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
-  fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
+  fixed address. On a phone, open it with **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, a task also by the words in
   its sketch, and [a document by the words in it](#documents).
 
@@ -799,9 +799,30 @@ Tailscale.
   for the name without the port, as browsers do it.
 - A cookie goes to every port of a name, so another page there can get it, but the cookie alone
   opens nothing: [the lock](#the-lock-of-a-phone) and each action need a new signature of the
-  passkey, and adding a passkey needs the code.
+  passkey, and adding a passkey needs the code or **Allow**.
 - The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
   senpai shows such a page, but refuses its actions and new phones.
+
+#### Add a phone from the page
+
+**Add a phone** under **Phones** needs no code. The phone turns on Face ID, asks to come in and shows a
+number from 10 to 99. The computer shows the same number with the device and its Tailscale account.
+
+- Only a browser that is signed in at the fixed address can open the card, turn the setup on, allow or
+  refuse. No phone can, also when it is added already.
+- A phone can ask only while the card is open. It closes after 10 minutes, after **Allow** or
+  **Cancel**, after a restart of the service, and 75 seconds after the last page that shows it closed.
+- A request holds the passkey of the phone and a key in its cookie. The file `phones` gets both only at
+  **Allow**, in one step, so no phone is in the list without Face ID. **Allow** adds one phone and refuses
+  the others.
+- One device has one request at a time, and a new one replaces the old one with another number. A card
+  takes 5 requests from one device, 20 in all, and shows at most 4 at the same time.
+- The phone asks for the answer every 2 seconds, only while its number is in front.
+- A click on **Add a phone** first checks that Tailscale is on and has HTTPS certificates and a free
+  port. The check ends after 8 seconds.
+- **Turn on** does the first setup, as `senpai phone add` does. The setup restarts the service, so it
+  runs in a process of its own. senpai refuses it while a review or a question waits. A setup that
+  fails is taken back, and the page says why.
 
 #### The lock of a phone
 
@@ -823,7 +844,7 @@ page sends it with each request.
   of a decision cannot open the page.
 - A phone shows an attached file inside the page, so the lock covers it. The address of a file works
   only while its own phone has a live key. A browser cannot send the key with it.
-- A phone that was added without a passkey cannot open senpai. Remove it, then add it again.
+- A phone that was added with a code, but without a passkey, cannot open senpai. Remove it, then add it again.
 
 #### The phones that have access
 
@@ -832,8 +853,7 @@ phone that was added in the last 24 hours is **New**. A phone sees the same list
 
 **Disconnect** asks first, then does the same as `senpai phone remove NAME`: the next request of that
 phone is refused. Only a browser that is signed in at the fixed address can do it. A page that is open
-on the phone empties within a few seconds. To come back, the phone needs a new code from
-`senpai phone add`.
+on the phone empties within a few seconds. To come back, the phone must be added again.
 
 | What it shows | Where it comes from |
 | --- | --- |
@@ -843,7 +863,8 @@ on the phone empties within a few seconds. To come back, the phone needs a new c
 
 - The device and the last use are only to look at. No access depends on them.
 - The page runs `tailscale status --json` only while somebody looks at **Phones**, at most every 30
-  seconds, and ends it after 5 seconds, with all that it started. When Tailscale does not answer, the list still opens.
+  seconds, or every 9 seconds while it waits for a phone and none is online. It ends that program after
+  5 seconds, with all that it started. When Tailscale does not answer, the list still opens.
 - The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
   `SENPAI_TAILSCALE` names another program for this, or `none`.
 - **In use now** means a request in the last minute. The exact time is only in memory. The file

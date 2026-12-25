@@ -113,13 +113,14 @@ When the global config has `folders`, a Markdown file in one of them opens at `#
 full path: `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. For any other
 file, attach a copy to the task. Do not change `folders` unless the user asks: a phone that they
 added can read what is in them.
-`senpai phone add` lets a phone look at the page through Tailscale, and prints an address and a code
-for the user to type there. Run it only when the user asks for it: it shows their work on one more
-device. When it says to choose another port with `--port`, let the user choose a free one, and run
-it with `--port PORT`; do not end the other page. The page opens there only with Face ID, a
-fingerprint or the passcode of the phone. The user can also decide and answer there, also a task,
-and your command gets that answer like any other. The user sees the phones under **Phones** on the page, at
-`#/phones`, and can disconnect one there. Run `senpai phone remove NAME` only when the user asks for
+To add a phone, tell the user to click **Add a phone** under **Phones** on the page, at `#/phones`.
+It needs no command. `senpai phone add` does the same without that page: it prints an address and a
+code for the user to type on the phone, after **I have a code**. Run it only when the user asks for
+it: it shows their work on one more device. When it says to choose another port with `--port`, let
+the user choose a free one, and run it with `--port PORT`; do not end the other page. senpai opens
+on the phone only with Face ID, a fingerprint or the passcode of the phone. The user can also decide
+and answer on the phone, also a task, and your command gets that answer like any other. The user can
+also disconnect a phone under **Phones**. Run `senpai phone remove NAME` only when the user asks for
 it.
 
 # Sessions
