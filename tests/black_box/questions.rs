@@ -23,6 +23,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_question_needs_a_place_in_the_review", a_question_needs_a_place_in_the_review),
     ("an_agent_that_changed_the_code_is_seen", an_agent_that_changed_the_code_is_seen),
     ("a_command_can_start_before_its_review", a_command_can_start_before_its_review),
+    ("a_command_waits_for_the_whole_address", a_command_waits_for_the_whole_address),
     ("only_the_key_of_the_review_lets_a_program_answer", only_the_key_of_the_review_lets_a_program_answer),
     ("the_end_of_the_review_ends_the_wait", the_end_of_the_review_ends_the_wait),
     ("a_page_that_looks_after_the_end_sees_every_answer", a_page_that_looks_after_the_end_sees_every_answer),
@@ -445,6 +446,25 @@ fn a_command_can_start_before_its_review() {
     open.listens();
     open.ask("Why two?");
     assert_eq!(heard(waits)["question"]["number"], json!(1));
+}
+
+/// The address of a review can be written in place, and the watch of the folder
+/// does not see a file that only changes.
+fn a_command_waits_for_the_whole_address() {
+    let talk = Talk::new();
+    let folder = talk.folder();
+    write(&folder.join("process.json"), &json!({"client_pid": std::process::id(), "review_id": "r1"}).to_string());
+    write(&folder.join("state.json"), "{}");
+    let mut waits = spawn(&mut talk.answer(&[]));
+    std::thread::sleep(ONCE);
+    let address = folder.join("browser-url.txt");
+    for part in ["", "http://127.0.0.1/sh"] {
+        write(&address, part);
+        std::thread::sleep(ONCE);
+        assert!(waits.try_wait().unwrap().is_none(), "{part:?} is not the whole address");
+    }
+    write(&address, "http://127.0.0.1/shop/\n");
+    refused(&finish(waits, 5), "this review takes no questions");
 }
 
 fn only_the_key_of_the_review_lets_a_program_answer() {

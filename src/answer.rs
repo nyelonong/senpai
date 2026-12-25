@@ -43,6 +43,9 @@ struct Review {
 
 enum Phase {
     Starts,
+    /// The address is there, but not its last character. The watch of the folder
+    /// does not see the rest come.
+    Writes,
     Open,
     Over,
 }
@@ -83,8 +86,11 @@ impl Review {
         if self.state()?.get("state").is_some_and(|state| state.is_str("finished") || state.is_str("error")) {
             return Ok(Phase::Over);
         }
-        let address = fs::read_to_string(self.folder.join("browser-url.txt")).unwrap_or_default();
-        Ok(if address.trim().is_empty() { Phase::Starts } else { Phase::Open })
+        Ok(match fs::read_to_string(self.folder.join("browser-url.txt")) {
+            Ok(address) if address.ends_with('\n') => Phase::Open,
+            Ok(_) => Phase::Writes,
+            Err(_) => Phase::Starts,
+        })
     }
 
     fn wait_until_open(&self) -> Outcome<()> {
@@ -92,8 +98,13 @@ impl Review {
         let client = process.as_ref().and_then(|process| process.get("client_pid")).and_then(Value::as_int);
         let client = client.and_then(|pid| libc::pid_t::try_from(pid).ok()).filter(|pid| *pid > 0).ok_or("process.json names no review command")?;
         let watch = Watch::new(&[&self.folder], client).map_err(|error| failed("watch", &self.folder, &error))?;
-        while matches!(self.phase()?, Phase::Starts) && !watch.process_ended() {
-            match watch.wait(None) {
+        while !watch.process_ended() {
+            let most = match self.phase()? {
+                Phase::Starts => None,
+                Phase::Writes => Some(Duration::from_millis(100)),
+                Phase::Open | Phase::Over => break,
+            };
+            match watch.wait(most) {
                 Ok(Event::ProcessEnd) => break,
                 Err(error) if error.kind() != ErrorKind::Interrupted => return Err(failed("watch", &self.folder, &error)),
                 _ => {}

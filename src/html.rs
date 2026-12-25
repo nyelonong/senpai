@@ -1316,23 +1316,28 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
     }
 }
 
-/// `senpai answer` wakes when the name appears, so the file has its text by then.
+/// The address opens the review, so it goes only into a file that this process
+/// made. A folder that takes no new name gets it in the file that is there.
 pub(crate) fn publish_url(path: Option<&[u8]>, url: &str) {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
         return;
     };
     use std::os::unix::fs::OpenOptionsExt;
-    let write = |to: &std::path::Path| {
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(to)?;
-        file.write_all(format!("{url}\n").as_bytes())
+    let write = |to: &std::path::Path, how: &mut std::fs::OpenOptions| {
+        how.write(true).mode(0o600).open(to).and_then(|mut file| file.write_all(format!("{url}\n").as_bytes()))
     };
     let target = os::os_path(path);
+    let write_in_place = || write(target, std::fs::OpenOptions::new().create(true).truncate(true));
     let is_link_or_device = std::fs::symlink_metadata(target).is_ok_and(|found| !found.is_file());
     let written = if is_link_or_device {
-        write(target)
+        write_in_place()
     } else {
-        let staged = [path, b".part"].concat();
-        write(os::os_path(&staged)).and_then(|()| std::fs::rename(os::os_path(&staged), target))
+        let staged = [path, format!(".{}", os::uuid4_hex()).as_bytes()].concat();
+        let staged = os::os_path(&staged);
+        write(staged, std::fs::OpenOptions::new().create_new(true)).and_then(|()| std::fs::rename(staged, target)).or_else(|_| {
+            let _ = std::fs::remove_file(staged);
+            write_in_place()
+        })
     };
     if let Err(error) = written {
         crate::diag::write(&format!(
@@ -1575,6 +1580,41 @@ mod tests {
         std::os::unix::fs::symlink(&before, &path).unwrap();
         publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/cups/");
         assert_eq!(read(&before), "http://127.0.0.1/cups/\n", "a link or a device of a caller stays what it is");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_planted_file_or_link_never_gets_the_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let (path, planted, spied) = (folder.join("browser-url.txt"), folder.join("browser-url.txt.part"), folder.join("spied"));
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let plants: [&dyn Fn(); 2] = [&|| std::fs::write(&planted, "").unwrap(), &|| std::os::unix::fs::symlink(&spied, &planted).unwrap()];
+        for plant in plants {
+            std::fs::write(&spied, "").unwrap();
+            plant();
+            std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o666)).unwrap();
+            publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "http://127.0.0.1/shop/\n");
+            assert!(mode(&path) == 0o600 && std::fs::symlink_metadata(&path).unwrap().is_file());
+            assert_eq!(std::fs::read_to_string(&planted).unwrap() + &std::fs::read_to_string(&spied).unwrap(), "");
+            std::fs::remove_file(&planted).unwrap();
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_new_names_still_gets_the_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("browser-url.txt");
+        std::fs::write(&path, "a much longer address than the new one").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "http://127.0.0.1/shop/\n");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
