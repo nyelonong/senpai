@@ -136,12 +136,28 @@ function showNumber(link, number, isHot) {
   link.append(Object.assign(document.createElement("small"), {textContent: number, className: isHot ? "hot" : ""}));
 }
 
-const isNewPhone = added => Date.now() - new Date(added) < 86400000;
+const SEEN_PHONES = "senpai-seen-phones";
+const phoneKey = phone => JSON.stringify([phone.name, phone.added]);
+
+function seenPhones() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(SEEN_PHONES));
+    return Array.isArray(kept) ? kept : [];
+  } catch { return []; }
+}
+
+function seePhones(phones, marked) {
+  const seen = new Set(seenPhones().map(pair => JSON.stringify(pair)));
+  for (const phone of phones) if (!seen.has(phoneKey(phone))) marked.add(phoneKey(phone));
+  if (document.visibilityState !== "visible") return;
+  try { localStorage.setItem(SEEN_PHONES, JSON.stringify(phones.map(phone => [phone.name, phone.added]))); } catch {}
+}
 
 function showPhonesLink(link, phones) {
   link.hidden = !phones;
   if (!phones) return;
-  const fresh = (phones.added || []).filter(isNewPhone).length;
+  const seenTimes = new Set(seenPhones().map(pair => pair?.[1]));
+  const fresh = (phones.added || []).filter(added => !seenTimes.has(added)).length;
   showNumber(link, phones.damaged ? "Cannot be read" : fresh ? fresh + " new" : phones.added.length, phones.damaged || fresh > 0);
 }
 

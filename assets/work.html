@@ -1005,6 +1005,7 @@ function deviceTexts({device}, data) {
   return [device.model || device.kind || "Not known", [isSure && device.kind && !device.model ? "Model not known" : "", device.name || (isSure ? "Not found in Tailscale" : ""), device.browser].filter(Boolean).join(" · ")];
 }
 
+const markedPhones = new Set();
 const disconnecting = {name: "", asked: 0, isSent: false, failed: "", problem: ""};
 
 function changeDisconnecting(change, focused) {
@@ -1055,7 +1056,8 @@ function askRow(name, title) {
 function phoneRow(phone, data) {
   const [device, details] = deviceTexts(phone, data);
   const small = PHONE ? [device] : [device, usedText(phone.used)];
-  const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
+  const isNew = markedPhones.has(phoneKey(phone));
+  const title = [phone.name, isNew ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
   const ask = () => changeDisconnecting({name: phone.name, asked: Date.now(), failed: "", problem: ""}, "cancel " + phone.name);
@@ -1063,7 +1065,7 @@ function phoneRow(phone, data) {
   if (out) out.disabled = disconnecting.isSent;
   const deviceLine = el("div", "device", details);
   deviceLine.title = details;
-  return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
+  return el("tr", isNew || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
     el("td", "wide", device, deviceLine), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
     out && el("td", "", el("div", "choices", out)));
@@ -1103,8 +1105,10 @@ function drawPhones(moved = false) {
     toast(failed + " is disconnected.");
   }
   if (!PHONE && status === 200) followCard(data, moved);
+  if (status === 200) seePhones(data.phones, markedPhones);
   draw(app, status === 200 ? phonesView(data) : [el("div", "head", heading("Phones")), el("p", "none", data.error)], moved);
   if (!PHONE) holdNewCard();
+  if (works) showPhonesLink(document.querySelector(".rail>[data-place=phones]"), works.phones);
 }
 
 function showPhones(answer, hash, moved) {
@@ -1624,6 +1628,7 @@ async function load(hash, isOld) {
   const isScan = isRunning && !document.hidden && (moved || needsScan || !isScanFresh());
   if (isScan) needsScan = false;
   if (moved) read = {};
+  if (!isPhones) markedPhones.clear();
   if (here.place !== "documents") wantsDocuments = true;
   if (documents?.error && isStale(documents)) wantsDocuments = true;
   const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
@@ -1914,6 +1919,7 @@ isWide.addEventListener("change", () => refresh());
 addEventListener("hashchange", refresh);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
+  drawnPhones = "";
   lookAgain();
   refresh();
 });
