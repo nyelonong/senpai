@@ -129,7 +129,6 @@ impl Shop {
     }
 }
 
-/// The rows of the table: path, what it lists, where it was added, documents, places, what holds it, what is wrong.
 fn rows(list: &Value) -> Vec<Value> {
     let rows = list["sources"].as_array().unwrap().iter();
     rows.map(|row| json!([row["path"], row["only"], row["from"], row["documents"], row["places"], row["inside"], row["problem"]])).collect()
