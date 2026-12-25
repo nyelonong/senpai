@@ -3,14 +3,17 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::config::{parse_folder, Config, DocumentFolder};
 use crate::json::{self, Object, Value};
 use crate::work::{failed, Outcome};
-use crate::inbox;
+use crate::{inbox, os};
 
 const SAVED: &str = "folders.json";
+const LOCK: &str = "folders.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Unread {
     file: String,
@@ -102,6 +105,78 @@ fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<Listed> {
         }
     }
     listed
+}
+
+type Folder = DocumentFolder;
+
+/// `edit` gets the folders that a person added, those taken off, and those of
+/// the config, or `None` when the config cannot be read.
+fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Folder]>) -> Outcome<T>) -> Outcome<T> {
+    let home = inbox::ensure_home().map_err(|e| e.message())?;
+    let lock_path = home.join(LOCK);
+    let lock = os::lock(&lock_path, LOCK_WAIT).map_err(|e| failed("lock", &lock_path, &e))?;
+    let _lock = lock.ok_or("another page changes the folders; try again")?;
+    let ReadSaved { saved, damage } = read_saved();
+    let mut removed = match (saved.removed, damage) {
+        (Some(removed), None) => removed,
+        (_, damage) => return Err(damage.unwrap_or_default()),
+    };
+    let (mut added, config) = (saved.added, Config::folders().ok());
+    let before = (added.clone(), removed.clone());
+    let done = edit(&mut added, &mut removed, config.as_deref())?;
+    if (&added, &removed) != (&before.0, &before.1) {
+        let texts = |folders: &[Folder]| folders.iter().map(|folder| Value::from(folder.to_text())).collect::<Vec<_>>();
+        let lists = Object::new().with("added", texts(&added)).with("removed", texts(&removed));
+        os::write_atomic(&home.join(SAVED), json::dumps(&Value::Object(lists), json::COMPACT).as_bytes())?;
+    }
+    Ok(done)
+}
+
+/// The place of `folder` in the list of the page, for an undo.
+pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
+    change(|added, removed, config| {
+        let at = added.iter().position(|known| known == folder);
+        at.map(|at| added.remove(at));
+        if config.is_none_or(|config| config.contains(folder)) && !removed.contains(folder) {
+            removed.push(folder.clone());
+        }
+        Ok(at)
+    })
+}
+
+pub(super) fn undo(folder: Folder, at: Option<usize>) -> Outcome<()> {
+    change(|added, removed, config| {
+        let was_removed = removed.contains(&folder);
+        removed.retain(|known| *known != folder);
+        if config.is_some_and(|config| config.contains(&folder)) || added.contains(&folder) {
+            return Ok(());
+        }
+        if !was_removed {
+            refuse_outside_home(&folder.base)?;
+        }
+        added.insert(at.unwrap_or(added.len()).min(added.len()), folder);
+        Ok(())
+    })
+}
+
+const OUTSIDE_HOME: &str = "The page lists only folders in your home folder. For another one, write its path in config.yaml.";
+
+/// A link can lead out of the home folder, so the page lists no folder behind
+/// one. A folder that is gone is not refused.
+fn refuse_outside_home(folder: &Path) -> Outcome<()> {
+    let home = home_folder().ok_or(OUTSIDE_HOME)?;
+    let below = folder.strip_prefix(&home).map_err(|_| OUTSIDE_HOME)?;
+    let real_home = fs::canonicalize(&home).map_err(|e| failed("read", &home, &e))?;
+    match fs::canonicalize(folder) {
+        Ok(real) if real == real_home.join(below) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(failed("read", folder, &e)),
+        Ok(real) => Err(format!("{} is a link to {}. To list it, write its path in config.yaml.", folder.display(), real.display())),
+    }
+}
+
+pub(super) fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute())
 }
 
 pub(super) fn read() -> Folders {

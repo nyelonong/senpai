@@ -649,7 +649,7 @@ fn documents_come_from_the_folders_of_the_config() {
 fn without_folders_there_are_no_documents() {
     let page = Page::new();
     assert!(!get(&page.url).text().contains("data-place=\"documents\""));
-    assert_eq!(page.get("api/documents").status, 404);
+    assert_eq!(page.get("api/documents").json(), json!({"folders": [], "documents": [], "sources": [], "problems": [], "unread": []}));
     let sketch = page.desk.file("sketches/1.md");
     page.desk.ok(&["task", "add", "One"]);
     page.desk.sketch(1, "Sell cups.\n");
@@ -780,7 +780,7 @@ fn a_search_reads_only_what_a_document_opens() {
     let unread = search(&shelf, "zebra");
     assert!(unread["total"] == 0 && unread["problems"][0].as_str().unwrap().contains("config.yaml"), "{unread}");
     shelf.page.desk.configure("");
-    assert_eq!(shelf.page.get("api/search?q=zebra").status, 404);
+    assert_eq!(search(&shelf, "zebra")["total"], json!(0));
 }
 
 fn waiting_questions_are_counted() {

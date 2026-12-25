@@ -512,7 +512,7 @@ function documentsList() {
   const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
   return [
     el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
-      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : "Your folders have no Markdown file yet."),
+      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : "No folder yet"),
       ...folderNotes(list)),
     ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
     folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),
@@ -1437,11 +1437,14 @@ async function load(hash, isOld) {
 }
 
 let isReadingDocuments = false;
+let documentReads = 0;
 
-async function readDocuments() {
-  if (isReadingDocuments) return;
+async function readDocuments(hasChanged = false) {
+  if (isReadingDocuments && !hasChanged) return;
   isReadingDocuments = true;
+  const mine = ++documentReads;
   const answer = await ask("documents").catch(() => null);
+  if (mine !== documentReads) return;
   isReadingDocuments = false;
   if (route().place !== "documents") return;
   if (!answer) return showNotice(stopped);

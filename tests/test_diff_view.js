@@ -1872,7 +1872,7 @@ test('a path is traced step by step over the nodes that Mermaid drew', async () 
 function listPage() {
   const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
-    setAttribute(name, value) { this.attributes[name] = value; }});
+    setAttribute(name, value) { this.attributes[name] = value; }, addEventListener() {}});
   const context = vm.createContext({BASE: '/', PHONE: false, LOGOS: {}, Date, location: {hash: '#shop/1'},
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
@@ -2016,7 +2016,7 @@ const source = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only
 
 function foldersPage({sources, unread = [], documents = 3, phones = 0, isPhone = false}) {
   const context = listPage();
-  Object.assign(context, {PHONE: isPhone, works: {phones: phones ? {added: Array(phones).fill('2026-01-01T00:00:00Z')} : null}, location: {hash: '#/folders'}});
+  Object.assign(context, {PHONE: isPhone, HOLD_MS: 700, addEventListener() {}, works: {phones: phones ? {added: Array(phones).fill('2026-01-01T00:00:00Z')} : null}, location: {hash: '#/folders'}});
   const page = pageOf('work.html');
   const helpers = [/const capital = .*\n/, /function button\([\s\S]*?\n\}/, /function headCell\([\s\S]*?\n\}/].map(part => page.match(part)[0]).join('\n');
   vm.runInContext(helpers + pageOf('folders.js'), context);
@@ -2030,14 +2030,28 @@ test('the table of the folders says what each one lists, where it was added and 
   const page = foldersPage({phones: 2, documents: 1280, sources: [source('~/notes', {documents: 1184}), source('~/code', {only: 'docs', documents: 96, places: 8}),
     source('~/notes/suppliers', {from: 'page', documents: 22, inside: '~/notes'}), source('~/recipes', {problem: 'Not found'})]});
   const parts = page.foldersDetail().parts();
-  assert.match(textOf(parts[1]), /^Folders1,280 documents. Your 2 phones can read them too.$/);
-  assert.deepEqual(cellsIn(parts).map(([, ...cells]) => cells), [['Everything inside', 'config.yaml', '1,184'], ['Only docs folders in 8 places', 'config.yaml', '96'],
-    ['Already in ~/notes', 'This page', '22'], ['Not found', 'config.yaml', '']]);
-  assert.ok(!textOf({children: parts}).includes('**'));
+  assert.match(textOf(parts[2]), /^Folders1,280 documents. Your 2 phones can read them too.$/);
+  assert.deepEqual(cellsIn(parts).map(([, ...cells]) => cells), [['Everything inside', 'config.yaml', '1,184', 'Stop listing'], ['Only docs folders in 8 places', 'config.yaml', '96', 'Stop listing'],
+    ['Already in ~/notes', 'This page', '22', 'Stop listing'], ['Not found', 'config.yaml', '', 'Stop listing']]);
+  assert.ok(!textOf({children: parts.filter(Boolean)}).includes('**'));
   assert.deepEqual(plain(page.folderNotes({sources: [source('~/a', {problem: 'Not found'})], unread: [{file: 'config.yaml'}]}).map(textOf)), ['1 folder cannot be read', 'config.yaml cannot be read']);
+  const damaged = foldersPage({sources: [source('~/notes')], unread: [{file: 'folders.json', why: 'the file is damaged'}]}).foldersDetail().parts();
+  assert.ok(!textOf({children: damaged.filter(Boolean)}).includes('Stop listing'), 'a list that cannot be written has no button');
   const onPhone = foldersPage({isPhone: true, sources: [source('~/notes', {documents: 1})]}).foldersDetail().parts();
-  assert.match(textOf(onPhone[1]), /Change the folders on your computer\.$/);
+  assert.match(textOf(onPhone[2]), /Change the folders on your computer\.$/);
   assert.deepEqual(cellsIn(onPhone).map(([, ...cells]) => cells), [['Everything inside', '1']]);
+});
+
+test('a folder that stopped keeps its place until it is listed again, here or on another page', () => {
+  const [notes, code, handbook] = ['~/notes', '~/code', '~/handbook'].map(path => source(path));
+  const page = foldersPage({sources: [notes, code, handbook]});
+  const stop = (one, index, at) => vm.runInContext(`stoppedFolders.set('${one.folder}', {source: ${JSON.stringify(one)}, index: ${index}, at: ${at}})`, page);
+  const shownAt = (at, sources) => { vm.runInContext('documents.at = ' + at, page); return plain(page.folderRows(sources).map(row => (row.isStopped ? 'stopped ' : '') + row.path)); };
+  stop(code, 1, 10);
+  stop(notes, 0, 20);
+  assert.deepEqual(shownAt(5, [notes, code, handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook'], 'before the new list came');
+  assert.deepEqual(shownAt(30, [handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook']);
+  assert.deepEqual(shownAt(40, [code, handbook]), ['stopped ~/notes', '~/code', '~/handbook']);
 });
 
 const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');

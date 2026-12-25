@@ -8,7 +8,7 @@ use super::{find, home_names, is_only_in_cloud, open_real, title_in, Found, List
 use crate::html::Visitor;
 use crate::json::{Object, Value};
 use crate::keys;
-use crate::work_page::{seconds_since_1970, Refusal, MAX_TEXT_BYTES};
+use crate::work_page::{seconds_since_1970, MAX_TEXT_BYTES};
 
 const MIN_CHARS: usize = 2;
 const MAX_HITS: usize = 50;
@@ -165,9 +165,9 @@ fn look_at(query: &Query, path: &Path, home: &Path, visitor: Visitor, bytes: &mu
     Looked::Hit(Hit { place, changed, path: path.to_path_buf(), home: home.to_path_buf(), title: title_in(&text), excerpt })
 }
 
-pub(crate) fn search(asked: &str, visitor: Visitor) -> Result<Object, Refusal> {
+pub(crate) fn search(asked: &str, visitor: Visitor) -> Object {
     let _one = ONE_SEARCH_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let found = find()?;
+    let found = find();
     let (problems, Found { files, .. }) = (found.problems(), found);
     let (mut hits, mut unsearched, mut bytes) = (Vec::new(), 0usize, Vec::new());
     if let Some(query) = Query::new(asked) {
@@ -195,11 +195,11 @@ pub(crate) fn search(asked: &str, visitor: Visitor) -> Result<Object, Refusal> {
                 .with("text", text_or_null(&hit.excerpt)),
         )
     });
-    Ok(Object::new()
+    Object::new()
         .with("hits", shown.collect::<Vec<_>>())
         .with("total", hits.len())
         .with("unsearched", unsearched)
-        .with("problems", problems))
+        .with("problems", problems)
 }
 
 #[cfg(test)]

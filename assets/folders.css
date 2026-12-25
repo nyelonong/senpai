@@ -4,7 +4,14 @@
 .folders td{white-space:nowrap}
 .folders td:first-child{white-space:normal;overflow-wrap:anywhere}
 .folders .red{font-weight:400}
-@container (max-width:760px){.folders td:first-child{width:100%}}
+.folders tr.off td{color:var(--muted);font-weight:400}
+.programs.folders tr.off .choices button{background:var(--surface);color:var(--fg)}
+.programs.folders tbody tr.off td{background:var(--sunken)}
+.programs.folders .slim{display:none}
+@container (max-width:760px){
+  .folders td:first-child{width:100%}
+  .programs.folders .slim{display:table-cell}
+}
 @media (max-width:820px){
   .top.keeps{align-items:center}
   .top.keeps button{display:inline-block;min-height:40px;padding:4px 16px}

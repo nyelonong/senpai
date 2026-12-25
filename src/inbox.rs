@@ -1654,6 +1654,10 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
             Ok(body) => phone_page::serve_remove(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
+        (tiny_http::Method::Post, ["api", "folders", action]) => match read_answer(&mut request) {
+            Ok(body) => documents::serve_change(request, action, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
         _ => serve_pages(service, request, parts, "/", Visitor::Computer),
     }
 }
@@ -1681,11 +1685,11 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
         (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
-        (tiny_http::Method::Get, ["api", "documents"]) => work_page::reply_text(request, documents::list(visitor)),
+        (tiny_http::Method::Get, ["api", "documents"]) => html::respond_json(request, documents::list(visitor)),
         (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
         (tiny_http::Method::Get, ["api", "search"]) => {
             let words = html::query_value(&html::split_target(request.url()).1, "q").unwrap_or_default();
-            work_page::reply_text(request, documents::search(&words, visitor));
+            html::respond_json(request, documents::search(&words, visitor));
         }
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {

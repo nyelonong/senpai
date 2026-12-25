@@ -15,8 +15,10 @@ use crate::work::failed;
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
+mod changes;
 mod folders;
 mod search;
+pub(crate) use changes::serve_change;
 use folders::{Folders, Listed as ListedFolder, Unread};
 pub(crate) use search::search;
 
@@ -260,8 +262,7 @@ impl Source {
 }
 
 fn from_home(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+    match folders::home_folder().and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
         Some(below) if below.as_os_str().is_empty() => "~".into(),
         Some(below) => format!("~/{}", below.display()),
         None => path.display().to_string(),
@@ -330,14 +331,11 @@ fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSe
     source
 }
 
-fn find() -> Result<Found, Refusal> {
+fn find() -> Found {
     let Folders { listed, unread } = folders::read();
-    if listed.is_empty() && unread.is_empty() {
-        return Err((404, "The config lists no `folders` with documents.".into()));
-    }
     let (mut files, mut known) = (Vec::new(), HashSet::new());
     let sources = listed.into_iter().map(|folder| read_source(folder, &mut files, &mut known)).collect();
-    Ok(Found { files, sources, unread })
+    Found { files, sources, unread }
 }
 
 fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
@@ -349,8 +347,8 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
     homes.iter().map(|home| (*home, name_of(home))).collect()
 }
 
-pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
-    let mut found = find()?;
+pub(crate) fn list(visitor: Visitor) -> Object {
+    let mut found = find();
     let problems = found.problems();
     let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
@@ -369,7 +367,7 @@ pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>()))
+    Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
