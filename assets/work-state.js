@@ -49,14 +49,14 @@ function programFacts(work) {
   return [...rows.values()];
 }
 
-function stopText(agent, work) {
+function toldText(agent, work) {
   if (agent.told) return "Told to stop";
   if (!agent.can_be_told) return "Tell it to stop";
   return work.state === "active" ? "senpai tells it to stop" : "Not told yet";
 }
 
 function toldRow(agent, work) {
-  const text = el("span", "", el("span", agent.told ? "" : "red", stopText(agent, work)), " · " + agent.project + " · " + agent.agent);
+  const text = el("span", "", el("span", agent.told ? "" : "red", toldText(agent, work)), " · " + agent.project + " · " + agent.agent);
   const row = askingRow(agent, "#");
   return listRow({...row, name: row.title, end: age(agent.minutes), mark: logo(agent.agent), sub: text});
 }
@@ -67,7 +67,7 @@ function stateFacts(work, to) {
   const mine = work.tasks.filter(task => task.group === "you").map(task => task.name);
   const unread = work.tasks.filter(isUnread).map(task => task.name);
   return facts([
-    ...openAgents(works.agents, work).map(agent => fact(agent.agent + ({working: " works on it", asking: " waits for you"}[agent.state] || " has it open"), stopText(agent, work))),
+    ...openAgents(works.agents, work).map(agent => fact(agent.agent + ({working: " works on it", asking: " waits for you"}[agent.state] || " has it open"), toldText(agent, work))),
     mine.length ? fact(tasksWord(mine.length) + (mine.length === 1 ? " waits" : " wait") + " for you", andMore(mine)) : null,
     unread.length && to === "parked" ? fact("Your answer is not read yet", andMore(unread)) : null,
     ...programFacts(work),
