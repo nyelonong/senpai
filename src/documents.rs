@@ -442,10 +442,14 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
     homes.iter().map(|home| (*home, name_of(home))).collect()
 }
 
-pub(crate) fn list(visitor: Visitor, stopped_on_page: &[String]) -> Object {
+/// `stopped_on_page` is `None` for a visitor who may not learn which folders
+/// a person stopped.
+pub(crate) fn list(visitor: Visitor, stopped_on_page: Option<Vec<String>>) -> Object {
     let mut found = find();
-    let asked: Vec<DocumentFolder> = stopped_on_page.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok()).collect();
-    let stopped = found.stopped_values(&asked);
+    let stopped = stopped_on_page.map(|texts| {
+        let asked = texts.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok());
+        found.stopped_values(&asked.filter(|folder| folders::refuse_way_out_of_home(&folder.base).is_ok()).collect::<Vec<_>>())
+    });
     let problems = found.problems();
     let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
@@ -464,7 +468,11 @@ pub(crate) fn list(visitor: Visitor, stopped_on_page: &[String]) -> Object {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("stopped", stopped).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>())
+    let list = Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>());
+    match stopped {
+        Some(stopped) => list.with("stopped", stopped),
+        None => list,
+    }
 }
 
 #[cfg(test)]

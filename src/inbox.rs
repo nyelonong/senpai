@@ -1689,8 +1689,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get, ["api", "documents"]) => {
             let query = html::split_target(request.url()).1;
             let can_change_folders = visitor == Visitor::Computer && base_path == "/";
-            let stopped = if can_change_folders { html::query_values(&query, "stopped").collect() } else { Vec::new() };
-            html::respond_json(request, documents::list(visitor, &stopped));
+            let stopped = can_change_folders.then(|| html::query_values(&query, "stopped").collect());
+            html::respond_json(request, documents::list(visitor, stopped));
         }
         (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
         (tiny_http::Method::Get, ["api", "search"]) => {

@@ -32,6 +32,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("docs_folders_stay_a_choice_when_the_first_one_is_huge", docs_folders_stay_a_choice_when_the_first_one_is_huge),
     ("a_folder_that_is_saved_twice_stops_at_once", a_folder_that_is_saved_twice_stops_at_once),
     ("an_undo_brings_back_a_folder_that_is_gone_now", an_undo_brings_back_a_folder_that_is_gone_now),
+    ("nobody_else_learns_which_folder_stopped", nobody_else_learns_which_folder_stopped),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -432,7 +433,6 @@ fn a_stopped_folder_of_the_config_can_be_listed_again() {
     write(&shop.person().join("code/till/plans/c.md"), "# Plan\n");
     let disk = disk.to_str().unwrap();
     desk.configure(&format!("folders: [{disk}, ~/.notes, ~/code/**/plans, ~/gone]\n"));
-    let phone = shop.phones.add("pocket");
     let keys = [disk.to_string(), shop.full(".notes"), shop.full("code/**/plans"), shop.full("gone")];
     for key in &keys {
         assert_eq!(shop.post("stop", json!({"folder": key})).status, 200, "{key}");
@@ -441,7 +441,6 @@ fn a_stopped_folder_of_the_config_can_be_listed_again() {
     let list = shop.list();
     let row = |path: &str, only: Value, is_gone: bool| json!([path, only, is_gone, null, null]);
     assert_eq!(stopped(&list), [row(disk, json!(null), false), row("~/.notes", json!(null), false), row("~/code", json!("plans"), false), row("~/gone", json!(null), true)]);
-    assert_eq!(stopped(&shop.phones.get(&phone, "/api/documents").json()), stopped(&list));
     assert_eq!(list["problems"], json!([]), "a stopped folder is no problem");
     for key in keys {
         let folder = list["stopped"].as_array().unwrap().iter().find(|row| row["folder"] == json!(key)).unwrap()["folder"].clone();
@@ -499,10 +498,12 @@ fn a_stopped_folder_says_who_still_lists_its_documents() {
     let query = format!("/api/documents?stopped={}", shop.full("handbook/staff"));
     assert_eq!(stopped(&shop.get(&query).json()), [json!(["~/handbook/staff", null, false, "~/handbook", true])]);
     assert_eq!(stopped(&shop.get(&format!("/api/documents?stopped={}", shop.full("handbook"))).json()), Vec::<Value>::new(), "it is listed");
-    let phone = shop.phones.add("pocket");
-    assert_eq!(stopped(&shop.phones.get(&phone, &query).json()), Vec::<Value>::new(), "a phone cannot ask about a folder");
-    let inbox = shop.phones.service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
-    assert_eq!(stopped(&get(&format!("{inbox}{}", &query[1..])).json()), Vec::<Value>::new(), "nor can an address with a token");
+    let outside = shop.phones.service.desk.tmp.path().join("outside");
+    std::os::unix::fs::symlink(shop.phones.service.desk.tmp.path(), shop.person().join("way-out")).unwrap();
+    for asked in [outside.display().to_string(), "/var/root".into(), shop.full("way-out/outside"), shop.full("way-out")] {
+        assert_eq!(stopped(&shop.get(&format!("/api/documents?stopped={asked}")).json()), Vec::<Value>::new(), "{asked}");
+    }
+    assert_eq!(stopped(&shop.get(&format!("/api/documents?stopped={}", shop.full("lost"))).json())[0][2], json!(true));
 }
 
 fn a_damaged_config_lets_nothing_in_through_stop_and_undo() {
@@ -578,6 +579,19 @@ fn an_undo_brings_back_a_folder_that_is_gone_now() {
     std::fs::remove_file(person.join("handbook")).unwrap();
     assert_eq!(shop.undo("handbook", json!(0)).status, 200);
     assert_eq!(shop.paths(), ["~/handbook", "~/old", "~/notes"]);
+}
+
+fn nobody_else_learns_which_folder_stopped() {
+    let shop = Shop::everyday();
+    let phone = shop.phones.add("pocket");
+    shop.stop("notes");
+    let query = format!("/api/documents?stopped={}", shop.full("handbook"));
+    assert_eq!(stopped(&shop.get(&query).json()).len(), 2);
+    let inbox = shop.phones.service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
+    for answer in [shop.phones.get(&phone, "/api/documents"), shop.phones.get(&phone, &query), get(&format!("{inbox}{}", &query[1..]))] {
+        assert_eq!(answer.status, 200);
+        assert!(answer.json().get("stopped").is_none() && !answer.text().contains("/notes") && !answer.text().contains("/handbook"), "{}", answer.text());
+    }
 }
 
 fn the_count_and_the_list_agree_about_linked_worktrees() {

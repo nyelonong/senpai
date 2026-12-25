@@ -2088,9 +2088,9 @@ test('a stopped folder says what is true, and can be listed again later', () => 
   const beforeReading = foldersPage({sources: [], stopped: []});
   vm.runInContext(`stoppedFolders.set('x', {source: ${JSON.stringify(source('~/code'))}, index: 0, place: 0, at: 9}); documents.at = 5`, beforeReading);
   assert.equal(cellsIn(beforeReading.foldersDetail().parts())[0][1], 'Stopped on this page', 'until the service said who still lists it');
-  const onPhone = foldersPage({...list, isPhone: true}).foldersDetail().parts();
-  assert.ok(!textOf({children: onPhone.filter(Boolean)}).includes('List again'));
-  assert.match(textOf({children: onPhone.filter(Boolean)}), /~\/.notesStopped on this page/);
+  const onPhone = foldersPage({sources: list.sources, isPhone: true});
+  vm.runInContext('delete documents.list.stopped', onPhone);
+  assert.deepEqual(cellsIn(onPhone.foldersDetail().parts()).map(row => row.at(-1)), ['0'], 'a phone does not learn what stopped');
 });
 
 test('List again does not promise a folder that the damaged config hides', async () => {

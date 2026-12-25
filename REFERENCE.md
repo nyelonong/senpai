@@ -546,7 +546,7 @@ folders:
   it has more than one folder `docs`, **Only `docs` folders**. You see the number of documents before you
   add. The count stops after 5,000 documents or 4 seconds: such a list opens slowly.
 - **Stop listing** changes only the list. No file is touched, and **Undo** puts the folder back. A folder
-  of the config stays in the table, with **List again**. When another listed folder has the same
+  of the config stays in the table on this computer, with **List again**; a phone does not show it. When another listed folder has the same
   documents, the row names it, because the page and your phones still show them.
 - The page keeps its changes in `folders.json` in the senpai folder: the folders that you added, and
   those of the config that you stopped. A path in your home folder starts with `~` there. The page never writes `config.yaml`, so a stopped folder is still in

@@ -512,7 +512,7 @@ function documentsList() {
   const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
   return [
     el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
-      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : list.stopped.length ? "No folder is listed" : PHONE ? "No folder yet. Add one on your computer." : "No folder yet"),
+      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : list.stopped?.length ? "No folder is listed" : PHONE ? "No folder yet. Add one on your computer." : "No folder yet"),
       ...folderNotes(list)),
     ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
     folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),

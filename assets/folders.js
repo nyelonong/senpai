@@ -46,7 +46,7 @@ const canChange = ({unread}) => isAtFixedAddress && !PHONE && !unread.some(({fil
 
 const stoppedQuery = () => [...stoppedFolders.keys()].map((name, i) => (i ? "&" : "?") + "stopped=" + encodeURIComponent(name)).join("");
 
-function folderRows({sources, stopped: known}) {
+function folderRows({sources, stopped: known = []}) {
   for (const [name, stopped] of stoppedFolders) if (documents.at > stopped.at && sources.some(source => source.folder === name)) stoppedFolders.delete(name);
   const isBefore = ({folder}) => !stoppedFolders.has(folder);
   const rows = [...sources.filter(isBefore), ...known.filter(isBefore).map(row => ({...row, isStopped: true}))];
@@ -114,7 +114,7 @@ function stoppedText({still, isGone, isReadAgain, canUndo}) {
 function stoppedRow(source, isChanging) {
   const said = stoppedText(source);
   const cell = el("td", "wide", said);
-  cell.colSpan = PHONE ? 2 : 3;
+  cell.colSpan = 3;
   return el("tr", "off", el("td", "", nameOf(source), el("small", "", said)), cell, el("td", "slim"),
     isChanging ? el("td", "", el("div", "choices", undoButton(source))) : null);
 }
