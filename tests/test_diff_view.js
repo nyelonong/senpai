@@ -1119,6 +1119,73 @@ test('a phone page that stays open gets the Documents link with the first folder
   assert.deepEqual([isHidden({documents: false}), isHidden({documents: true}), isHidden({}), isHidden({documents: false})], [true, false, false, true]);
 });
 
+function phonesPage(storage = new Map(), more = {}) {
+  const document = {visibilityState: 'visible', createElement: () => ({})};
+  const localStorage = {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)};
+  const context = vm.createContext({document, localStorage, ...more});
+  vm.runInContext(pageOf('rail.js'), context);
+  const menu = (...phones) => {
+    let number;
+    context.showPhonesLink({querySelector: () => null, append: small => { number = small.textContent; }}, {added: phones.map(phone => phone.added)});
+    return number;
+  };
+  const visit = () => {
+    const marked = new Set();
+    return (...phones) => {
+      context.seePhones(phones, marked);
+      return phones.filter(phone => marked.has(vm.runInContext('phoneKey', context)(phone))).map(phone => phone.name);
+    };
+  };
+  return {document, storage, menu, visit};
+}
+const laptop = {name: 'shop', added: '2020-01-02T03:04:05Z'};
+const tablet = {name: 'counter', added: '2020-02-03T04:05:06Z'};
+
+test('an unseen phone is new however long ago it was added', () => {
+  const page = phonesPage();
+  assert.equal(page.menu(laptop, tablet), '2 new');
+  assert.deepEqual(page.visit()(laptop, tablet), ['shop', 'counter']);
+});
+
+test('a seen phone keeps its mark for that visit only, and the menu counts it at once', () => {
+  const page = phonesPage();
+  const stay = page.visit();
+  stay(laptop);
+  assert.equal(page.menu(laptop), 1);
+  assert.deepEqual(stay(laptop), ['shop']);
+  assert.deepEqual(stay(laptop, tablet), ['shop', 'counter']);
+  assert.deepEqual(page.visit()(laptop, tablet), []);
+});
+
+test('a phone that is added again under the same name is new again, and gone phones are dropped', () => {
+  const page = phonesPage();
+  page.visit()(laptop, tablet);
+  const again = {name: laptop.name, added: '2020-03-04T05:06:07Z'};
+  assert.equal(page.menu(again, tablet), '1 new');
+  assert.deepEqual(page.visit()(again), ['shop']);
+  assert.deepEqual(JSON.parse([...page.storage.values()][0]), [[again.name, again.added]]);
+});
+
+test('the mark stays when the storage cannot be read', () => {
+  const refuse = () => { throw new Error('SecurityError'); };
+  for (const page of [phonesPage(new Map(), {localStorage: {getItem: refuse, setItem: refuse}}),
+    phonesPage(new Map([['senpai-seen-phones', 'not json']]), {localStorage: {getItem: () => '{"a":1}', setItem: refuse}})]) {
+    assert.deepEqual(page.visit()(laptop), ['shop']);
+    assert.deepEqual(page.visit()(laptop), ['shop']);
+    assert.equal(page.menu(laptop), '1 new');
+  }
+});
+
+test('a hidden page has not shown a phone', () => {
+  const page = phonesPage();
+  page.document.visibilityState = 'hidden';
+  assert.deepEqual(page.visit()(laptop), ['shop']);
+  assert.equal(page.menu(laptop), '1 new');
+  page.document.visibilityState = 'visible';
+  page.visit()(laptop);
+  assert.equal(page.menu(laptop), 1);
+});
+
 test('the page of the computer sends as before', async () => {
   const {calls, post} = sender({});
   await post('api/answer', '{}', {credentials: 'omit'});
@@ -1507,7 +1574,7 @@ function fakeShopPage(hash, isWide = true) {
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
     list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
-    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readingOf: async () => undefined, hasOtherLinks: () => false,
+    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readingOf: async () => undefined, hasOtherLinks: () => false, markedPhones: new Set(),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
     showPlaces() {}, mark() {}, draw() {}, hasDraft: () => false, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
