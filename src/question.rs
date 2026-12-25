@@ -36,7 +36,6 @@ pub(crate) struct Answer {
     read: Option<Read>,
     /// The words that the person saw, because the task and its next question replace them.
     question: Value,
-    /// `Question::asked_key` of that question.
     asked: String,
 }
 

@@ -1,5 +1,3 @@
-//! Sleeps until something in a folder changes or a process ends. The system wakes the process, so waiting costs no work.
-
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;

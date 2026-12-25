@@ -244,7 +244,6 @@ pub fn local_minute(seconds: u64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", time.tm_year + 1900, time.tm_mon + 1, time.tm_mday, time.tm_hour, time.tm_min)
 }
 
-/// Reads the text of `local_minute`. None for a minute that the clock here never shows.
 pub fn parse_local_minute(text: &str) -> Option<u64> {
     let mut numbers = text.split(['-', ' ', ':']).map(|part| part.parse::<libc::c_int>().ok());
     let mut next = || numbers.next().flatten();
