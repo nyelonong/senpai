@@ -381,8 +381,6 @@ fn tailscale_json(args: &[&str]) -> Result<Value> {
     json::loads_str(&tailscale(args)?).map_err(|_| other(format!("tailscale {} did not print JSON", args.join(" "))))
 }
 
-/// What a person must repair before phones can have an address. The page has a
-/// screen of its own for each kind but `other`.
 struct Trouble {
     kind: &'static str,
     error: Error,
@@ -570,7 +568,6 @@ fn port_from(typed: &str) -> Result<u16> {
     typed.parse().ok().filter(|port| *port > 0).ok_or_else(|| other("the port must be a number from 1 to 65535"))
 }
 
-/// Finds what stops a setup, before the setup changes anything.
 fn plan(list: Option<&Phones>, port: Option<u16>) -> Checked<Host> {
     let port = list.map(|list| list.host.port).or(port).unwrap_or(HTTPS_PORT);
     let host = Host { name: network_name()?, port };
@@ -595,9 +592,7 @@ fn plan(list: Option<&Phones>, port: Option<u16>) -> Checked<Host> {
     Ok(host)
 }
 
-/// The caller holds the lock of the setup. A first setup that fails is taken
-/// back.
-fn set_up<T>(home: &Path, port: Option<u16>, then: impl FnOnce() -> Result<T>) -> Result<(Host, T)> {
+fn set_up<T>(_no_other_setup: &std::fs::File, home: &Path, port: Option<u16>, then: impl FnOnce() -> Result<T>) -> Result<(Host, T)> {
     let host = plan(Phones::read(home)?.as_ref(), port)?;
     let is_first = change(home, |list| match list {
         Some(_) => Ok(false),
@@ -613,11 +608,10 @@ fn set_up<T>(home: &Path, port: Option<u16>, then: impl FnOnce() -> Result<T>) -
     Ok((host, done))
 }
 
-/// The page starts this in a process of its own, because the setup restarts
-/// the service of the page.
+/// The setup restarts the service, so this never runs inside it.
 fn turn_on(port: Option<u16>) -> Result<()> {
     let home = inbox::ensure_home()?;
-    let done = lock_setup(&home).and_then(|_no_other_setup| set_up(&home, port, || Ok(())));
+    let done = lock_setup(&home).and_then(|no_other_setup| set_up(&no_other_setup, &home, port, || Ok(())));
     let error = done.as_ref().err().map(Error::message);
     inbox::request_in_time(Object::new().with("op", phone_setup::REPORT_OP).with("error", error))?;
     done.map(drop)
@@ -655,7 +649,7 @@ fn check_setup(port: Option<u16>) -> Result<()> {
 
 fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     let home = inbox::ensure_home()?;
-    let _no_other_setup = lock_setup(&home)?;
+    let no_other_setup = lock_setup(&home)?;
     let list = Phones::read(&home)?;
     if let Some(list) = &list {
         refuse_used_name(list, name)?;
@@ -666,7 +660,7 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
             )));
         }
     }
-    let (host, code) = set_up(&home, port, || request_code(name))?;
+    let (host, code) = set_up(&no_other_setup, &home, port, || request_code(name))?;
     let page = format!("{}/", host.origin());
     diag::write(&format!(
         "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there, tap I have a code and type {code}. The code works once, for {CODE_MINUTES} minutes\n"

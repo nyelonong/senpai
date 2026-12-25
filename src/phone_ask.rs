@@ -1,7 +1,3 @@
-//! A phone asks to come in, and it is in only after a click on Allow in the
-//! signed-in browser of the computer. The requests live in memory, so a restart
-//! refuses all of them.
-
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -77,8 +73,6 @@ impl Card {
         self.asks.iter().filter_map(|ask| Some((ask, ask.number()?)))
     }
 
-    /// A number is used once for each card, so a request that replaces another
-    /// one never shows the number that the person already compared.
     fn new_number(&mut self) -> u8 {
         let is_new = |number: &u8| (10..100).contains(number) && !self.used_numbers.contains(number);
         let number = std::iter::repeat_with(|| os::random_bytes(16)).flatten().map(|byte| byte & 127).find(is_new).expect("fewer requests than numbers");
@@ -158,8 +152,7 @@ impl Asks {
         }
     }
 
-    /// Holds the requests until `add` wrote the phone, so a second click finds
-    /// none, and a request that failed to come in still waits.
+    /// Holds the requests until `add` wrote the phone, so a double click finds none.
     fn allow(&self, now: Moment, id: &str, add: impl FnOnce(&str, &Passkey) -> Result<(), (u16, String)>) -> Result<(), (u16, String)> {
         let mut card = self.lock();
         let found = card.as_mut().filter(|card| card.is_open(now)).and_then(|card| {
@@ -184,7 +177,6 @@ impl Asks {
         Ok(())
     }
 
-    /// The page that shows the card asks for it, and the card ends without that.
     pub(crate) fn value(&self, now: Moment, about: impl Fn(&Caller) -> Object) -> Option<Object> {
         let mut card = self.lock();
         let card = card.as_mut().filter(|card| card.is_open(now))?;
@@ -209,8 +201,8 @@ fn answer(request: tiny_http::Request, done: Result<(), (u16, String)>) {
     }
 }
 
-/// The nonce stays one for the whole card: a page of another site cannot read
-/// it, and a list of nonces would be a thing that a phone can fill.
+/// One nonce for the whole card: a page of another site cannot read it, and a
+/// phone could fill a list of nonces.
 pub(crate) fn serve_start(asks: &Asks, request: tiny_http::Request) {
     match asks.nonce(Moment::now()) {
         Some(nonce) => html::respond_json(request, Object::new().with("nonce", nonce)),
@@ -218,7 +210,6 @@ pub(crate) fn serve_start(asks: &Asks, request: tiny_http::Request) {
     }
 }
 
-/// A phone that opens the page again while it asks sees its number again.
 pub(crate) fn serve_page(asks: &Asks, request: tiny_http::Request) {
     let page = match asks.standing(phone::key_of(&request).as_deref(), Moment::now()) {
         Standing::Waiting(number) => AddPage::Waiting(number),

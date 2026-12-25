@@ -23,7 +23,6 @@ const ASK: &str = "/phone/ask";
 const POCKET: &str = "100.64.0.7";
 const TABLET: &str = "100.64.0.8";
 
-/// A service with an address for phones, and the browser of the computer.
 struct Shop {
     phones: Phones,
     key: String,

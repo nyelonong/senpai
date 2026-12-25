@@ -8,7 +8,6 @@ const isAddingPhone = () => newPhone.stage === "wait" || isTurningOn();
 
 const cardKey = card => (card?.asks || []).map(ask => ask.id).join(" ");
 
-// The card of the service can end without a click here.
 function followCard(data, moved) {
   if (moved) newPhone.problem = "";
   if (moved && ["ended", "setup"].includes(newPhone.stage)) newPhone.stage = "";
@@ -25,7 +24,6 @@ function followCard(data, moved) {
   if (drawn !== newPhone.drawn) Object.assign(newPhone, {drawn, changed: Date.now(), problem: ""});
 }
 
-// A redraw would take the cursor out of the name that the person types.
 function isNamingPhone({status, body}) {
   return Boolean(document.activeElement?.closest?.(".adding label")) && status === 200 && newPhone.drawn === "wait " + cardKey(JSON.parse(body).card);
 }
@@ -60,7 +58,6 @@ const openCard = (port = newPhone.port) => {
   return clickCard("open", {port});
 };
 
-// While the service restarts, no answer comes that could end this.
 function startTurningOn() {
   newPhone.stage = "turning";
   const started = newPhone.started = Date.now();

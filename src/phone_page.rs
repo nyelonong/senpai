@@ -25,7 +25,6 @@ pub(crate) const TAILSCALE_ENV: &str = "SENPAI_TAILSCALE";
 /// The system starts the service without the `PATH` of the person.
 const TAILSCALE_FOLDERS: [&str; 3] = ["/usr/local/bin", "/opt/homebrew/bin", "/Applications/Tailscale.app/Contents/MacOS"];
 const LOOK_EVERY: Duration = Duration::from_secs(30);
-/// A person waits for this answer: they turn Tailscale on, on their phone.
 const LOOK_EVERY_FOR_NEW_PHONE: Duration = Duration::from_secs(9);
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
 const LOOK_WAIT: Duration = Duration::from_millis(300);
@@ -40,7 +39,6 @@ struct Visit {
     agent: String,
 }
 
-/// What Tailscale says about a request, and what its browser says.
 pub(crate) struct Caller {
     pub(crate) ip: Option<IpAddr>,
     agent: String,
@@ -294,8 +292,6 @@ fn tailscale_program() -> Option<PathBuf> {
     }
 }
 
-/// Makes `tailscale` the first one in the `PATH` of `command`, or says that
-/// there is none.
 pub(crate) fn give_tailscale(command: &mut Command) -> bool {
     let Some(program) = tailscale_program() else { return false };
     let own = program.parent().map(Path::to_path_buf);

@@ -1,6 +1,3 @@
-//! The setup of the address for phones from the page. The setup restarts the
-//! service, so a process of its own runs it and reports to the service after it.
-
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Mutex;
@@ -14,8 +11,6 @@ use crate::{html, inbox, phone_page};
 const CHECK_LIMIT: Duration = Duration::from_secs(8);
 pub(crate) const REPORT_OP: &str = "phone-setup";
 
-/// The last report of a setup. It is only for the eye: the page checks again
-/// before it waits for a phone.
 #[derive(Default)]
 pub(crate) struct Setup(Mutex<Option<Object>>);
 
@@ -38,8 +33,7 @@ fn trouble(kind: &str, text: &str) -> Object {
     Object::new().with("trouble", kind).with("text", text)
 }
 
-/// The commands of Tailscale can hang, and `senpai phone` runs them without a
-/// limit, so a process that can be ended looks for the service.
+/// The commands of Tailscale can hang, and only a process can be ended.
 fn check(port: Option<u16>) -> Object {
     let Ok(exe) = std::env::current_exe() else { return trouble("other", "senpai did not find its own program.") };
     let mut command = Command::new(exe);
@@ -59,7 +53,6 @@ fn check(port: Option<u16>) -> Object {
     }
 }
 
-/// Reads the port that the person chose, and nothing for the usual one.
 fn wanted_port(body: &[u8]) -> Result<Option<u16>, ()> {
     let sent = std::str::from_utf8(body).ok().and_then(|body| json::loads_str(body).ok()).ok_or(())?;
     match sent.as_object().ok_or(())?.get("port") {
@@ -78,8 +71,6 @@ pub(crate) struct Computer<'a> {
 }
 
 impl Computer<'_> {
-    /// The service gets the door for phones only by a restart, and a restart
-    /// would end what waits.
     fn is_busy(&self) -> bool {
         !self.has_door && self.waiting > 0
     }
