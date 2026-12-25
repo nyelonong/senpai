@@ -76,8 +76,9 @@ same, and `url` only signs a browser in, once. `senpai address` sets such an add
 It adds a service to the user's system, so run it only when the user asks for it.
 `senpai phone add` lets a phone look at the page through Tailscale, and prints an address and a
 code for the user to type there. Run it only when the user asks for it: it shows their work on
-one more device. With Face ID on, the user can also decide and answer there, and your command gets
-that answer like any other.
+one more device. When it says to choose another port with `--port`, let the user choose a free one,
+and run it with `--port PORT`; do not end the other page. With Face ID on, the user can also
+decide and answer there, and your command gets that answer like any other.
 
 # Sessions
 

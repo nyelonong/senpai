@@ -16,6 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_removed_while_it_adds_face_id_gets_none", a_phone_removed_while_it_adds_face_id_gets_none),
     ("an_approval_of_a_changed_document_does_not_count", an_approval_of_a_changed_document_does_not_count),
     ("face_id_is_added_only_with_a_code", face_id_is_added_only_with_a_code),
+    ("face_id_works_only_from_its_own_port", face_id_works_only_from_its_own_port),
     ("a_cookie_without_the_code_cannot_add_face_id", a_cookie_without_the_code_cannot_add_face_id),
     ("a_damaged_face_id_lets_nobody_in", a_damaged_face_id_lets_nobody_in),
     ("a_phone_with_face_id_cannot_close_a_review", a_phone_with_face_id_cannot_close_a_review),
@@ -53,6 +54,10 @@ impl Answer {
         Self { host: HOST.into(), origin: format!("https://{HOST}"), kind: "webauthn.get", flags: PRESENT | VERIFIED, cross_origin: false }
     }
 
+    fn from(phones: &Phones) -> Self {
+        Self { origin: format!("https://{}", phones.host), ..Self::good() }
+    }
+
     fn client(&self, nonce: &str, path: &str, body: &str) -> Vec<u8> {
         let challenge = Sha256::digest(format!("{nonce}\n{path}\n{body}"));
         json!({"type": self.kind, "challenge": base64url(&challenge), "origin": self.origin, "crossOrigin": self.cross_origin}).to_string().into_bytes()
@@ -77,8 +82,12 @@ fn new_key(seed: u8) -> SigningKey {
 }
 
 fn new_passkey(key: &SigningKey, nonce: &str, code: &str) -> String {
+    new_passkey_from(Answer::good(), key, nonce, code)
+}
+
+fn new_passkey_from(answer: Answer, key: &SigningKey, nonce: &str, code: &str) -> String {
     let point = key.verifying_key().to_encoded_point(false);
-    let client = Answer { kind: "webauthn.create", ..Answer::good() }.client(nonce, "/phone/passkey", "");
+    let client = Answer { kind: "webauthn.create", ..answer }.client(nonce, "/phone/passkey", "");
     json!({"id": "c0ffee", "key": format!("{SPKI_P256}{}", hex(point.as_bytes())), "client": hex(&client), "code": code}).to_string()
 }
 
@@ -86,7 +95,7 @@ impl FaceId {
     fn add(phones: &Phones, name: &str, seed: u8) -> Self {
         let (cookie, code) = phones.add_with_code(name);
         let phone = Self { cookie, key: new_key(seed) };
-        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey(&phone.key, &phone.nonce(phones), &code));
+        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), &code));
         assert_eq!(answer.status, 204, "{}", answer.text());
         phone
     }
@@ -102,12 +111,12 @@ impl FaceId {
     }
 
     fn send_slowly(&self, phones: &Phones, path: &str, body: &str, proof: &str, before_body: impl FnOnce()) -> Response {
-        let headers = [("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), ("Senpai-Passkey", proof)];
+        let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), ("Senpai-Passkey", proof)];
         phones.call_slowly(&headers, "POST", path, body, before_body)
     }
 
     fn act(&self, phones: &Phones, path: &str, body: &str) -> Response {
-        let proof = Answer::good().sign(&self.key, &self.nonce(phones), path, body);
+        let proof = Answer::from(phones).sign(&self.key, &self.nonce(phones), path, body);
         self.send(phones, path, body, &proof)
     }
 }
@@ -286,6 +295,29 @@ fn face_id_is_added_only_with_a_code() {
     assert!(phones.get(&late.cookie, "/").text().contains("<html lang=\"en\" data-phone>"), "it still looks");
     assert_eq!(phones.command(&["list"]).json()["phones"][1]["acts"], json!(false));
     phone.nonce(&phones);
+}
+
+fn face_id_works_only_from_its_own_port() {
+    let phones = Phones::at_port(8443);
+    let (cookie, code) = phones.add_with_code("pocket");
+    let phone = FaceId { cookie, key: new_key(7) };
+    let add = |answer| phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(answer, &phone.key, &phone.nonce(&phones), &code)).status;
+    let wrong = ["", ":443", ":8444", ":08443", ":8443/"].map(|port| Answer { origin: format!("https://{HOST}{port}"), ..Answer::good() });
+    for answer in &wrong {
+        assert_eq!(add(answer.clone()), 403, "{}", answer.origin);
+    }
+    assert_eq!(add(Answer::from(&phones)), 204);
+
+    let (mut review, path, _) = waiting_review(&phones);
+    let path = format!("{path}api/doc-decision");
+    for answer in wrong.into_iter().chain([Answer { host: phones.host.clone(), ..Answer::from(&phones) }]) {
+        let proof = answer.sign(&phone.key, &phone.nonce(&phones), &path, APPROVE);
+        assert_eq!(phone.send(&phones, &path, APPROVE, &proof).status, 403, "{} for {}", answer.origin, answer.host);
+    }
+    still_waits(&mut review);
+    let approved = phone.act(&phones, &path, APPROVE);
+    assert_eq!(approved.status, 204, "{}", approved.text());
+    assert_eq!(finish(review, 15).code, EXIT_OK);
 }
 
 fn a_cookie_without_the_code_cannot_add_face_id() {

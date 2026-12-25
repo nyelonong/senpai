@@ -16,8 +16,9 @@ const LOCK_FILE: &str = "phones.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const SETUP_LOCK_FILE: &str = "phones-setup.lock";
 const SETUP_LOCK_WAIT: Duration = Duration::from_secs(60);
+const HTTPS_PORT: u16 = 443;
 /// A browser takes a `__Host-` cookie only from a page with HTTPS, and sends it
-/// only to that one name.
+/// only to that one name, but to each of its ports.
 const COOKIE: &str = "__Host-senpai";
 const COOKIE_SECONDS: u32 = 400 * 24 * 60 * 60;
 const USER_HEADER: &str = "Tailscale-User-Login";
@@ -31,20 +32,24 @@ const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connec
 pub(crate) const NOT_ADDED: &str = "This phone is not added. Run `senpai phone add` on your computer, then open this page again.";
 pub(crate) const ONLY_LOOKS: &str = "This phone can only look. Decide on your computer, or remove this phone and add it again with Face ID.";
 
-const USAGE: &str = "usage: senpai phone add [NAME] | list | remove NAME | remove --all\n";
+const USAGE: &str = "usage: senpai phone add [NAME] [--port PORT] | list | remove NAME | remove --all\n";
 const HELP: &str = "
 Look at your work and decide from a phone, through your private Tailscale network.
 
   add [NAME]     print a code for one more phone; it works once, for 5 minutes
+    --port PORT  the port of the page, 1 to 65535 (default: 443, or the one in use)
   list           the phones, and which of them can decide
   remove NAME    end the access of one phone at once
   remove --all   end the access of every phone and take the setup back
 
 The first `add` needs `senpai address`, and Tailscale on this computer with HTTPS
 certificates turned on. It runs `tailscale serve`, so only devices in your own
-network reach the page. A phone can look at everything on the page. When you turn
-on Face ID or your fingerprint while you add it, it can also decide a review, answer
-a question and stop a program, and it asks for your face or finger each time.
+network reach the page. When another page has port 443, choose another port in the
+first `add`; it stays until `remove --all`.
+
+A phone can look at everything on the page. When you turn on Face ID or your
+fingerprint while you add it, it can also decide a review, answer a question and
+stop a program, and it asks for your face or finger each time.
 ";
 
 fn other(text: impl Into<String>) -> Error {
@@ -58,8 +63,44 @@ pub(crate) struct Phone {
     passkey: Option<Passkey>,
 }
 
+/// A browser writes the port in the origin and in the `Host` header, except
+/// 443, and never in the name that a passkey is for.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Host {
+    name: String,
+    port: u16,
+}
+
+impl Host {
+    fn parse(text: &str) -> Option<Self> {
+        let (name, port) = match text.split_once(':') {
+            Some((name, port)) => (name, port.parse().ok().filter(|port| *port > 0)?),
+            None => (text, HTTPS_PORT),
+        };
+        let host = Self { name: name.to_string(), port };
+        (!name.is_empty() && host.to_string() == text).then_some(host)
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn origin(&self) -> String {
+        format!("https://{self}")
+    }
+}
+
+impl std::fmt::Display for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.port {
+            HTTPS_PORT => f.write_str(&self.name),
+            port => write!(f, "{}:{port}", self.name),
+        }
+    }
+}
+
 pub(crate) struct Phones {
-    host: String,
+    host: Host,
     phones: Vec<Phone>,
 }
 
@@ -99,7 +140,7 @@ impl Phones {
             };
             Some(Phone { name: text(phone, "name")?, key: text(phone, "key")?, added: text(phone, "added")?, passkey })
         });
-        Some(Self { host: text(&list, "host").filter(|host| !host.is_empty())?, phones: phones.collect::<Option<_>>()? })
+        Some(Self { host: Host::parse(&text(&list, "host")?)?, phones: phones.collect::<Option<_>>()? })
     }
 
     fn read(home: &Path) -> Result<Option<Self>> {
@@ -115,7 +156,9 @@ impl Phones {
             }
             Value::Object(saved)
         });
-        let list = Object::new().with("host", self.host.as_str()).with("phones", phones.collect::<Vec<_>>());
+        // The port stays a part of `host`: an older senpai would ignore a field
+        // of its own, and share the page on port 443.
+        let list = Object::new().with("host", self.host.to_string().as_str()).with("phones", phones.collect::<Vec<_>>());
         let path = list_path(home);
         os::write_atomic(&path, format!("{}\n", json::dumps(&Value::Object(list), json::DEFAULT)).as_bytes()).map_err(other)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| other(format!("unable to protect {}: {e}", path.display())))
@@ -125,7 +168,7 @@ impl Phones {
     /// only for a person in the private network, never for the internet.
     pub(crate) fn for_request(request: &tiny_http::Request) -> Option<Self> {
         let list = Self::read(&inbox::home().ok()?).ok()??;
-        let is_here = address::header(request, "Host").is_some_and(|host| host.eq_ignore_ascii_case(&list.host));
+        let is_here = address::header(request, "Host").is_some_and(|host| host.eq_ignore_ascii_case(&list.host.to_string()));
         let is_person = address::header(request, USER_HEADER).is_some_and(|user| !user.is_empty());
         (is_here && is_person).then_some(list)
     }
@@ -136,7 +179,7 @@ impl Phones {
         self.phones.iter().find(|phone| html::constant_time_eq(&phone.key, &key))
     }
 
-    pub(crate) fn host(&self) -> &str {
+    pub(crate) fn host(&self) -> &Host {
         &self.host
     }
 
@@ -277,47 +320,80 @@ fn proxy(door: u16) -> String {
     format!("http://127.0.0.1:{door}")
 }
 
-enum Port443 {
+fn is_shared(door: u16) -> Result<bool> {
+    Ok(tailscale(&["serve", "status", "--json"])?.contains(&format!("{}\"", proxy(door))))
+}
+
+enum Page {
     Free,
     Door { site: String, is_public: bool },
     Other,
 }
 
-fn port_443(door: u16) -> Result<Port443> {
-    let shared = tailscale_json(&["serve", "status", "--json"])?;
-    if shared.get("TCP").and_then(|ports| ports.get("443")).is_none() {
-        return Ok(Port443::Free);
+fn shared_pages() -> Result<Value> {
+    tailscale_json(&["serve", "status", "--json"])
+}
+
+fn page_at(shared: &Value, port: u16, door: u16) -> Page {
+    let on_port = |pages: &Value| pages.get("TCP")?.get(&port.to_string()).map(|kind| matches!(kind.get("HTTPS"), Some(Value::Bool(true))));
+    let running = shared.get("Foreground").and_then(Value::as_object);
+    if running.into_iter().flat_map(Object::iter).any(|(_, pages)| on_port(pages).is_some()) {
+        return Page::Other;
+    }
+    match on_port(shared) {
+        None => return Page::Free,
+        Some(false) => return Page::Other,
+        Some(true) => {}
     }
     let sites = shared.get("Web").and_then(Value::as_object);
-    let mut sites = sites.into_iter().flat_map(Object::iter).filter(|(site, _)| site.display().ends_with(":443"));
-    let (Some((site, page)), None) = (sites.next(), sites.next()) else { return Ok(Port443::Other) };
+    let end = format!(":{port}");
+    let mut sites = sites.into_iter().flat_map(Object::iter).filter(|(site, _)| site.display().ends_with(&end));
+    let (Some((site, page)), None) = (sites.next(), sites.next()) else { return Page::Other };
     let handlers = page.get("Handlers").and_then(Value::as_object);
     let is_door = handlers.is_some_and(|all| all.len() == 1 && all.get("/").and_then(|root| root.get("Proxy")).is_some_and(|to| to.is_str(&proxy(door))));
     if !is_door {
-        return Ok(Port443::Other);
+        return Page::Other;
     }
     let site = site.display();
     let is_public = shared.get("AllowFunnel").and_then(|sites| sites.get(&site)).is_some_and(|on| !matches!(on, Value::Bool(false)));
-    Ok(Port443::Door { site, is_public })
+    Page::Door { site, is_public }
+}
+
+fn ports(shared: &Value) -> impl Iterator<Item = u16> + '_ {
+    let ports = shared.get("TCP").and_then(Value::as_object);
+    ports.into_iter().flat_map(Object::iter).filter_map(|(port, _)| port.display().parse().ok())
 }
 
 /// Returns what the person must still do, when nothing here can tell whether
 /// Tailscale shares the door.
-fn stop_sharing(door: Option<u16>) -> Result<Option<Error>> {
+fn stop_sharing(port: Option<u16>, door: Option<u16>) -> Result<Option<Error>> {
     if os::programs("tailscale").next().is_none() {
-        return Ok(Some(other("the phones are removed, but there is no `tailscale` here; if it is still installed, run `tailscale serve --https=443 off`")));
+        let advice = match port {
+            Some(port) => format!("run `tailscale serve --https={port} off`"),
+            None => "find the page for phones with `tailscale serve status`, and end it".to_string(),
+        };
+        return Ok(Some(other(format!("the phones are removed, but there is no `tailscale` here; if it is still installed, {advice}"))));
     }
+    let shared = shared_pages()?;
     let Some(door) = door else {
-        return match port_443(0)? {
-            Port443::Free => Ok(None),
-            _ => Err(other("the port for phones is unknown, and Tailscale shows a page on port 443; see `tailscale serve status`, end that one, and try again")),
+        return match port {
+            Some(port) if matches!(page_at(&shared, port, 0), Page::Free) => Ok(None),
+            None if ports(&shared).next().is_none() => Ok(None),
+            Some(port) => Err(other(format!(
+                "senpai does not know its own port for phones, and Tailscale shows a page on port {port}; see `tailscale serve status`, end that one, and try again"
+            ))),
+            None => Err(other(format!(
+                "the list of phones is damaged, and senpai cannot tell which page in `tailscale serve status` is for phones; end that one, then delete {}",
+                list_path(&inbox::home()?).display()
+            ))),
         };
     };
-    let ended = match port_443(door)? {
-        Port443::Door { .. } => tailscale(&["serve", "--https=443", "off"]).map(drop),
+    let port = port.or_else(|| ports(&shared).find(|port| matches!(page_at(&shared, *port, door), Page::Door { .. })));
+    let ended = match port {
+        Some(port) if matches!(page_at(&shared, port, door), Page::Door { .. }) => tailscale(&["serve", &format!("--https={port}"), "off"]).map(drop),
         _ => Ok(()),
     };
-    if tailscale(&["serve", "status", "--json"])?.contains(&format!("{}\"", proxy(door))) {
+    if is_shared(door)? {
         return Err(other(format!(
             "Tailscale still sends requests to port {door}, the one for phones; see `tailscale serve status`, end that entry (`tailscale serve reset` ends all of them), and try again"
         )));
@@ -330,29 +406,33 @@ fn door_of_service() -> Result<Option<u16>> {
     Ok(reply.get("port").and_then(Value::as_int).and_then(|port| port.try_into().ok()))
 }
 
-fn open_door(host: &str) -> Result<()> {
+fn open_door(host: &Host) -> Result<()> {
     let opened = door_of_service()?;
     let door = match opened {
         Some(door) => door,
         None => address::add_phone_door().and_then(|()| door_of_service())?.ok_or_else(|| other("the system did not open the port for phones"))?,
     };
-    if matches!(port_443(door)?, Port443::Free) {
-        tailscale(&["serve", "--bg", "--https=443", &proxy(door)])?;
+    if matches!(page_at(&shared_pages()?, host.port, door), Page::Free) {
+        tailscale(&["serve", "--bg", &format!("--https={}", host.port), &proxy(door)])?;
     }
     require_private(host, door)
 }
 
 /// Fails when a request for `host` would not come here, or could come from
 /// outside the private network.
-fn require_private(host: &str, door: u16) -> Result<()> {
-    match port_443(door)? {
-        Port443::Free => Ok(()),
-        Port443::Door { is_public: true, .. } => {
-            Err(other("Tailscale Funnel shows port 443 of this computer to the internet; turn it off first with `tailscale funnel --https=443 off`"))
+fn require_private(host: &Host, door: u16) -> Result<()> {
+    let port = host.port;
+    match page_at(&shared_pages()?, port, door) {
+        Page::Free => Ok(()),
+        Page::Door { is_public: true, .. } => Err(other(format!(
+            "Tailscale Funnel shows port {port} of this computer to the internet; turn it off first with `tailscale funnel --https={port} off`"
+        ))),
+        Page::Door { site, .. } if site.eq_ignore_ascii_case(&format!("{}:{port}", host.name)) => Ok(()),
+        Page::Door { .. } => Err(renamed()),
+        Page::Other => {
+            let choice = if is_set_up(&inbox::home()?) { "" } else { ", or choose another port with `senpai phone add --port PORT`" };
+            Err(other(format!("Tailscale shows another page on port {port} of this computer; see `tailscale serve status`, and end that one first{choice}")))
         }
-        Port443::Door { site, .. } if site.eq_ignore_ascii_case(&format!("{host}:443")) => Ok(()),
-        Port443::Door { .. } => Err(renamed()),
-        Port443::Other => Err(other("Tailscale shows another page on port 443 of this computer; see `tailscale serve status`, and end that one first")),
     }
 }
 
@@ -366,18 +446,37 @@ fn request_code(name: &str) -> Result<String> {
     Ok(code.display())
 }
 
-fn add_phone(name: &str) -> Result<()> {
+fn port_from(typed: &str) -> Result<u16> {
+    typed.parse().ok().filter(|port| *port > 0).ok_or_else(|| other("the port must be a number from 1 to 65535"))
+}
+
+fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     let home = inbox::ensure_home()?;
     let _no_other_setup = lock_setup(&home)?;
     let list = Phones::read(&home)?;
     if let Some(list) = &list {
         refuse_used_name(list, name)?;
+        let used = list.host.port;
+        if let Some(port) = port.filter(|port| *port != used) {
+            return Err(other(format!(
+                "the page for phones is on port {used}, and your phones open it there; to move it, run `senpai phone remove --all`, then add them again with `--port {port}`"
+            )));
+        }
     }
-    let host = network_name()?;
+    let port = list.as_ref().map(|list| list.host.port).or(port).unwrap_or(HTTPS_PORT);
+    let host = Host { name: network_name()?, port };
     if list.as_ref().is_some_and(|list| list.host != host) {
         return Err(renamed());
     }
-    let door = door_of_service()?.map_or_else(address::phone_port, Ok)?;
+    let held = door_of_service()?.map_or_else(address::phone_door, |door| Ok(Some(door)))?;
+    let door = held.map_or_else(address::phone_port, Ok)?;
+    // Until senpai holds the door, a page that shows it is of another program,
+    // and the end of this setup would take that page away.
+    if held.is_none() && list.is_none() && is_shared(door)? {
+        return Err(other(format!(
+            "Tailscale shows a page of another program that uses port {door}, which the page for phones needs; see `tailscale serve status`, end that page, or choose another port with `senpai address --port`"
+        )));
+    }
     require_private(&host, door)?;
     let is_first = change(&home, |list| match list {
         Some(_) => Ok(false),
@@ -387,7 +486,7 @@ fn add_phone(name: &str) -> Result<()> {
         Some(Err(more)) => other(format!("{}; and the setup is not taken back: {}; run `senpai phone remove --all`", error.message(), more.message())),
         _ => error,
     })?;
-    let page = format!("https://{host}/");
+    let page = format!("{}/", host.origin());
     diag::write(&format!(
         "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there and type {code}. The code works once, for {CODE_MINUTES} minutes\n"
     ));
@@ -399,7 +498,7 @@ fn list_phones() -> Result<()> {
     let list = Phones::read(&inbox::home()?)?;
     let mut answer = Object::new();
     if let Some(list) = &list {
-        answer.insert("address", format!("https://{}/", list.host).as_str().into());
+        answer.insert("address", format!("{}/", list.host.origin()).as_str().into());
     }
     let phones = list.iter().flat_map(|list| &list.phones);
     let phones = phones.map(|phone| Value::Object(Object::new().with("name", phone.name.as_str()).with("added", phone.added.as_str()).with("acts", phone.passkey.is_some())));
@@ -429,7 +528,8 @@ fn remove_phone(name: &str) -> Result<()> {
 /// must have stopped sending phones there first.
 pub(crate) fn end_sharing(home: &Path, door: Option<u16>) -> Result<Option<Error>> {
     forget_keys(home)?;
-    let left = stop_sharing(door)?;
+    let port = read_raw(home)?.as_deref().and_then(Phones::parse).map(|list| list.host.port);
+    let left = stop_sharing(port, door)?;
     let _lock = lock(home)?;
     match std::fs::remove_file(list_path(home)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(other(format!("unable to remove the list of phones: {error}"))),
@@ -468,8 +568,10 @@ pub fn main(argv: &[PyStr]) -> i32 {
             print!("{USAGE}{HELP}");
             Ok(())
         }
-        ["add"] => add_phone("phone"),
-        ["add", name] if is_name(name) => add_phone(name),
+        ["add"] => add_phone("phone", None),
+        ["add", name] if is_name(name) => add_phone(name, None),
+        ["add", "--port", port] => port_from(port).and_then(|port| add_phone("phone", Some(port))),
+        ["add", name, "--port", port] if is_name(name) => port_from(port).and_then(|port| add_phone(name, Some(port))),
         ["list"] => list_phones(),
         ["remove", "--all"] => remove_all(),
         ["remove", name] if is_name(name) => remove_phone(name),

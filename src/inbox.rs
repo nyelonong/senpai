@@ -948,7 +948,7 @@ impl Service {
     }
 
     /// A page on another port of the same computer name gets the cookie of the
-    /// phone, but not the code. One wrong try ends it, so nobody can guess.
+    /// phone, but not the code. One wrong try ends the chance, so nobody can guess.
     fn knows_code(&self, typed: &str) -> bool {
         let new = &mut self.lock().new_phone;
         let is_right = new.as_ref().is_some_and(|new| html::constant_time_eq(&new.code, &typed.trim().to_ascii_uppercase()));

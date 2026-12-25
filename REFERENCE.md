@@ -635,6 +635,29 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
   leaves the old address as it was.
 - An open page starts the service again after `senpai serve --stop`.
 
+### The page for phones
+
+`senpai phone add [NAME] [--port PORT]` prints
+`{"address": URL, "code": CODE, "name": NAME}`. The [README](README.md#your-work-on-your-phone)
+has the steps. It needs [the address that stays the same](#an-address-that-stays-the-same) and
+Tailscale.
+
+- `--port` is the HTTPS port in Tailscale, 1 to 65535. Browsers do not open some of them, such as
+  5060 and 6000. The first `add` chooses it, and the default
+  is 443. Later ones use the same port and refuse another, because the phones and their Home
+  Screen icons open the old address. To move the page, run `senpai phone remove --all` and add
+  the phones again.
+- `add` refuses a port where Tailscale shows another page, or that Tailscale Funnel shows to the
+  internet. It also refuses when Tailscale already shows a program on the port after the one of the
+  address, which senpai needs. `remove --all` and `senpai address --remove` end only the page of senpai.
+- The host, and the origin of each signature, must have exactly this port. The passkey itself is
+  for the name without the port, as browsers do it.
+- A cookie goes to every port of a name, so another page there can get it, but with the cookie
+  alone it can only look: each action needs a new signature of the passkey, and adding a passkey
+  needs the code.
+- The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
+  senpai shows such a page, but refuses its actions and new phones.
+
 ## Tern
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the

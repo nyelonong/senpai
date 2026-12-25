@@ -23,6 +23,12 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_list_that_cannot_be_read_stops_the_address", a_list_that_cannot_be_read_stops_the_address),
     ("a_phone_door_that_another_program_took_forgets_the_phones", a_phone_door_that_another_program_took_forgets_the_phones),
     ("a_phone_needs_a_safe_tailscale_address", a_phone_needs_a_safe_tailscale_address),
+    ("the_page_can_use_another_port", the_page_can_use_another_port),
+    ("a_port_that_is_not_free_stays_as_it_is", a_port_that_is_not_free_stays_as_it_is),
+    ("a_page_of_another_program_on_the_port_for_phones_stays", a_page_of_another_program_on_the_port_for_phones_stays),
+    ("phones_keep_their_port", phones_keep_their_port),
+    ("a_removal_ends_only_the_page_for_phones", a_removal_ends_only_the_page_for_phones),
+    ("a_list_with_a_wrong_port_lets_nobody_in", a_list_with_a_wrong_port_lets_nobody_in),
     ("wrong_arguments_are_refused", wrong_arguments_are_refused),
     #[cfg(target_os = "macos")]
     ("launchd_opens_the_phone_door", launchd_opens_the_phone_door),
@@ -46,9 +52,8 @@ impl Tailscale {
         let fake = Self(dir);
         fake.status(json!({"BackendState": "Running", "Self": {"DNSName": format!("{HOST}.")}, "CertDomains": [HOST]}));
         fake.serves(json!({}));
-        script(
-            &fake.0.join("tailscale"),
-            r#"#!/bin/sh
+        let exe = shell_quote(&std::env::current_exe().unwrap().to_string_lossy());
+        let body = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$*" >> calls
 if [ -e fails ]; then
@@ -57,14 +62,14 @@ fi
 case "$*" in
   "status --json") cat status.json ;;
   "serve status --json") cat serve.json ;;
-  "serve --bg --https=443 http://127.0.0.1:"*)
+  "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
-    printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"desk.example.ts.net:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$4" > serve.json ;;
-  "serve --https=443 off") echo '{}' > serve.json ;;
+    exec EXE ROLE "$@" ;;
+  "serve --https="*" off") exec EXE ROLE "$@" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
-"#,
-        );
+"#;
+        script(&fake.0.join("tailscale"), &body.replace("EXE", &exe).replace("ROLE", &format!("{}tailscale", crate::fakes::ROLE_FLAG)));
         fake
     }
 
@@ -102,6 +107,7 @@ esac
 
 pub struct Phones {
     pub service: ActivatedService,
+    pub host: String,
     tailscale: Tailscale,
 }
 
@@ -109,7 +115,12 @@ impl Phones {
     pub fn new() -> Self {
         let desk = Desk::new();
         let tailscale = Tailscale::new(&desk);
-        Self { service: ActivatedService::with_phone_door(desk), tailscale }
+        Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale }
+    }
+
+    pub fn at_port(port: u16) -> Self {
+        let phones = Self::new();
+        Self { host: format!("{HOST}:{port}"), ..phones }
     }
 
     fn port(&self) -> u16 {
@@ -129,7 +140,7 @@ impl Phones {
     }
 
     pub fn call(&self, cookie: &str, method: &str, path: &str, body: &str) -> Response {
-        self.call_as(&[("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", cookie)], method, path, body)
+        self.call_as(&[("Host", &self.host), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", cookie)], method, path, body)
     }
 
     pub fn get(&self, cookie: &str, path: &str) -> Response {
@@ -141,9 +152,13 @@ impl Phones {
     }
 
     fn new_code(&self, name: &str) -> String {
-        let done = self.command(&["add", name]);
+        let mut args = vec!["add", name];
+        if let Some((_, port)) = self.host.split_once(':').filter(|_| !self.list().exists()) {
+            args.extend(["--port", port]);
+        }
+        let done = self.command(&args);
         assert_eq!(done.code, EXIT_OK, "{done:?}");
-        assert_eq!(done.json()["address"], json!(format!("https://{HOST}/")));
+        assert_eq!(done.json()["address"], json!(format!("https://{}/", self.host)));
         done.json()["code"].as_str().expect("a code").to_string()
     }
 
@@ -496,13 +511,154 @@ fn a_phone_needs_a_safe_tailscale_address() {
     refused("Tailscale");
 }
 
+fn shop_at(port: u16) -> Value {
+    json!({"TCP": {port.to_string(): {"HTTPS": true}}, "Web": {format!("{HOST}:{port}"): {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}})
+}
+
+fn the_page_can_use_another_port() {
+    let phones = Phones::at_port(8443);
+    phones.tailscale.serves(shop_at(443));
+    let refused = phones.command(&["add", "pocket"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains("443") && refused.stderr.contains("--port"), "{refused:?}");
+    assert!(!phones.list().exists());
+
+    let cookie = phones.add("pocket");
+    let shared: Value = serde_json::from_str(&phones.tailscale.served()).unwrap();
+    let site = |port: u16| shared["Web"][format!("{HOST}:{port}")]["Handlers"]["/"]["Proxy"].clone();
+    assert_eq!((site(443), site(8443)), (json!("http://127.0.0.1:3000"), json!(format!("http://127.0.0.1:{}", phones.port()))));
+    assert_eq!(phones.command(&["list"]).json()["address"], json!(format!("https://{HOST}:8443/")));
+    assert_eq!(phones.get("", "/phone/manifest.json").json()["start_url"], json!("/"));
+
+    let ask = |host: &str| phones.call_as(&[("Host", host), ("Tailscale-User-Login", "ada"), ("Cookie", &cookie)], "GET", "/api/works", "").status;
+    assert_eq!(ask(&format!("{HOST}:8443")), 200);
+    for host in [HOST.to_string(), format!("{HOST}:443"), format!("{HOST}:8444"), format!("{HOST}:08443"), "shop.example.ts.net:8443".into()] {
+        assert_eq!(ask(&host), 404, "{host}");
+    }
+}
+
+fn a_port_that_is_not_free_stays_as_it_is() {
+    let phones = Phones::new();
+    let site = format!("{HOST}:8443");
+    let own_door = json!({"Handlers": {"/": {"Proxy": format!("http://127.0.0.1:{}", phones.port())}}});
+    for (what, shared, reason) in [
+        ("another page", shop_at(8443), "another page on port 8443"),
+        ("a page of a program that runs now", json!({"Foreground": {"session": shop_at(8443)}}), "another page on port 8443"),
+        ("no page", json!({"TCP": {"8443": {"TCPForward": "127.0.0.1:22"}}}), "another page on port 8443"),
+        ("a page without TLS", json!({"TCP": {"8443": {"HTTP": true}}, "Web": {&site: own_door}}), "another page on port 8443"),
+        ("the internet", json!({"TCP": {"8443": {"HTTPS": true}}, "Web": {&site: own_door}, "AllowFunnel": {&site: true}}), "tailscale funnel --https=8443 off"),
+    ] {
+        phones.tailscale.serves(shared.clone());
+        let refused = phones.command(&["add", "pocket", "--port", "8443"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains(reason), "{what}: {refused:?}");
+        assert_eq!(phones.tailscale.served(), shared.to_string(), "{what}");
+        assert!(!phones.list().exists(), "{what}");
+    }
+}
+
+fn a_page_of_another_program_on_the_port_for_phones_stays() {
+    let mut phones = Phones::new();
+    phones.service.stop();
+    let program = phones.service.phone_door.take().unwrap();
+    phones.service.start();
+    let door = program.local_addr().unwrap().port();
+    write(&phones.service.desk.home().join("address"), &format!("{}\n", door - 1));
+    for (shared_at, args) in [(443, &["add"][..]), (8443, &["add", "--port", "8443"]), (9000, &["add", "--port", "8443"])] {
+        let mut shared = shop_at(shared_at);
+        shared["Web"][format!("{HOST}:{shared_at}")]["Handlers"]["/"]["Proxy"] = json!(format!("http://127.0.0.1:{door}"));
+        phones.tailscale.serves(shared.clone());
+        let refused = phones.command(args);
+        assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shared, "{args:?}: {refused:?}");
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {door}")) && refused.stderr.contains("senpai address --port"), "{refused:?}");
+        assert!(!phones.list().exists(), "{args:?}");
+    }
+}
+
+fn phones_keep_their_port() {
+    for (port, other) in [(443, "8443"), (8443, "443"), (8443, "10000")] {
+        let phones = if port == 443 { Phones::new() } else { Phones::at_port(port) };
+        let cookie = phones.add("pocket");
+        phones.add("tablet");
+        assert_eq!(phones.command(&["add", "watch", "--port", &port.to_string()]).code, EXIT_OK);
+        let saved: Value = serde_json::from_str(&read(&phones.list())).unwrap();
+        assert_eq!(saved["host"], json!(phones.host), "a list from before has no port, and means 443");
+        assert_eq!(saved.as_object().unwrap().len(), 2, "an older senpai would drop a new field, and then use port 443");
+        let before = (read(&phones.list()), phones.tailscale.served());
+        let refused = phones.command(&["add", "laptop", "--port", other]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {port}")) && refused.stderr.contains("senpai phone remove --all"), "{refused:?}");
+        assert_eq!((read(&phones.list()), phones.tailscale.served()), before);
+        assert_eq!(phones.get(&cookie, "/api/works").status, 200);
+        phones.tailscale.serves(shop_at(port));
+        let refused = phones.command(&["add", "laptop"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains("another page") && !refused.stderr.contains("--port"), "these phones cannot move: {refused:?}");
+    }
+}
+
+fn a_removal_ends_only_the_page_for_phones() {
+    let phones = Phones::at_port(8443);
+    let mut shared = shop_at(443);
+    shared["TCP"]["10000"] = json!({"TCPForward": "127.0.0.1:22"});
+    phones.tailscale.serves(shared.clone());
+    let served = || serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap();
+
+    phones.add("pocket");
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_OK);
+    assert_eq!(served(), shared);
+    assert!(!phones.list().exists());
+
+    phones.add("pocket");
+    write(&phones.list(), "{");
+    let removed = phones.command(&["remove", "--all"]);
+    assert_eq!(removed.code, EXIT_OK, "{removed:?}");
+    assert_eq!(served(), shared, "a damaged list does not hide the page");
+
+    phones.add("pocket");
+    phones.tailscale.serves(shop_at(8443));
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_OK);
+    assert_eq!(served(), shop_at(8443), "another page took the port");
+
+    phones.tailscale.serves(json!({}));
+    let program = phones.tailscale.0.join("tailscale");
+    let away = phones.tailscale.0.join("away");
+    for (list, advice) in [(None, "tailscale serve --https=8443 off"), (Some("{"), "tailscale serve status")] {
+        phones.add("pocket");
+        if let Some(damaged) = list {
+            write(&phones.list(), damaged);
+        }
+        std::fs::rename(&program, &away).unwrap();
+        let unsure = phones.command(&["remove", "--all"]);
+        assert!(unsure.code == EXIT_ERROR && unsure.stderr.contains(advice), "{unsure:?}");
+        std::fs::rename(&away, &program).unwrap();
+        phones.tailscale.serves(json!({}));
+    }
+}
+
+fn a_list_with_a_wrong_port_lets_nobody_in() {
+    let phones = Phones::at_port(8443);
+    let cookie = phones.add("pocket");
+    let good: Value = serde_json::from_str(&read(&phones.list())).unwrap();
+    for port in [":443", ":0", ":", ":https", ":+8443", ":08443", ":65536", ":8443:8443"] {
+        let mut list = good.clone();
+        let host = format!("{HOST}{port}");
+        list["host"] = json!(host);
+        write(&phones.list(), &list.to_string());
+        let headers = [("Host", host.as_str()), ("Tailscale-User-Login", "ada"), ("Cookie", &cookie)];
+        assert_eq!(phones.call_as(&headers, "GET", "/api/works", "").status, 404, "{port}");
+        let refused = phones.command(&["add", "tablet"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains("damaged"), "{refused:?}");
+    }
+}
+
 fn wrong_arguments_are_refused() {
     let desk = Desk::new();
     let tailscale = Tailscale::new(&desk);
-    for args in [&[][..], &["extra"], &["add", "a", "b"], &["add", ""], &["add", "a\nb"], &["add", "--all"], &["remove"], &["list", "x"]] {
+    for args in [&[][..], &["extra"], &["add", "a", "b"], &["add", ""], &["add", "a\nb"], &["add", "--all"], &["add", "--port"], &["add", "a", "--port"], &["list", "--port", "8443"], &["remove"], &["list", "x"]] {
         let refused = tailscale.phone(&desk, args);
         assert_eq!(refused.code, EXIT_ERROR, "{args:?}");
         assert!(refused.stderr.starts_with("usage: senpai phone"), "{refused:?}");
+    }
+    for port in ["", "0", "65536", "-1", "https", "8443.5"] {
+        let refused = tailscale.phone(&desk, &["add", "pocket", "--port", port]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains("from 1 to 65535"), "{port}: {refused:?}");
     }
     assert!(tailscale.phone(&desk, &["--help"]).stdout.contains("remove"));
     assert_eq!(tailscale.phone(&desk, &["list"]).json(), json!({"phones": []}));
