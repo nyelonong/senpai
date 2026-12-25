@@ -437,7 +437,6 @@ footer{
   padding:10px 14px; display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:4px 18px; align-items:start;
 }
 footer textarea{display:block; min-height:38px}
-[data-phone=""] :is(footer>div,#composer){display:none}
 footer .actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end}
 #counts{color:var(--muted); font-size:13.5px; font-weight:500; margin-right:6px; font-variant-numeric:tabular-nums}
 #message{grid-column:1 / -1; font-size:13.5px; color:var(--muted)}
@@ -733,6 +732,7 @@ button.q-send:has(>.q-icon){display:grid; gap:0 9px}
 </style>
 </head>
 <body>
+__SENPAI_LOCK__
 __SENPAI_MENU__
 <header>
   <div class="rhead">
@@ -826,7 +826,6 @@ __SENPAI_MENU__
   </div>
 </div>
 <footer>
-  <p class="on-phone" style="margin:0">This phone can only look. Decide on your computer, or remove this phone and add it again with Face ID.</p>
   <div>
     <textarea id="review-comment" rows="1" aria-label="Comment on the whole change" placeholder="Comment on the whole change (optional)"></textarea>
   </div>
@@ -869,7 +868,7 @@ __HTML_QUESTIONS_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
-const boot = JSON.parse(document.getElementById("boot").textContent);
+const boot = JSON.parse(document.getElementById("boot").textContent) ?? {url: location.pathname.replace(/\/?$/, "/")};
 const el = (id) => document.getElementById(id);
 
 // markdown-it renders the inside of a block; the block boundaries and their
@@ -917,10 +916,23 @@ const state = {
 // ---------------------------------------------------------------- transport
 
 __SENPAI_SEND__
+__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 
+const readReview = path => PHONE ? lock.read(boot.url + path) : fetch(boot.url + path, {cache: "no-store", credentials: "omit"});
+
 async function loadReview() {
-  const response = await fetch(boot.url + boot.reviewUrl, {cache: "no-store", credentials: PHONE ? "same-origin" : "omit"});
+  if (PHONE) {
+    const answer = await readReview("api/boot");
+    if (answer.status === 404) {
+      try { sessionStorage.setItem("senpai-said", "This review does not wait any more."); } catch {}
+      location.replace("/");
+      return new Promise(() => {});
+    }
+    if (!answer.ok) throw new Error("the review could not be read (" + answer.status + ")");
+    Object.assign(boot, await answer.json());
+  }
+  const response = await readReview(boot.reviewUrl);
   if (!response.ok) throw new Error("the review payload could not be read (" + response.status + ")");
   return response.json();
 }
@@ -992,7 +1004,8 @@ const OUTCOME_MS = 40000;
 
 async function askOutcome() {
   try {
-    const response = await fetch(boot.url + "api/outcome", {cache: "no-store", credentials: PHONE ? "same-origin" : "omit", signal: AbortSignal.timeout(OUTCOME_MS)});
+    const url = boot.url + "api/outcome";
+    const response = PHONE ? await lock.read(url, OUTCOME_MS) : await fetch(url, {cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(OUTCOME_MS)});
     if (response.ok) return await response.json();
   } catch {}
   return {state: "unknown"};
@@ -1942,6 +1955,17 @@ function onReviewTabKey(event) {
   el("tab-" + view).focus();
 }
 
+// The request of an <img> cannot carry the key of a phone.
+async function showImage(image, url) {
+  if (!PHONE) {
+    image.src = url;
+    return;
+  }
+  const answer = await lock.read(boot.url + url).catch(() => null);
+  if (answer?.ok) image.src = URL.createObjectURL(await answer.blob());
+  else image.dispatchEvent(new Event("error"));
+}
+
 function screenshotPair(shot) {
   const pair = document.createElement("div");
   pair.className = "guide-pair";
@@ -1962,7 +1986,7 @@ function screenshotPair(shot) {
         message.textContent = side + " screenshot could not be displayed.";
         image.replaceWith(message);
       });
-      image.src = shot[side.toLowerCase()];
+      showImage(image, shot[side.toLowerCase()]);
       figure.append(image);
     }
     pair.append(figure);
@@ -3226,18 +3250,18 @@ async function fillRail() {
   if (!rail || !hasRailRoom.matches) return;
   isRailFilled = true;
   try {
-    const answer = await fetch("/api/works?page=" + (document.hidden ? "hidden" : "review"), {cache: "no-store", headers: keyHeader()});
+    const answer = await readData("/api/works?page=" + (document.hidden ? "hidden" : "review"));
     if (answer.ok) showRail(await answer.json(), "/", {place: "you"});
   } catch {}
 }
 
 function leaveRail() {
-  if (isRailFilled) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
+  if (isRailFilled && !PHONE) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
   isRailFilled = false;
 }
 
 fillRail();
-setInterval(fillRail, RAIL_SECONDS * 1000);
+setInterval(() => { if (!PHONE || !lock.isShut()) fillRail(); }, RAIL_SECONDS * 1000);
 hasRailRoom.addEventListener("change", () => hasRailRoom.matches ? fillRail() : leaveRail());
 // A page that closes becomes hidden too, and must not report itself after leaveRail.
 document.addEventListener("visibilitychange", () => setTimeout(fillRail, document.hidden ? 1000 : 0));

@@ -46,6 +46,7 @@ fn open_from(phones: &Phones, cookie: &str, ip: &str, agent: &str) {
 fn start_again(phones: &mut Phones) -> String {
     phones.service.start();
     assert_eq!(phones.service.get("/", None).status, 200);
+    phones.unlock_again();
     phones.service.sign_in()
 }
 
@@ -76,7 +77,7 @@ fn the_page_tells_which_device_a_phone_is() {
     network(&phones);
     let pocket = FaceId::add(&phones, "pocket", 7);
     let tablet = phones.add("tablet");
-    phones.add("drawer");
+    phones.add_without_face_id("drawer");
     open_from(&phones, &pocket.cookie, POCKET, IPHONE);
     open_from(&phones, &tablet, TABLET, ANDROID);
     let key = phones.service.sign_in();
@@ -86,7 +87,7 @@ fn the_page_tells_which_device_a_phone_is() {
     assert_eq!((&pocket_row["name"], &pocket_row["acts"], &pocket_row["here"], &pocket_row["used"]), (&json!("pocket"), &json!(true), &json!(false), &json!({"minutes": 0})));
     assert!(pocket_row["added"].as_str().unwrap().ends_with('Z'));
     assert_eq!(pocket_row["device"], json!({"kind": "iPhone", "model": "iPhone 15 Plus", "name": "iphone-15-plus", "browser": "Safari 26", "account": null}));
-    assert_eq!(tablet_row["acts"], json!(false));
+    assert_eq!((&tablet_row["acts"], &drawer_row["acts"]), (&json!(true), &json!(false)));
     assert_eq!(tablet_row["device"], json!({"kind": "Android", "model": null, "name": "sams-phone", "browser": "Samsung Internet 28", "account": "sam@example.com"}));
     assert_eq!((&drawer_row["device"], &drawer_row["used"]), (&json!(null), &json!(null)), "it was added but never opened the page");
     assert_eq!(list["problem"], json!(null));
@@ -279,7 +280,7 @@ fn disconnect(phones: &Phones, key: Option<&str>, name: &str) -> Response {
 fn only_the_computer_disconnects_a_phone() {
     let phones = Phones::new();
     let pocket = FaceId::add(&phones, "pocket", 7);
-    let tablet = phones.add("tablet");
+    let tablet = phones.add_without_face_id("tablet");
     let key = phones.service.sign_in();
     let before = read(&phones.list());
     let body = json!({"name": "tablet"}).to_string();
@@ -289,14 +290,14 @@ fn only_the_computer_disconnects_a_phone() {
     desk.ok(&["task", "attach", "1", "cups.html"]);
     let file_token = |answer: Response| answer.json()["files"][0]["url"].as_str().unwrap().split('/').nth(1).unwrap().to_string();
     let of_computer = file_token(phones.service.get("/api/works/build-with-ai/1", Some(&key)));
-    let of_phone = file_token(phones.get(&tablet, "/api/works/build-with-ai/1"));
+    let of_phone = file_token(phones.get(&pocket.cookie, "/api/works/build-with-ai/1"));
     let inbox = desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
     let token = split_url(&inbox).1;
     let (host, port) = (phones.service.host(), phones.service.port());
     let send = |method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)]| phones.service.call(method, host, path, key, more, &body).status;
 
     assert_eq!(pocket.act(&phones, REMOVE, &body).status, 403, "a phone with Face ID");
-    assert_eq!(phones.call(&tablet, "POST", REMOVE, &body).status, 403, "a phone that only looks");
+    assert_eq!(phones.call(&tablet, "POST", REMOVE, &body).status, 403, "a phone without Face ID");
     assert_eq!(phones.call("", "POST", REMOVE, &body).status, 401);
     let with_key = [("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", tablet.as_str()), ("X-Senpai-Key", key.as_str())];
     assert_eq!(phones.call_as(&with_key, "POST", REMOVE, &body).status, 403, "the key does not count at the door for phones");

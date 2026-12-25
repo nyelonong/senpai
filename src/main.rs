@@ -34,6 +34,7 @@ mod os;
 mod outcome;
 mod passkey;
 mod phone;
+mod phone_lock;
 mod phone_page;
 mod process;
 mod pystr;

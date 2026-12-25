@@ -190,8 +190,9 @@ senpai open             # signs your browser in, once
 ## Your work on your phone
 
 A phone can show your work, the waiting reviews and the running programs through
-[Tailscale](https://tailscale.com), your own private network. With Face ID or your fingerprint
-it can also decide a review, answer a question or a task, and stop or keep a program.
+[Tailscale](https://tailscale.com), your own private network. You can also decide a review, answer
+a question or a task, and stop or keep a program there. The page opens only with Face ID, your
+fingerprint or the passcode of the phone.
 
 ```sh
 senpai phone add        # prints an address and a code
@@ -206,17 +207,21 @@ senpai phone remove phone
    for port 443 of that name. It refuses when another page is there, or when the internet can
    reach it. When another page has port 443, use `senpai phone add --port 8443`, or another free
    port. The page stays on that port until `senpai phone remove --all`. A page on another port of
-   the same computer name receives the phone's cookie, and with it can look at your work and
-   diffs, but cannot decide.
+   the same computer name receives the phone's cookie, but opens nothing with it.
 3. Open the address in Safari, add it to the Home Screen, open it from there and type the code.
-4. Turn on Face ID, or choose to only look.
+4. Turn on Face ID. A phone without Face ID, a fingerprint or a passcode cannot open senpai.
 
 - A code works once, for 5 minutes, and ends after 5 wrong ones.
-- The phone asks for your face or finger for each action. That signature is for one review,
-  task or program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
+- The phone asks for your face or finger each time that you open the page, and again after 5 minutes
+  away from it. While you read it stays open. Until you confirm, your computer sends the phone nothing
+  of your work. An iPhone that ends the page in the background asks sooner.
+- The phone asks again for each action. That signature is for one review, task or
+  program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
   still compares the diff with the one that you saw, as it does for each approval.
-- Face ID can be turned on only right after the code. For a phone that can only look, run
-  `senpai phone remove NAME`, then add it again. `senpai phone list` shows which phones can decide.
+- Face ID can be turned on only right after the code. When a phone cannot open senpai, or lost its
+  passkey, run `senpai phone remove NAME`, then add it again. **Phones** shows which ones cannot open it.
+- senpai covers the page when you leave it, but the picture in the list of open apps can still show
+  what was on it.
 - Each phone has a key of its own. `senpai phone remove NAME`, or **Disconnect** under **Phones** on
   the page of the computer, ends it at once. `senpai phone remove --all` also takes the setup back.
 - The computer must be awake.

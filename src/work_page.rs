@@ -11,13 +11,14 @@ use crate::pystr::PyStr;
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
 use crate::question::{self, Question};
-use crate::{agents, html, inbox, keys, ledger, os, request, running};
+use crate::{agents, documents, html, inbox, keys, ledger, os, request, running};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
 const FIND: &str = include_str!("../assets/find.js");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
+const UNKNOWN_KIND: &str = "application/octet-stream";
 /// Agents write these files. The sandbox gives each an origin of its own, and
 /// without `connect-src` a script in it cannot use `fetch`.
 const FILE_POLICY: &str = "default-src 'none'; sandbox allow-scripts; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'";
@@ -28,12 +29,12 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: html::Visitor) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>) {
+pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>, visitor: html::Visitor) {
     let waiting = items.as_array().map_or(0, |items| items.len());
     let works = root().and_then(|root| {
         let shown = |id: String| {
@@ -50,6 +51,9 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Opt
     }
     if let Some(phones) = phones {
         answer.insert("phones", Value::Object(phones));
+    }
+    if visitor != html::Visitor::Computer {
+        answer.insert("documents", documents::has_page().into());
     }
     reply(request, Ok(answer.with("waiting", waiting).with("items", items)), 500);
 }
@@ -213,8 +217,9 @@ fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
         .into_iter()
         .map(|name| {
             let url = format!("/{file_token}/{}/{id}/{}", work.id, percent_encode(&name));
-            let image = content_type(&name).starts_with("image/");
-            Value::Object(Object::new().with("name", name).with("url", url).with("image", image))
+            let kind = content_type(&name);
+            let shown = kind != UNKNOWN_KIND;
+            Value::Object(Object::new().with("name", name).with("url", url).with("image", kind.starts_with("image/")).with("shown", shown))
         })
         .collect::<Vec<_>>();
     let task = work.task(id)?;
@@ -337,7 +342,7 @@ fn content_type(name: &str) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "md" | "txt" | "log" | "json" | "jsonl" | "csv" | "yaml" | "yml" | "diff" | "patch" | "sql" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
+        _ => UNKNOWN_KIND,
     }
 }
 

@@ -907,7 +907,6 @@ fn a_stuck_service_does_not_hold_the_command() {
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stderr);
 }
 
-/// A reviewer that runs the built-in one, then `after`.
 fn reviewer_then(case: &mut Case, after: &str) {
     let path = script(&case.temp().join("wrapped"), &format!("#!/bin/sh\n{} \"$@\"\n{after}\n", reviewer_launcher()));
     case.set(REVIEWER_ENV, shell_quote(path.to_str().unwrap()));

@@ -50,7 +50,7 @@ function labelOf(situation, seconds, isNew) {
 
 const secondsSince = () => (Date.now() - talk.at) / 1000;
 const situation = (question) => situationOf(question, {data: talk.data, since: secondsSince(), isLost: talk.isLost});
-const canAsk = () => Boolean(talk.data?.takes && !talk.data.ended && (!PHONE || ACTS));
+const canAsk = () => Boolean(talk.data?.takes && !talk.data.ended);
 
 function ownOf(number) {
   if (!talk.own.has(number)) talk.own.set(number, {isOpen: true, isNew: false, keepsCode: "", card: null, drawn: "", label: null, more: null});
@@ -78,18 +78,27 @@ function untilShown() {
   return document.hidden ? new Promise((resolve) => document.addEventListener("visibilitychange", () => resolve(untilShown()), {once: true})) : null;
 }
 
+// What comes behind the lock of a phone waits for the person.
+const untilOpen = () => PHONE ? lock.opened() : null;
+
+function readQuestions(url, signal) {
+  return PHONE ? lock.read(url, null, signal) : fetch(url, {cache: "no-store", credentials: "omit", signal});
+}
+
 // A browser opens only a few connections to one address, so a page that nobody
 // looks at holds none.
 async function followQuestions() {
   for (let failures = 0; ;) {
     await untilShown();
+    await untilOpen();
     if (state.submitted) return;
     talk.request = new AbortController();
     try {
       const seen = talk.data && !talk.isLost ? "?seen=" + talk.data.revision : "";
-      const response = await fetch(boot.url + "api/questions" + seen, {cache: "no-store", credentials: PHONE ? "same-origin" : "omit", signal: talk.request.signal});
+      const response = await readQuestions(boot.url + "api/questions" + seen, talk.request.signal);
       if (!response.ok && response.status !== 404) throw new Error("questions " + response.status);
       const data = {...talk.data, ...(response.ok ? await response.json() : {ended: "unknown", questions: talk.data?.questions || []})};
+      await untilOpen();
       if (state.submitted) return;
       takeQuestions(data);
       failures = 0;
@@ -107,17 +116,21 @@ async function followQuestions() {
 
 // Null means that nobody knows if it was done.
 async function postQuestion(address, body) {
+  let problem = "";
   try {
     const response = await postAction(boot.url + "api/" + address, JSON.stringify(body), {credentials: "omit"});
-    if (response.ok) return true;
-    const {error} = await response.json().catch(() => ({}));
-    talk.unsure = null;
-    say(response.status === 404 ? "This review is over, so nothing was sent." : error || "senpai could not do this, so nothing was sent.", "error");
+    if (!response.ok) {
+      const {error} = await response.json().catch(() => ({}));
+      talk.unsure = null;
+      problem = response.status === 404 ? "This review is over, so nothing was sent." : error || "senpai could not do this, so nothing was sent.";
+    }
   } catch (error) {
-    if (!(error instanceof NotSent)) return null;
-    say(error.message, "error");
+    problem = error instanceof NotSent ? error.message : null;
   }
-  return false;
+  await untilOpen();
+  if (problem === null) return null;
+  if (problem) say(problem, "error");
+  return !problem;
 }
 
 async function sendQuestion(question) {

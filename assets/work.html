@@ -125,7 +125,6 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .programs .soft{color:var(--muted)}
 .programs small{display:none;font-size:13.5px;font-weight:400;color:var(--muted)}
 .programs .choices{gap:2px}
-[data-phone=""] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
 .programs.phones{table-layout:fixed}
@@ -137,6 +136,10 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .phones .wide.soft,.phones .in-use{white-space:nowrap}
 .phones .device{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:400;color:var(--muted)}
 .phones .red{font-size:14px;font-weight:400}
+.phones .wide.cannot,.phones .cannot .device{white-space:normal}
+.phones:has(.cannot) th:nth-child(1){width:17%}
+.phones:has(.cannot) th:nth-child(2){width:22%}
+.phones:has(.cannot) th:nth-child(3){width:23%}
 .new{margin-left:8px;font-size:13px;font-weight:650;color:var(--hot)}
 .in-use::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--ok);margin-right:7px;vertical-align:1px}
 .phones tr.asks td,.phones tbody tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
@@ -170,7 +173,6 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .ask .choices button{border-radius:21px}
 .ask .error{margin:10px 0 0}
 .ask .face{margin:12px 0 0;color:var(--faint);font-size:13.5px;text-align:right}
-.ask ul{margin:0 0 14px;padding-left:20px}
 .ask>.said{font-size:17px;font-weight:600}
 .ask>.said:has(+.words){margin-bottom:4px}
 .ask :is(.said,.words){white-space:pre-wrap}
@@ -199,6 +201,8 @@ code{font-family:var(--mono);font-size:.88em}
 .text code{background:var(--raised);padding:1px 5px;border-radius:5px}
 .text pre{overflow-x:auto;background:var(--sunken);border-radius:12px;padding:12px 14px}
 .text pre code{background:none;padding:0}
+.file{display:block;width:100%;margin-top:12px;border:1px solid var(--line);border-radius:12px}
+iframe.file{height:calc(100dvh - 190px);min-height:300px}
 .shots{display:grid;gap:12px;margin-top:12px}
 .shots a{display:block;font-weight:500;font-size:14px}
 .shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:12px;margin-top:4px}
@@ -267,6 +271,7 @@ code{font-family:var(--mono);font-size:.88em}
 </style>
 </head>
 <body>
+__SENPAI_LOCK__
 __SENPAI_MENU__
 <div id="page">
   <p class="notice offline" id="offline" role="status" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
@@ -281,6 +286,7 @@ __SENPAI_MENU__
 "use strict";
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
+__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 __SENPAI_FIND__
 const LOGOS = __SENPAI_LOGOS__;
@@ -580,7 +586,6 @@ function newQuestion(item) {
   const where = [kindNames.question, ...item.places].join(" · ");
   const back = link("back", "#", "‹ For you");
   const title = heading(item.title || "(no description)");
-  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", ONLY_LOOKS));
   const choices = item.options.map(option => {
     const choice = button(option, () => {
       chosen = chosen === option ? null : option;
@@ -626,6 +631,7 @@ function otherFileView(task, name) {
   const back = link("back", to, "‹ " + task.name);
   const file = task.files.find(entry => entry.name === name);
   if (!file) return [back, el("p", "none", "This task has no file with the name " + name + ".")];
+  if (PHONE) return [back, el("section", "question", heading(name), el("p", "lead", link("", to, task.name)), fileInside(file))];
   const open = outside(link(file.image ? "" : "open", file.url, file.image ? "" : "Open the file"));
   if (file.image) {
     const image = el("img");
@@ -636,7 +642,21 @@ function otherFileView(task, name) {
   return [back, el("section", "question", heading(name), el("p", "lead", link("", to, task.name)), el("div", file.image ? "shots" : "", open))];
 }
 
+function fileInside(file) {
+  if (!file.shown) return el("p", "", "A phone cannot show this kind of file. Open it on your computer.");
+  const node = el(file.image ? "img" : "iframe", "file");
+  node.src = file.url;
+  if (file.image) {
+    node.alt = file.name;
+    return node;
+  }
+  node.title = file.name;
+  node.setAttribute("sandbox", "allow-scripts");
+  return node;
+}
+
 function toast(text) {
+  if (isLocked()) return void lock.opened().then(() => toast(text));
   document.getElementById("toast")?.remove();
   const node = el("div", "", text);
   node.id = "toast";
@@ -999,7 +1019,8 @@ function usedText(used) {
 
 const isInUse = phone => phone.used?.minutes === 0;
 const usedMark = phone => el("span", isInUse(phone) ? "in-use" : "", usedText(phone.used));
-const whatItDoes = phone => phone.acts ? "Can decide" : "Only looks";
+const CANNOT_OPEN = "Cannot open: no Face ID";
+const whatItDoes = phone => phone.acts ? ["Can decide"] : [el("div", "red", CANNOT_OPEN), el("div", "device", "Disconnect it, then add it again")];
 
 function deviceTexts({device}, data) {
   if (!device) return ["Not known yet", "No use recorded yet"];
@@ -1057,7 +1078,8 @@ function askRow(name, title) {
 
 function phoneRow(phone, data) {
   const [device, details] = deviceTexts(phone, data);
-  const small = PHONE ? [device, whatItDoes(phone)] : [device, whatItDoes(phone), usedText(phone.used)];
+  const does = phone.acts ? "Can decide" : CANNOT_OPEN;
+  const small = PHONE ? [device, does] : [device, does, usedText(phone.used)];
   const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
@@ -1067,7 +1089,7 @@ function phoneRow(phone, data) {
   const deviceLine = el("div", "device", details);
   deviceLine.title = details;
   return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
-    el("td", "wide", device, deviceLine), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
+    el("td", "wide", device, deviceLine), el("td", phone.acts ? "wide soft" : "wide soft cannot", ...whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
     out && el("td", "", el("div", "choices", out)));
 }
@@ -1084,12 +1106,13 @@ function phonesView(data) {
   const command = data.set_up ? "senpai phone remove --all" : "senpai phone add";
   const nobody = data.set_up ? "Its address still answers inside your Tailscale network, but shows only the question for a code. To close it too, run "
     : "To look at your work from a phone, run ";
+  const canOpen = phones.filter(phone => phone.acts).length;
   const hasModel = phones.some(phone => phone.device?.model);
   const problem = disconnecting.problem ? el("p", "notice offline", disconnecting.problem) : null;
   problem?.setAttribute("role", "alert");
   return [
     problem,
-    el("div", "head", heading(phones.length ? count(phones.length, "phone") + " can open senpai" : "No phone can open senpai"), phonesLead(phones)),
+    el("div", "head", heading((canOpen ? count(canOpen, "phone") : "No phone") + " can open senpai"), phonesLead(phones)),
     phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
       el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : el("p", "none", nobody, el("code", "", command), "."),
     data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
@@ -1269,7 +1292,7 @@ function documentView(file) {
 
 function filesCard({files, work, id}) {
   if (!files.length) return null;
-  const open = (file, ...children) => isMarkdown(file.name) ? link("", pageOfFile(work.id, id, file.name), file.name) : outside(link("", file.url, file.name, ...children));
+  const open = (file, ...children) => PHONE || isMarkdown(file.name) ? link("", pageOfFile(work.id, id, file.name), file.name, ...children) : outside(link("", file.url, file.name, ...children));
   const shots = files.filter(file => file.image).map(file => {
     const image = el("img");
     image.src = file.url;
@@ -1289,7 +1312,6 @@ function changedSpan(time) {
   return node;
 }
 
-const ONLY_LOOKS = "Answer it on your computer. To answer here, remove this phone and add it again with Face ID.";
 const answerForms = new Map();
 const changingAnswers = new Set();
 const answerKey = task => task.work.id + "/" + task.id;
@@ -1371,8 +1393,6 @@ const askingLines = task => [task.note ? el("p", "", task.note) : null,
 function newAnswerForm(task, carried, notice) {
   const {choices, answer} = task;
   const key = answerKey(task);
-  if (PHONE && !ACTS) return {question: task.question, draft: () => null, node: el("section", "card ask", ...askingLines(task),
-    choices.length > 1 ? el("ul", "", ...choices.map(choice => el("li", "", choice))) : null, el("p", "", ONLY_LOOKS))};
   const text = el("textarea");
   const error = el("p", "error");
   const before = {option: answer?.option || null, text: answer?.text || ""};
@@ -1429,10 +1449,9 @@ function answerCard(task) {
     : reader ? [el("p", "best", reader + " waits for this and reads it now.")]
     : [el("p", "best", el("b", "", "No agent waits for this answer, so nothing happens yet."), " Give this to an agent, and it gets your answer:"),
       handOver("Continue task " + task.id + " of " + task.work.id + " in senpai", "Message")];
-  const canChange = task.question && (!PHONE || ACTS);
   return el("section", "card ask", el("p", "best", "Your answer, " + clockOf(answer.at)), el("p", "said", answer.option || answer.text),
     answer.option && answer.text ? el("p", "words", answer.text) : null, ...state,
-    canChange ? el("div", "choices", quietButton("Change answer", () => changeAnswer(key, true))) : null);
+    task.question ? el("div", "choices", quietButton("Change answer", () => changeAnswer(key, true))) : null);
 }
 
 function unsentCard(key, {option, text}, why) {
@@ -1499,6 +1518,7 @@ let askedAt = 0;
 let reportedAs = "";
 let isLoading = false;
 let wantsJump = false;
+const isLocked = () => PHONE && lock.isShut();
 let quietUntil = 0;
 const isQuiet = () => Date.now() < quietUntil;
 const stopped = [...offline.childNodes];
@@ -1526,7 +1546,7 @@ class NoAnswer extends Error {}
 
 async function ask(path) {
   try {
-    const response = await fetch(BASE + "api/" + path, {cache: "no-store", headers: keyHeader()});
+    const response = await readData(BASE + "api/" + path);
     return {status: response.status, body: await response.text()};
   } catch {
     throw new NoAnswer(path);
@@ -1603,7 +1623,7 @@ async function refresh() {
   }
   const hash = location.hash;
   // The address changes before its hashchange event starts the next refresh.
-  const isOld = () => mine !== turn || hash !== location.hash;
+  const isOld = () => mine !== turn || hash !== location.hash || isLocked();
   try {
     await load(hash, isOld);
   } catch (failure) {
@@ -1735,7 +1755,8 @@ async function detailOf(open) {
   const data = JSON.parse(body);
   const shownParts = () => isText ? attachedView(data) : open.file ? otherFileView(data, open.file) : taskView(data);
   const parts = () => status === 200 ? shownParts() : [link("back", "#" + open.work + (open.file ? "/" + open.task : ""), "‹ Back"), el("p", "none", data.error)];
-  return {body: JSON.stringify({...data, waiting: 0}), parts, question: data.question};
+  const drawnFrom = PHONE && open.file && !isText ? [status, data.name, data.files, data.error] : {...data, waiting: 0};
+  return {body: JSON.stringify(drawnFrom), parts, question: data.question};
 }
 
 function showDetail(open, answer, {hash, listBody, moved}) {
@@ -1810,7 +1831,7 @@ const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (te
 
 function openJump() {
   if (document.getElementById("jump")) return;
-  const hasDocuments = Boolean(document.querySelector(".rail>[data-place=documents]"));
+  const hasDocuments = Boolean(document.querySelector(".rail>[data-place=documents]:not([hidden])"));
   const words = el("input");
   words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");
   words.setAttribute("aria-label", "Jump to");
@@ -1888,7 +1909,7 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("keydown", event => {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || isLocked()) return;
   event.preventDefault();
   openJump();
 });
@@ -1909,9 +1930,9 @@ const HIDDEN_SECONDS = 15;
 const LOADING_SECONDS = 30;
 const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;
 const isDue = () => !document.hidden || reportedAs === "visible" || Date.now() - askedAt >= HIDDEN_SECONDS * 1000;
-setInterval(() => { if (!isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
+setInterval(() => { if (!isLocked() && !isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
 addEventListener("pageshow", event => { if (event.persisted) refresh(); });
-addEventListener("pagehide", () => { fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
+addEventListener("pagehide", () => { if (!PHONE) fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
 try {
   const said = sessionStorage.getItem("senpai-said");
   sessionStorage.removeItem("senpai-said");

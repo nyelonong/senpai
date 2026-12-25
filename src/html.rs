@@ -49,6 +49,8 @@ const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
 const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
+const LOCK: &str = include_str!("../assets/lock.html");
+const LOCK_SCRIPT: &str = include_str!("../assets/lock.js");
 const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
 const QUESTIONS_VIEW: &str = include_str!("../assets/review-questions.js");
@@ -72,15 +74,17 @@ pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Visitor {
     Computer,
-    Phone { acts: bool },
+    Phone,
 }
 
 impl Visitor {
     pub(crate) fn page(self, page: String) -> String {
         match self {
-            Visitor::Computer => page,
-            Visitor::Phone { acts } => page
-                .replacen("<html lang=\"en\">", if acts { "<html lang=\"en\" data-phone=\"acts\">" } else { "<html lang=\"en\" data-phone>" }, 1)
+            Visitor::Computer => page.replace("__SENPAI_LOCK__\n", "").replace("__SENPAI_LOCK_SCRIPT__\n", ""),
+            Visitor::Phone => page
+                .replace("__SENPAI_LOCK__", LOCK)
+                .replace("__SENPAI_LOCK_SCRIPT__", LOCK_SCRIPT)
+                .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
                 .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
         }
     }
@@ -88,29 +92,31 @@ impl Visitor {
     pub(crate) fn policy(self, policy: String) -> String {
         match self {
             Visitor::Computer => policy,
-            Visitor::Phone { .. } => format!("{policy}; manifest-src 'self'"),
+            Visitor::Phone => format!("{policy}; manifest-src 'self'"),
         }
-    }
-
-    fn can_decide(self) -> bool {
-        !matches!(self, Visitor::Phone { acts: false })
     }
 }
 
-pub(crate) fn menu(base: &str) -> String {
+/// A phone gets the page before it is unlocked, so the page must not show that
+/// there are documents.
+pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
     format!(
         "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
-        if documents::has_page() { link("documents", "/documents", "Documents", "") } else { String::new() },
+        match visitor {
+            Visitor::Phone => link("documents", "/documents", "Documents", " hidden"),
+            Visitor::Computer if documents::has_page() => link("documents", "/documents", "Documents", ""),
+            Visitor::Computer => String::new(),
+        },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }
 
-fn review_menu() -> String {
-    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/"))
+fn review_menu(visitor: Visitor) -> String {
+    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/", visitor))
 }
 
 /// A bundled font by file name, for other pages served by senpai.
@@ -808,7 +814,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu: Option<&str>) -> String {
+fn boot(token: &str, mode: &str, page: u64) -> Value {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -817,10 +823,14 @@ pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu:
         .with("mode", mode)
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
         .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
+    Value::Object(boot)
+}
+
+fn render_page(boot: &Value, nonce: &str, menu: Option<&str>) -> String {
     with_look(PAGE_TEMPLATE, "")
         .replace("__SENPAI_MENU__", menu.unwrap_or_default())
         .replace("__SENPAI_NONCE__", nonce)
-        .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
+        .replace("__HTML_REVIEW_BOOT__", &json::dumps(boot, json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .replace("__HTML_GUIDE_VIEW__", GUIDE_VIEW)
         .replace("__HTML_QUESTIONS_VIEW__", QUESTIONS_VIEW)
@@ -959,6 +969,10 @@ impl Session {
 
     pub(crate) fn stop(&self) {
         self.submit(self.cancelled());
+    }
+
+    fn boot(&self) -> Value {
+        boot(&self.token, self.mode, self.next_page())
     }
 
     fn next_page(&self) -> u64 {
@@ -1140,12 +1154,11 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     if !constant_time_eq(first, &session.token) {
         return None;
     }
-    if visitor.can_decide() {
-        session.requests.fetch_add(1, Ordering::SeqCst);
-    }
+    session.requests.fetch_add(1, Ordering::SeqCst);
     let rest = &parts[1..];
     Some(match rest {
         [] => "page".into(),
+        ["api", "boot"] if visitor != Visitor::Computer => "boot".into(),
         ["api", "review"] => "review".into(),
         ["api", "decision"] => "decision".into(),
         ["api", "doc"] => "doc".into(),
@@ -1201,6 +1214,12 @@ pub(crate) enum TalkAction {
     TakeBack,
 }
 
+/// Waits for news when the page names the revision that it has.
+pub(crate) fn questions(session: &Session, query: &str) -> Object {
+    let seen = query_value(query, "seen").and_then(|seen| seen.parse().ok());
+    session.talk.page_value(seen)
+}
+
 pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkAction, body: &[u8]) {
     let done = match action {
         TalkAction::Ask => session.talk.ask(body, |target| session.line_target(target)),
@@ -1212,6 +1231,15 @@ pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkA
     }
 }
 
+/// The same bytes for each address, because a phone gets this page before it is
+/// unlocked: the page asks for the rest with its key.
+pub(crate) fn serve_phone_review(request: tiny_http::Request, visitor: Visitor) {
+    let nonce = os::token_urlsafe(24);
+    let body = visitor.page(render_page(&Value::Null, &nonce, Some(&review_menu(visitor)))).into_bytes();
+    let policy = visitor.policy(format!("{PAGE_POLICY}; img-src 'self' blob:; script-src 'nonce-{nonce}'"));
+    respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
+}
+
 pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_menu: bool, visitor: Visitor) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
@@ -1220,13 +1248,13 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
     match request.method() {
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
-                let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, has_menu.then(review_menu).as_deref())).into_bytes();
+                let body = visitor.page(render_page(&session.boot(), &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
             }
+            Some("boot") => respond(request, 200, json::dumps(&session.boot(), json::COMPACT).into_bytes(), "application/json; charset=utf-8"),
             Some("screenshot") => {
                 match session.screenshots.as_ref().and_then(|images| images.get(&last)) {
                     Some(bytes) => respond(request, 200, bytes.to_vec(), "image/png"),
@@ -1236,10 +1264,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
             Some("review" | "doc") => {
                 respond(request, 200, session.payload_json.clone(), "application/json; charset=utf-8");
             }
-            Some("questions") => {
-                let seen = query_value(&query, "seen").and_then(|seen| seen.parse().ok());
-                respond_json(request, session.talk.page_value(seen));
-            }
+            Some("questions") => respond_json(request, questions(session, &query)),
             Some("font") => {
                 let data = FONTS.iter().find(|(n, _)| *n == last).map(|(_, d)| d.to_vec()).unwrap_or_default();
                 respond(request, 200, data, "font/woff2");
@@ -1256,7 +1281,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         },
         tiny_http::Method::Post => match route.as_deref() {
             Some("screenshot") => fail(request, 405, "screenshot needs GET"),
-            Some(other @ ("page" | "review" | "doc" | "font" | "vendor" | "questions")) => {
+            Some(other @ ("page" | "boot" | "review" | "doc" | "font" | "vendor" | "questions")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
             }
@@ -1570,7 +1595,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = render_page("tok", "document", 3, "once", None);
+        let page = render_page(&boot("tok", "document", 3), "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!["__HTML_DIFF_VIEW__", "__HTML_GUIDE_VIEW__", "__HTML_QUESTIONS_VIEW__", "__SENPAI_NONCE__"].iter().any(|name| page.contains(name)));
     }
