@@ -14,6 +14,7 @@
 //!   missing, as a logged-out or offline `gh` would fail.
 //! - `tailscale`: `serve --bg --https=PORT TARGET` and `serve --https=PORT off`
 //!   change only that page in `serve.json` of the current directory.
+//! - `agent`: runs its argument in a shell and waits for it.
 
 #![allow(dead_code)]
 
@@ -49,11 +50,17 @@ pub fn run(role: &str, argv: &[String]) -> i32 {
         "tern" => tern(&argv[1..]),
         "gh" => gh(&argv[1..]),
         "tailscale" => tailscale(&argv[1..]),
+        "agent" => agent(&argv[1..]),
         other => {
             eprintln!("unknown fake role {other}");
             2
         }
     }
+}
+
+/// Runs one shell line as an agent does, so the shell is between the two.
+fn agent(argv: &[String]) -> i32 {
+    std::process::Command::new("/bin/sh").arg("-c").args(argv).status().map_or(2, |status| status.code().unwrap_or(2))
 }
 
 fn var(name: &str) -> Option<String> {

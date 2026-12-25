@@ -27,6 +27,7 @@ use crate::request::{parse_request_json, DocumentRequest, Repository, ReviewRequ
 use crate::result::{is_annotation, is_document_annotation, validate_decision_semantics, ReviewResult};
 use crate::reviewer::Starter;
 use crate::screenshots::Screenshots;
+use crate::talk::Talk;
 use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
 
 pub const PRODUCER: &str = "html_review.py";
@@ -52,6 +53,7 @@ const LOCK: &str = include_str!("../assets/lock.html");
 const LOCK_SCRIPT: &str = include_str!("../assets/lock.js");
 const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
+const QUESTIONS_VIEW: &str = include_str!("../assets/review-questions.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -830,6 +832,7 @@ fn render_page(boot: &Value, nonce: &str, menu: Option<&str>) -> String {
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(boot, json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .replace("__HTML_GUIDE_VIEW__", GUIDE_VIEW)
+        .replace("__HTML_QUESTIONS_VIEW__", QUESTIONS_VIEW)
 }
 
 struct State {
@@ -852,6 +855,7 @@ pub(crate) struct Session {
     close_generation: AtomicU64,
     stopped: AtomicBool,
     close_grace: Option<Duration>,
+    talk: Talk,
 }
 
 impl Session {
@@ -876,7 +880,23 @@ impl Session {
             close_generation: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             close_grace,
+            talk: Talk::new(None, &prepared.payload),
         }
+    }
+
+    pub(crate) fn answered_with(self, key: Option<String>, payload: &Value) -> Self {
+        Self { talk: Talk::new(key, payload), ..self }
+    }
+
+    pub(crate) fn talk(&self) -> &Talk {
+        &self.talk
+    }
+
+    fn line_target(&self, target: &Value) -> std::result::Result<Value, String> {
+        let comment = Object::new().with("text", "a question").with("target", target.clone());
+        let decision = Object::new().with("decision", "request-changes").with("annotations", vec![Value::Object(comment)]);
+        let checked = parse_decision(&Value::Object(decision), &self.review_id, self.document.as_ref(), &self.index).map_err(|e| e.0)?;
+        Ok(checked.annotations.first().and_then(|comment| comment.get("target")).cloned().unwrap_or(Value::Null))
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -1146,6 +1166,9 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
         ["api", "doc"] => "doc".into(),
         ["api", "doc-decision"] => "doc-decision".into(),
         ["api", "closing"] => "closing".into(),
+        ["api", "questions"] => "questions".into(),
+        ["api", "ask"] => "ask".into(),
+        ["api", "take-back"] => "take-back".into(),
         ["api", "screenshots", _] => "screenshot".into(),
         ["font", name] if FONTS.iter().any(|(n, _)| n == name) => "font".into(),
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
@@ -1187,6 +1210,29 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TalkAction {
+    Ask,
+    TakeBack,
+}
+
+/// Waits for news when the page names the revision that it has.
+pub(crate) fn questions(session: &Session, query: &str) -> Object {
+    let seen = query_value(query, "seen").and_then(|seen| seen.parse().ok());
+    session.talk.page_value(seen)
+}
+
+pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkAction, body: &[u8]) {
+    let done = match action {
+        TalkAction::Ask => session.talk.ask(body, |target| session.line_target(target)),
+        TalkAction::TakeBack => session.talk.take_back(body),
+    };
+    match done {
+        Ok(reply) => respond_json(request, reply),
+        Err((status, message)) => fail(request, status, &message),
+    }
+}
+
 /// The same bytes for each address, because a phone gets this page before it is
 /// unlocked: the page asks for the rest with its key.
 pub(crate) fn serve_phone_review(request: tiny_http::Request, visitor: Visitor) {
@@ -1220,6 +1266,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
             Some("review" | "doc") => {
                 respond(request, 200, session.payload_json.clone(), "application/json; charset=utf-8");
             }
+            Some("questions") => respond_json(request, questions(session, &query)),
             Some("font") => {
                 let data = FONTS.iter().find(|(n, _)| *n == last).map(|(_, d)| d.to_vec()).unwrap_or_default();
                 respond(request, 200, data, "font/woff2");
@@ -1236,7 +1283,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         },
         tiny_http::Method::Post => match route.as_deref() {
             Some("screenshot") => fail(request, 405, "screenshot needs GET"),
-            Some(other @ ("page" | "boot" | "review" | "doc" | "font" | "vendor")) => {
+            Some(other @ ("page" | "boot" | "review" | "doc" | "font" | "vendor" | "questions")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
             }
@@ -1258,24 +1305,43 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
                     Err((status, message)) => fail(request, status, message),
                 }
             }
+            Some(kind @ ("ask" | "take-back")) => {
+                let action = if kind == "ask" { TalkAction::Ask } else { TalkAction::TakeBack };
+                match read_decision(&mut request) {
+                    Ok(body) => talk(session, request, action, &body),
+                    Err((status, message)) => fail(request, status, message),
+                }
+            }
             _ => fail(request, 404, "not found"),
         },
         _ => fail(request, 501, "unsupported method"),
     }
 }
 
+/// The address opens the review, so it goes into a file that this process made.
+/// A link, a device, or a folder that takes no new name gets it in what is
+/// there, with the mode that it has.
 pub(crate) fn publish_url(path: Option<&[u8]>, url: &str) {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
         return;
     };
     use std::os::unix::fs::OpenOptionsExt;
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(os::os_path(path))
-        .and_then(|mut f| f.write_all(format!("{url}\n").as_bytes()));
+    let write = |to: &std::path::Path, how: &mut std::fs::OpenOptions| {
+        how.write(true).mode(0o600).open(to).and_then(|mut file| file.write_all(format!("{url}\n").as_bytes()))
+    };
+    let target = os::os_path(path);
+    let write_in_place = || write(target, std::fs::OpenOptions::new().create(true).truncate(true));
+    let is_link_or_device = std::fs::symlink_metadata(target).is_ok_and(|found| !found.is_file());
+    let written = if is_link_or_device {
+        write_in_place()
+    } else {
+        let staged = [path, format!(".{}", os::uuid4_hex()).as_bytes()].concat();
+        let staged = os::os_path(&staged);
+        write(staged, std::fs::OpenOptions::new().create_new(true)).and_then(|()| std::fs::rename(staged, target)).or_else(|_| {
+            let _ = std::fs::remove_file(staged);
+            write_in_place()
+        })
+    };
     if let Err(error) = written {
         crate::diag::write(&format!(
             "{PRODUCER}: unable to publish the review URL to {} ({})\n",
@@ -1501,6 +1567,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reader_never_sees_a_url_file_without_its_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let (path, before) = (folder.join("browser-url.txt"), folder.join("before"));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::hard_link(&path, &before).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!((read(&path), read(&before)), ("http://127.0.0.1/shop/\n".into(), "old".into()), "it was replaced in one step");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing else stays");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&before, &path).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/cups/");
+        assert_eq!(read(&before), "http://127.0.0.1/cups/\n", "a link or a device of a caller stays what it is");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_planted_file_or_link_never_gets_the_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let (path, planted, spied) = (folder.join("browser-url.txt"), folder.join("browser-url.txt.part"), folder.join("spied"));
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let plants: [&dyn Fn(); 2] = [&|| std::fs::write(&planted, "").unwrap(), &|| std::os::unix::fs::symlink(&spied, &planted).unwrap()];
+        for plant in plants {
+            std::fs::write(&spied, "").unwrap();
+            plant();
+            std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o666)).unwrap();
+            publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "http://127.0.0.1/shop/\n");
+            assert!(mode(&path) == 0o600 && std::fs::symlink_metadata(&path).unwrap().is_file());
+            assert_eq!(std::fs::read_to_string(&planted).unwrap() + &std::fs::read_to_string(&spied).unwrap(), "");
+            std::fs::remove_file(&planted).unwrap();
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_new_names_still_gets_the_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("browser-url.txt");
+        std::fs::write(&path, "a much longer address than the new one").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "http://127.0.0.1/shop/\n");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_session_that_gave_its_decision_away_takes_no_other() {
         let payload = Value::Object(Object::new().with("repositories", Value::Array(vec![])));
         let prepared = Prepared { title: "t".into(), places: vec![], review_id: "r1".into(), document: None, payload, mode: "diff", screenshots: None };
@@ -1545,7 +1666,7 @@ mod tests {
     fn page_carries_boot_json_and_diff_logic() {
         let page = render_page(&boot("tok", "document", 3), "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
-        assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__HTML_GUIDE_VIEW__") && !page.contains("__SENPAI_NONCE__"));
+        assert!(!["__HTML_DIFF_VIEW__", "__HTML_GUIDE_VIEW__", "__HTML_QUESTIONS_VIEW__", "__SENPAI_NONCE__"].iter().any(|name| page.contains(name)));
     }
 }
 

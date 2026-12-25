@@ -52,7 +52,7 @@ impl Outcomes {
 
     pub(crate) fn decided(&self, token: &str, decision: &str) {
         let mut waiting = self.lock();
-        waiting.retain(|own| own.decided_at.is_none_or(|at| at.elapsed() < KEPT) && (decision != "cancelled" || own.token != token));
+        waiting.retain(|own| own.decided_at.is_none_or(|at| at.elapsed() < KEPT));
         if let Some(own) = waiting.iter_mut().find(|own| own.token == token) {
             own.decided_at = Some(Instant::now());
             own.decision = decision.into();

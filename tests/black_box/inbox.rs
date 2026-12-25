@@ -1081,7 +1081,7 @@ fn killed_service_fails_the_review_closed() {
 /// A thread that sleeps has none, however busy the machine is, so this does
 /// not depend on the load as CPU time does. Linux counts only the voluntary ones.
 #[cfg(target_os = "macos")]
-fn context_switches(pid: i32) -> i64 {
+pub fn context_switches(pid: i32) -> i64 {
     // SAFETY: proc_taskinfo is plain data, and the call writes at most `size` bytes to it.
     unsafe {
         let mut info: libc::proc_taskinfo = std::mem::zeroed();
@@ -1093,7 +1093,7 @@ fn context_switches(pid: i32) -> i64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn context_switches(pid: i32) -> i64 {
+pub fn context_switches(pid: i32) -> i64 {
     let threads = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap_or_else(|e| panic!("process {pid} has ended: {e}"));
     let status = threads.filter_map(|thread| std::fs::read_to_string(thread.ok()?.path().join("status")).ok());
     let count = |text: String| text.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")?.trim().parse::<i64>().ok());

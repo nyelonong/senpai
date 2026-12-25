@@ -376,8 +376,9 @@ Inspect `request.json`, `process.json`, `state.json`, `stderr.log`, and the runn
 command before deciding whether a new invocation is safe. Recorded PIDs aid diagnosis;
 use your runtime's cancellation, not blind PID-based killing or replay.
 
-Run the client directly as a foreground command with `--recovery-dir PATH`; it
-owns the request, process, diagnostic and decision files. Do not write launcher
+Run the client directly with `--recovery-dir PATH`. Use a background command of your runtime if it wakes
+you when such a command ends, so that you can [answer questions](#answer-questions-in-an-open-review);
+otherwise a foreground command. The client owns the request, process, diagnostic and decision files. Do not write launcher
 scripts, PID files, output redirection, process substitution or detached
 processes. Give the command a deadline longer than the client's own review
 timeout (`TASK_REVIEW_TIMEOUT`, default 3600 seconds) plus the time of the checks
@@ -395,6 +396,27 @@ approval additionally requires unchanged reviewed inputs. Read `browser-url.txt`
 while waiting; it is withdrawn on normal
 completion, while the URL remains in `stderr.log`. Error state or missing result
 never grants approval. Recovery artifacts do not replace parent verification.
+
+## Answer questions in an open review
+
+The user can ask about a line, a box, a section or the whole change while the review stays open, and read
+your answer at the same place. The page offers this only after `senpai answer` ran once, so start it right
+after the review, also as a background command. Without a runtime that wakes you when a background command ends, skip it:
+the page then says that you take no questions, and comments still work.
+
+```sh
+senpai answer --recovery-dir PATH                         # waits, then prints one question and ends
+senpai answer --recovery-dir PATH --question 1 --text "They stay held for ten minutes."   # answers, then waits again
+```
+
+- `about` names the place, and `before` holds the earlier questions and answers of the same thread. `given_before`
+  says that this question came before and has no answer yet.
+- Read the code and answer in short plain text, in the language of the user. `--text -` reads stdin.
+- Never change a reviewed file while the review is open: the page then turns Approve off. If the code should
+  change, add `--change "Let go of the hold when the payment fails."` The user puts it into the comments or keeps the code.
+- Exit 0 is a question; run the command again with your answer. Exit 1 is the end of the review: read the result of the review command. Exit 2 is an
+  error: read stderr.
+- A question or an answer decides nothing. Only the review command returns the decision.
 
 ## Act on the decision
 
@@ -491,6 +513,7 @@ The client is the installed `senpai` binary, never a script in the repository un
   opens the review, retains client-owned artifacts, and waits for a human decision.
 - `review-doc --criterion TEXT --doc PATH --recovery-dir PATH` does the same for
   the technical plan.
+- `answer --recovery-dir PATH [--question N --text TEXT [--change TEXT]]` waits for a question in that open review and answers it.
 - `preflight --criterion TEXT --repo ROOT [--paths a,b] [--staged c,d] [--base REF [--head REF] | --pr N] [--guide PATH]`
   checks inputs and runs the checks without opening a review or changing an approval.
 - `commit [--repo ROOT] --message TEXT` commits the approved state and retires the approval.
