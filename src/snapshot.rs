@@ -49,6 +49,12 @@ pub struct StatusEntry {
     pub staged: bool,
 }
 
+impl StatusEntry {
+    pub fn is_deleted(&self) -> bool {
+        self.mode_worktree == "000000"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileSnapshot {
     pub path: PyStr,
@@ -57,6 +63,7 @@ pub struct FileSnapshot {
     pub old_mode: PyStr,
     pub content_hash: String,
     pub patch_hash: String,
+    pub is_deleted: bool,
     pub staged: bool,
 }
 
@@ -864,6 +871,7 @@ pub fn read_repository(
             old_mode,
             content_hash,
             patch_hash: if planned.is_some() { planned_patch_hash(&patch) } else { sha256_hex(&patch) },
+            is_deleted: entry.is_deleted(),
             staged: entry.staged,
         };
         each(&ReadFile { root: &root, range: &range, entry, patch: &patch, snapshot: &snapshot, planned })?;
@@ -928,6 +936,7 @@ mod fingerprint_tests {
             old_mode: old_mode.into(),
             content_hash: content.into(),
             patch_hash: patch.into(),
+            is_deleted: false,
             staged: false,
         }
     }

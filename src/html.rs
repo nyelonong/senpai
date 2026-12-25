@@ -272,7 +272,7 @@ fn status_for(entry: &StatusEntry) -> &'static str {
         "added"
     } else if entry.original_path.as_ref().is_some_and(|p| !p.is_empty()) {
         "renamed"
-    } else if entry.mode_worktree == "000000" {
+    } else if entry.is_deleted() {
         "deleted"
     } else {
         "modified"

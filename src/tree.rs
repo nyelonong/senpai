@@ -42,62 +42,35 @@ fn folders_of(path: &PyStr) -> impl Iterator<Item = PyStr> + '_ {
     path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()))
 }
 
-pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
-    let (mut gone, mut present) = (Vec::new(), Vec::new());
-    let is_absent = |path: &PyStr| -> Result<bool> {
-        let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
-        Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
-    };
-    for (path, old) in files {
+pub struct Reviewed<'a> {
+    pub path: &'a PyStr,
+    pub old_path: Option<&'a PyStr>,
+    pub is_deleted: bool,
+}
+
+/// A path that the page shows as deleted can still be on the disk: an ignored file, or a
+/// file of a folder that is a link or a submodule now.
+pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = Reviewed<'a>>) -> Result<()> {
+    let (mut gone, mut attributes, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    for file in files {
         // A file that is back at the old path of a rename is a change nobody
         // reviewed, unless it has its own entry, so only an absent one is staged.
-        if let Some(old) = old {
-            if is_absent(old)? {
+        if let Some(old) = file.old_path {
+            let found = fs::symlink_metadata(os::os_path(&absolute_path(root, old)?));
+            if found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)) {
                 gone.push(encode_path(old)?);
             }
         }
-        // Git refuses to touch a file of a folder that is a link now, but the file is gone all the same.
-        if is_absent(path)? || is_behind_link(root, path)? {
-            gone.push(encode_path(path)?);
-        } else {
-            present.push(path);
-        }
+        let list = if file.is_deleted { &mut gone } else if is_attributes(file.path) { &mut attributes } else { &mut others };
+        list.push(encode_path(file.path)?);
     }
     // Git converts a file by the .gitattributes in the index when the disk has none that it
     // reads, so what is gone goes first, then the attributes, then the other files.
-    let folders: HashSet<PyStr> = present.iter().copied().flat_map(folders_of).collect();
-    let mut submodules = HashSet::new();
-    for path in present.iter().filter(|path| folders.contains(**path)) {
-        if is_submodule(git, root, path)? {
-            submodules.insert((*path).clone());
-        }
-    }
-    let is_replaced = |path: &PyStr| folders.contains(path) && !submodules.contains(path) || folders_of(path).any(|folder| submodules.contains(&folder));
-    let (replaced, present): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| is_replaced(path));
-    let (attributes, others): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| is_attributes(path));
-    let encoded = |paths: Vec<&PyStr>| paths.into_iter().map(encode_path).collect::<Result<Vec<_>>>();
-    gone.extend(encoded(replaced)?);
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
     for paths in [attributes, others] {
-        call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &encoded(paths)?)?;
+        call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &paths)?;
     }
     Ok(())
-}
-
-fn is_submodule(git: &dyn Git, root: &[u8], path: &PyStr) -> Result<bool> {
-    let absolute = absolute_path(root, path)?;
-    if fs::symlink_metadata(os::os_path(&absolute).join(".git")).is_err() {
-        return Ok(false);
-    }
-    let mut args = git::args(&["--literal-pathspecs", "ls-files", "--stage", "--"]);
-    args.push(os::os_string(encode_path(path)?));
-    Ok(git.run(root, &args, &[0])?.starts_with(b"160000 "))
-}
-
-fn is_behind_link(root: &[u8], path: &PyStr) -> Result<bool> {
-    let absolute = absolute_path(root, path)?;
-    let mut folders = os::os_path(&absolute).ancestors().skip(1).take_while(|folder| *folder != os::os_path(root));
-    Ok(folders.any(|folder| fs::symlink_metadata(folder).is_ok_and(|info| info.is_symlink())))
 }
 
 pub fn write(git: &dyn Git, root: &[u8]) -> Result<String> {
@@ -273,15 +246,15 @@ impl PlannedTree {
             .collect::<Result<_>>()?;
         call_with_paths(&git, root, &["--literal-pathspecs", "reset", "--quiet", baseline], &others)?;
         // The page reads a new file from the disk, so its id is enough here, and thousands of new files stay fast.
-        // Only the diff of a file that became a folder needs what is in the folder,
-        // Git makes its check of line ends only when it stores a file, and it reads
-        // attributes in the index by their content.
+        // Three things need the content: the diff of a tracked path with a new file at it or under
+        // it, Git's check of line ends, and the attributes that Git reads from the index.
         let is_strict = !matches!(line(&git.run(root, &git::args(&["config", "core.safecrlf"]), &[0, 1])?).as_str(), "" | "false" | "warn");
         let old: HashSet<&PyStr> = entries.iter().filter(|entry| entry.kind != EntryKind::Untracked).map(|entry| &entry.path).collect();
         let is_new = |entry: &StatusEntry| {
-            entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !folders_of(&entry.path).any(|folder| old.contains(&folder))
+            entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !old.contains(&entry.path) && !folders_of(&entry.path).any(|folder| old.contains(&folder))
         };
-        stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
+        let shown = entries.iter().filter(|entry| !entry.staged && !is_new(entry));
+        stage(&git, root, shown.map(|entry| Reviewed { path: &entry.path, old_path: entry.original_path.as_ref(), is_deleted: entry.is_deleted() }))?;
         let not_stored: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
         let new: Vec<Vec<u8>> = not_stored.iter().map(encode_path).collect::<Result<_>>()?;
         call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;

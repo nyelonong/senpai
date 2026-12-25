@@ -13,7 +13,7 @@ use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
 use crate::reviewer::{interrupted, SignalGuard};
 use crate::snapshot::{collect_snapshot, absolute_path, commit_parents, is_reviewed, raw_changes, FileSnapshot, RepositorySnapshot, Snapshot};
-use crate::tree::{self, line, IndexCopy};
+use crate::tree::{self, line, IndexCopy, Reviewed};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
 const CHECK_TIMEOUT_ENV: &str = "SENPAI_CHECK_TIMEOUT";
@@ -130,12 +130,12 @@ impl<'a> Prepared<'a> {
 
     fn path_of(&self, submodule: &Prepared) -> Option<&PyStr> {
         let is_there = |file: &&FileSnapshot| absolute_path(&self.root, &file.path).is_ok_and(|path| path == submodule.root);
-        self.snapshot.files.iter().filter(|file| !file.staged).find(is_there).map(|file| &file.path)
+        self.snapshot.files.iter().filter(|file| !file.staged && !file.is_deleted).find(is_there).map(|file| &file.path)
     }
 
     fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, mut plan: Plan, done: &[Done]) -> Result<Ended> {
         let name = self.snapshot.root.display();
-        let files = self.snapshot.files.iter().filter(|f| !f.staged).map(|f| (&f.path, f.old_path.as_ref()));
+        let files = self.snapshot.files.iter().filter(|f| !f.staged).map(|f| Reviewed { path: &f.path, old_path: f.old_path.as_ref(), is_deleted: f.is_deleted });
         tree::stage(git, &self.root, files)?;
         // The person approved the content of the submodule, and its commit has an id only now.
         // So compare with the commit of the review, then take the new one.
