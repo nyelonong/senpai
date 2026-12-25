@@ -183,7 +183,6 @@ impl<'a> Prepared<'a> {
         Ok(Ended::Committed { id, problem })
     }
 
-    /// Git made a commit without a call of the last check, so nobody compared it.
     fn committed_unchecked(&self, git: &dyn Git, plan: &Plan) -> Result<Ended> {
         let id = line(&git::run(git, &self.root, &["rev-parse", "HEAD"])?);
         ledger::append_ledger(&plan.ledgers, &plan.consumed(&id))?;

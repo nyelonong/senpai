@@ -953,7 +953,6 @@ fn a_revoke_finds_the_repository_by_each_of_its_names() {
     assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
 }
 
-/// A merge of `other`, whose changes the person drops.
 fn shop_with_a_merge_that_keeps_the_files() -> Shop {
     let shop = Shop::new();
     git(&shop.root, &["checkout", "-q", "--", "price"]);
