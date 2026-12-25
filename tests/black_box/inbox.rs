@@ -47,6 +47,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("changes_that_cannot_be_recorded_are_refused_on_the_page", changes_that_cannot_be_recorded_are_refused_on_the_page),
     ("changes_whose_client_died_are_never_recorded", changes_whose_client_died_are_never_recorded),
     ("a_second_page_is_refused_while_the_first_decision_ends_the_review", a_second_page_is_refused_while_the_first_decision_ends_the_review),
+    ("a_recorded_cancellation_does_not_confirm_a_request", a_recorded_cancellation_does_not_confirm_a_request),
     ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
     ("a_stuck_service_does_not_hold_the_command", a_stuck_service_does_not_hold_the_command),
     ("the_page_never_shows_the_output_of_the_reviewer", the_page_never_shows_the_output_of_the_reviewer),
@@ -938,6 +939,22 @@ fn a_second_page_is_refused_while_the_first_decision_ends_the_review() {
         process.finish();
     }
     assert_eq!(answers, [409, 409, 409]);
+}
+
+fn a_recorded_cancellation_does_not_confirm_a_request() {
+    let mut case = Case::new();
+    let cancels = r#"#!/bin/sh
+SENPAI html-review "$@" >/dev/null
+id=$(printf '%s' "$2" | sed 's/.*"review_id": *"\([^"]*\)".*/\1/')
+printf '{"version":"1","review_id":"%s","decision":"cancelled","annotations":[]}\n' "$id"
+"#;
+    let path = script(&case.temp().join("cancels"), &cancels.replace("SENPAI", &shell_quote(&binary().to_string_lossy())));
+    case.set(REVIEWER_ENV, shell_quote(path.to_str().unwrap()));
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    assert_eq!(answer_to_changes(&url, "decision"), json!({"state": "unknown"}));
+    assert_eq!(process.finish().0, EXIT_NOT_APPROVED);
+    assert_eq!(ledger(&root).last().expect("an entry")["state"], "cancelled");
 }
 
 fn the_page_never_shows_the_output_of_the_reviewer() {

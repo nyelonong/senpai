@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::json::{Object, Value};
-use crate::ledger::APPROVING_DECISION;
 use crate::pystr::PyStr;
+use crate::result::ReviewResult;
 use crate::{commands, html, inbox, ledger, reviewer};
 
 pub(crate) const ENDED_OP: &str = "review-ended";
@@ -22,7 +22,7 @@ struct Waiting {
     /// A caller can give two reviews the same id, but two running clients never share a pid.
     client: Value,
     decided_at: Option<Instant>,
-    is_approval: bool,
+    decision: String,
     answer: Option<Object>,
 }
 
@@ -47,7 +47,7 @@ impl Outcomes {
         let field = |key: &str| message.get(key).cloned().unwrap_or(Value::Null);
         let client = field("client");
         let answer = (client == Value::Null).then(|| state("unknown"));
-        self.lock().push(Waiting { token: token.into(), review_id: field("review_id"), client, decided_at: None, is_approval: false, answer });
+        self.lock().push(Waiting { token: token.into(), review_id: field("review_id"), client, decided_at: None, decision: String::new(), answer });
     }
 
     pub(crate) fn decided(&self, token: &str, decision: &str) {
@@ -55,7 +55,7 @@ impl Outcomes {
         waiting.retain(|own| own.decided_at.is_none_or(|at| at.elapsed() < KEPT) && (decision != "cancelled" || own.token != token));
         if let Some(own) = waiting.iter_mut().find(|own| own.token == token) {
             own.decided_at = Some(Instant::now());
-            own.is_approval = decision == APPROVING_DECISION;
+            own.decision = decision.into();
         }
     }
 
@@ -64,7 +64,7 @@ impl Outcomes {
         // A client that runs its reviewer twice takes the result of the last run.
         if let Some(own) = self.lock().iter_mut().rev().find(|own| own.decided_at.is_some() && own.answer.is_none() && is_same(own)) {
             own.answer = Some(match message.get("state") {
-                Some(name) if name.is_str("recorded") && message.get("approved") == Some(&Value::Bool(own.is_approval)) => state("recorded"),
+                Some(name) if name.is_str("recorded") && message.get("decision").is_some_and(|decision| decision.is_str(&own.decision)) => state("recorded"),
                 Some(name) if name.is_str("recorded") => state("unknown"),
                 _ => state("refused").with("reason", message.get("reason").cloned()),
             });
@@ -119,9 +119,9 @@ fn reason(error: &Error) -> &'static str {
 }
 
 /// Never waits for the service: the result of the command does not depend on it.
-pub(crate) fn tell(review_id: &PyStr, outcome: &Result<i32>) {
+pub(crate) fn tell(review_id: &PyStr, outcome: &Result<ReviewResult>) {
     let message = match outcome {
-        Ok(code) => state("recorded").with("approved", *code == crate::EXIT_OK),
+        Ok(result) => state("recorded").with("decision", result.decision.as_str()),
         Err(error) => state("refused").with("reason", reason(error)),
     };
     inbox::notify_service(ENDED_OP, message.with("review_id", review_id).with("client", std::process::id()));
@@ -139,19 +139,19 @@ mod tests {
             outcomes.add(token, &review);
             outcomes.decided(token, "approve");
         }
-        outcomes.end(&review.with("state", "recorded").with("approved", true));
+        outcomes.end(&review.with("state", "recorded").with("decision", "approve"));
         let answers = ["first", "second"].map(|token| outcomes.now(token));
         assert_eq!(answers, [state("waiting"), state("recorded")]);
     }
 
     #[test]
     fn a_record_of_the_other_decision_confirms_nothing() {
-        for (decision, approved) in [("approve", false), ("request-changes", true)] {
+        for (decision, recorded) in [("approve", "request-changes"), ("request-changes", "approve"), ("request-changes", "cancelled")] {
             let outcomes = Outcomes::default();
             let review = Object::new().with("client", 7).with("review_id", "r1");
             outcomes.add("one", &review);
             outcomes.decided("one", decision);
-            outcomes.end(&review.with("state", "recorded").with("approved", approved));
+            outcomes.end(&review.with("state", "recorded").with("decision", recorded));
             assert_eq!(outcomes.now("one"), state("unknown"), "{decision}");
         }
     }

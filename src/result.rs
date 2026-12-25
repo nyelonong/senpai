@@ -3,9 +3,10 @@
 
 use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
-use crate::ledger::DECISIONS;
+use crate::ledger::{APPROVING_DECISION, DECISIONS};
 use crate::pystr::PyStr;
 use crate::request::{value_repr, PROTOCOL_VERSION};
+use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
 fn line_range_ok(target: &Object) -> bool {
     let (Some(start), Some(end)) = (target.get("start_line"), target.get("end_line")) else {
@@ -75,6 +76,10 @@ pub struct ReviewResult {
 }
 
 impl ReviewResult {
+    pub fn exit_code(&self) -> i32 {
+        if self.decision == APPROVING_DECISION { EXIT_OK } else { EXIT_NOT_APPROVED }
+    }
+
     pub fn to_value(&self) -> Value {
         Value::Object(
             Object::new()

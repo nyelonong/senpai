@@ -118,7 +118,7 @@ pub fn command_review(
     timeout: Option<u64>,
     mut recovery: Option<&mut Recovery>,
     screenshot_dir: Option<&str>,
-) -> Result<i32> {
+) -> Result<ReviewResult> {
     let _signals = reviewer::SignalGuard::install(&[libc::SIGINT]);
     let paths = ledger::ledger_paths(git, &request.repositories)?;
     // Revoke any prior approval first: nothing counts as approved until this
@@ -134,7 +134,7 @@ pub fn command_review(
             &request.repositories,
         ),
     )?;
-    let outcome = (|| -> Result<i32> {
+    let outcome = (|| -> Result<ReviewResult> {
         let snapshot = review_snapshot(git, request, launcher_name)?;
         interrupted_check()?;
         if let Some(recovery) = recovery.as_deref() {
@@ -158,14 +158,13 @@ pub fn command_review(
         );
         entry.annotations = Value::Array(result.annotations.clone());
         ledger::append_ledger(&paths, &entry)?;
-        let code = if result.decision == APPROVING_DECISION { EXIT_OK } else { EXIT_NOT_APPROVED };
         if let Some(recovery) = recovery.as_deref() {
-            recovery.finish(&result, code)?;
+            recovery.finish(&result, result.exit_code())?;
         }
         interrupted_check()?;
         emit(&result.to_value())?;
         interrupted_check()?;
-        Ok(code)
+        Ok(result)
     })();
     if let Err(error) = &outcome {
         let mut entry = Entry::new("error", Value::str("error"), Value::str(""), Value::from(&request.criterion), &request.repositories);
@@ -323,7 +322,7 @@ pub fn command_review_doc(
     launcher: &mut dyn Launcher,
     timeout: Option<u64>,
     mut recovery: Option<&mut Recovery>,
-) -> Result<i32> {
+) -> Result<ReviewResult> {
     let _signals = reviewer::SignalGuard::install(&[libc::SIGINT]);
     let path = request.path_bytes()?;
     let ledger_file = vec![ledger::document_ledger_path(git, &path)?];
@@ -337,7 +336,7 @@ pub fn command_review_doc(
             request,
         ),
     )?;
-    let outcome = (|| -> Result<i32> {
+    let outcome = (|| -> Result<ReviewResult> {
         let before = ledger::document_fingerprint(&path, &request.criterion)?;
         interrupted_check()?;
         if let Some(recovery) = recovery.as_deref() {
@@ -361,14 +360,13 @@ pub fn command_review_doc(
         );
         entry.annotations = Value::Array(result.annotations.clone());
         ledger::append_ledger(&ledger_file, &entry)?;
-        let code = if result.decision == APPROVING_DECISION { EXIT_OK } else { EXIT_NOT_APPROVED };
         if let Some(recovery) = recovery.as_deref() {
-            recovery.finish(&result, code)?;
+            recovery.finish(&result, result.exit_code())?;
         }
         interrupted_check()?;
         emit(&result.to_value())?;
         interrupted_check()?;
-        Ok(code)
+        Ok(result)
     })();
     if let Err(error) = &outcome {
         let mut entry = document_entry("error", Value::str("error"), Value::str(""), request);
