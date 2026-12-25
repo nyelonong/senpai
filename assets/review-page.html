@@ -653,6 +653,36 @@ button:has(>.q-icon){display:inline-flex; align-items:center; gap:7px}
 .row.asked .ln{position:relative}
 .row.asked .ln:first-child::before{content:"?"; position:absolute; left:3px; top:3px; width:15px; height:15px; border-radius:50%; font:700 10.5px/15px var(--font); text-align:center;
   color:var(--on-accent); background:var(--accent)}
+.q-ask{background:none; color:var(--accent); padding:3px 9px; margin-left:6px; font-size:13.5px; letter-spacing:0; vertical-align:1px}
+.q-ask:hover:not(:disabled){background:var(--accent-soft); border-color:transparent}
+#q-head{display:flex; gap:6px; align-items:center; flex-wrap:wrap}
+#q-head .q-ask{margin:0}
+#q-head .none{color:var(--muted); font-size:13.5px}
+#q-count{display:inline-flex; gap:8px; align-items:center}
+:is(.guide-left,.guide-pane)>.q-card.thread-card{margin:0 0 16px; max-width:none}
+.q-strip{grid-column:1 / -1; display:grid; gap:10px; margin:0 0 20px}
+#diff:not(.section,.doc)>.q-strip{margin:14px 16px}
+.q-strip>.q-card.thread-card,.q-strip>#composer.here{margin:0; max-width:760px}
+.q-badge{position:absolute; top:-9px; right:-7px; min-width:22px; height:22px; padding:0 6px; border-radius:999px; display:grid; place-content:center;
+  font:650 12.5px/1 var(--font); color:var(--accent); background:var(--surface); border:1.5px solid var(--accent)}
+.q-badge.new{background:var(--accent); color:var(--on-accent)}
+#q-list{position:fixed; z-index:25; right:24px; top:var(--q-top,130px); width:min(700px,calc(100vw - 48px)); max-height:min(560px,calc(100vh - 220px)); overflow:auto;
+  background:var(--surface); border-radius:18px; box-shadow:var(--shadow); padding:14px 10px 10px}
+#q-list .panel-head{padding:0 8px 6px 12px}
+#q-list h2{font-size:15.5px; font-weight:650}
+#q-list table{width:100%; border-collapse:collapse; table-layout:fixed}
+#q-list th{text-align:left; font-weight:500; font-size:13px; color:var(--faint); padding:4px 12px}
+#q-list th:nth-child(2){width:31%} #q-list th:nth-child(3){width:128px}
+#q-list td{padding:9px 12px; font-size:14px; vertical-align:baseline; overflow-wrap:anywhere}
+#q-list td:nth-child(2){color:var(--muted); font-size:13.5px}
+#q-list td:nth-child(3){color:var(--muted); font-size:13.5px; white-space:nowrap}
+#q-list td .warn{color:var(--warn-fg); font-weight:650}
+#q-list td .q-new{color:var(--on-accent)}
+#q-list tbody tr{cursor:pointer}
+#q-list tbody tr:hover td{background:var(--raised)}
+#q-list td:first-child{border-radius:12px 0 0 12px} #q-list td:last-child{border-radius:0 12px 12px 0}
+#q-list td button{all:unset; cursor:pointer}
+#q-list td button:focus-visible{outline:3px solid var(--accent); outline-offset:2px; border-radius:6px}
 /* Two buttons with two results have two looks. */
 #composer .acts{align-items:stretch; gap:8px}
 #composer .acts .link-like{background:none; color:var(--muted); font-size:13.5px; margin-right:auto}
@@ -665,6 +695,17 @@ button.q-send:has(>.q-icon){display:grid; gap:0 9px}
 .rows > #composer.here{margin:6px 12px 10px}
 .file:not(.split) > .rows > #composer.here{margin-left:116px; max-width:62ch}
 @media(max-width:760px){
+  #q-head{width:100%; margin-left:-12px; flex-wrap:nowrap; justify-content:space-between}
+  #q-head .none{margin-left:12px}
+  #q-head button,.q-ask{min-height:44px}
+  .q-ask{padding:3px 12px}
+  #q-list{inset:auto 0 0 0; width:auto; max-height:78vh; border-radius:20px 20px 0 0; padding:14px 8px calc(14px + env(safe-area-inset-bottom))}
+  #q-list .panel-head button{min-height:44px}
+  #q-list thead{display:none}
+  #q-list tr{display:grid; grid-template-columns:minmax(0,1fr) auto; padding:4px 0}
+  #q-list td{padding:4px 12px}
+  #q-list td:first-child{grid-column:1 / -1; padding-bottom:0}
+  #q-list td:nth-child(3){text-align:right}
   .q-acts button,.q-suggest button,.q-more button{min-height:44px}
   .q-more textarea{min-height:44px; font-size:16px; padding:10px 14px}
   .q-top{min-height:32px}
@@ -696,6 +737,7 @@ __SENPAI_MENU__
         <span class="chip del" id="chip-del"></span>
         <span class="chip warn" id="chip-comments" hidden></span>
       </div>
+      <div id="q-head"></div>
     </div>
   </div>
   <details id="agent-checked" hidden><summary id="agent-checked-names"></summary></details>
@@ -762,6 +804,7 @@ __SENPAI_MENU__
     <section id="diff"></section>
   </section>
 </main>
+<div id="q-list" role="region" aria-label="Your questions" hidden></div>
 <div id="composer" hidden>
   <div class="where" id="composer-where"></div>
   <textarea id="composer-text" rows="3" aria-labelledby="composer-where"></textarea>

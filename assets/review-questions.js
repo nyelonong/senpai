@@ -2,7 +2,7 @@
 
 const LONG_WAIT = 300;
 const QUESTION_ICON = "M4 6.500A2.500 2.500 0 016.500 4h11A2.500 2.500 0 0120 6.500v7a2.500 2.500 0 01-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 014 13.500z";
-const talk = {data: null, at: 0, threads: [], own: new Map(), isLost: false, isSending: false, unsure: null, request: null, tick: 0, composer: null};
+const talk = {data: null, at: 0, threads: [], own: new Map(), isLost: false, isSending: false, unsure: null, request: null, tick: 0, composer: null, strip: null, isListOpen: false, headDrawn: "", listDrawn: "", listLabels: []};
 
 // ------------------------------------------------------------------- reading
 
@@ -175,13 +175,16 @@ const isInComments = (text) => state.threads.some((thread) => thread.text === te
 
 // --------------------------------------------------------------------- cards
 
+const sectionOf = (about) => state.data.guide.sections.find(({title}) => title === about.name);
+
 function lineWords({start_line: start, end_line: end, side}) {
   return (start === end ? "line " + start : "lines " + start + "–" + end) + (side === "old" ? " (before)" : "");
 }
 
 function placeOf(about) {
   if (about.scope === "line") return about.path.split("/").pop() + ", " + lineWords(about);
-  return about.name;
+  if (about.scope === "review") return boot.mode === "document" ? "Whole document" : "Whole change";
+  return about.scope === "section" ? sectionOf(about).name : about.name;
 }
 
 function questionIcon() {
@@ -195,10 +198,20 @@ function questionIcon() {
   return svg;
 }
 
-function questionCard(thread) {
-  const own = ownOf(thread.number);
+function threadState(thread) {
   const open = openTurn(thread);
   const now = open ? situation(open) : "answered";
+  return {open, now, label: labelOf(now, open ? secondsWaited(open, secondsSince()) : 0, ownOf(thread.number).isNew)};
+}
+
+function showLabel(node, [text, kind]) {
+  node.textContent = text;
+  node.className = "state " + kind;
+}
+
+function questionCard(thread) {
+  const own = ownOf(thread.number);
+  const {open, now, label} = threadState(thread);
   const drawn = JSON.stringify([own.isOpen, thread.turns.map(({number, answer, change}) => [number, answer, change, change && isInComments(change)]), now, longTime(open, now), own.keepsCode, canAsk()]);
   if (own.drawn !== drawn) {
     keepFocus(() => {
@@ -207,9 +220,7 @@ function questionCard(thread) {
       Object.assign(own, {card, drawn});
     });
   }
-  const [text, kind] = labelOf(now, open ? secondsWaited(open, secondsSince()) : 0, own.isNew);
-  own.label.textContent = text;
-  own.label.className = "state " + kind;
+  showLabel(own.label, label);
   return own.card;
 }
 
@@ -336,7 +347,7 @@ function placeQuestions() {
   for (const thread of talk.threads) {
     const place = questionPlace(thread.about);
     if (!place) continue;
-    asked.add(place.first);
+    if (place.first) asked.add(place.first);
     const card = questionCard(thread);
     shown.add(card);
     put(place.anchor, card);
@@ -346,10 +357,117 @@ function placeQuestions() {
   for (const row of host.querySelectorAll(".asked")) if (!asked.has(row)) row.classList.remove("asked");
   for (const row of asked) row.classList.add("asked");
   placeComposer(put);
+  if (talk.strip?.children.length === 1) talk.strip.remove();
+  if (isSectionView()) markSection(host);
 }
 
 function questionPlace(about) {
-  return about.scope === "line" ? lineAnchor(about) : null;
+  const host = el("diff");
+  if (about.scope === "line") return lineAnchor(about);
+  if (about.scope === "review") return {anchor: questionStrip(host)};
+  if (!isSectionView()) return null;
+  const {section, look} = currentSection();
+  if (about.scope === "section") return section.title === about.name ? {anchor: host.querySelector(".guide-lead")} : null;
+  return look.part === about.id ? {anchor: host.querySelector(".guide-pane").querySelector("p")} : null;
+}
+
+// Questions about everything stand above it, after a start that nobody sees.
+function questionStrip(host) {
+  if (!talk.strip) {
+    const start = make("i", "");
+    start.hidden = true;
+    talk.strip = make("div", "q-strip", start);
+  }
+  if (host.firstElementChild !== talk.strip) keepFocus(() => host.prepend(talk.strip));
+  return talk.strip.firstElementChild;
+}
+
+function askButton(about) {
+  const label = "Ask about " + placeOf(about);
+  const button = clickable("q-ask", () => openComposer(about, "ask"), questionIcon(), "Ask");
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  return button;
+}
+
+function markSection(host) {
+  const {section, look} = currentSection();
+  const headings = [[host.querySelector(".guide-left"), {scope: "section", name: section.title}],
+    [host.querySelector(".guide-pane"), {scope: "part", id: look.part, name: guidePart(look.part).name}]];
+  for (const [side, about] of headings) {
+    const heading = side.querySelector("h2");
+    const button = heading.querySelector(".q-ask");
+    if (canAsk() && !button) heading.append(askButton(about));
+    if (!canAsk()) button?.remove();
+  }
+  for (const {id, code} of state.data.guide.parts) {
+    const mine = talk.threads.filter(({about}) => about.scope === "part" ? about.id === id : about.scope === "line" && code.some((shown) => holdsLine(shown, about)));
+    for (const key of ["part-", "gate-"]) for (const box of host.querySelectorAll('[data-key="' + key + id + '"]')) markBox(box, mine);
+  }
+}
+
+function markBox(box, threads) {
+  const badge = box.querySelector(".q-badge");
+  if (!threads.length) { badge?.remove(); return; }
+  const isNew = threads.some(({number}) => ownOf(number).isNew);
+  const node = badge || make("span", "");
+  node.className = "q-badge" + (isNew ? " new" : "");
+  node.textContent = threads.length > 1 ? threads.length + " ?" : "?";
+  node.title = isNew ? "New answer" : countOf(threads.length, "question");
+  if (!badge) box.append(node);
+}
+
+function holdsLine({file_index: index, side, lines, rows}, {repository, path, side: asked, start_line: line}) {
+  const file = state.files[index];
+  return file.path === path && file.repository === repository && (side === "before") === (asked === "old") && line >= lines[0] && line < lines[0] + rows.length;
+}
+
+function renderQuestionHead() {
+  if (!talk.data) return;
+  const fresh = talk.threads.filter(({number}) => ownOf(number).isNew).length;
+  const drawn = JSON.stringify([canAsk(), talk.data.takes, isNarrow(), talk.threads.length, fresh, talk.isListOpen]);
+  if (talk.headDrawn === drawn) return;
+  talk.headDrawn = drawn;
+  const nodes = [];
+  if (!talk.data.takes) nodes.push(make("span", "none", "This agent takes no questions"));
+  if (canAsk()) {
+    const all = boot.mode === "document" ? "document" : "change";
+    nodes.push(clickable("q-ask", () => openComposer({scope: "review"}, "ask"), questionIcon(), "Ask about the " + (isNarrow() ? "" : "whole ") + all));
+  }
+  if (talk.threads.length) {
+    const count = clickable("", () => { talk.isListOpen = !talk.isListOpen; showQuestions(); }, countOf(talk.threads.length, "question"));
+    count.id = "q-count";
+    count.setAttribute("aria-expanded", String(talk.isListOpen));
+    if (fresh) count.append(make("span", "q-new", fresh + " new"));
+    nodes.push(count);
+  }
+  el("q-head").replaceChildren(...nodes);
+}
+
+function renderQuestionList() {
+  const list = el("q-list");
+  list.hidden = !talk.isListOpen || !talk.threads.length;
+  if (list.hidden) { talk.listDrawn = ""; return; }
+  const drawn = JSON.stringify(talk.threads.map(({number}) => number));
+  if (talk.listDrawn !== drawn) {
+    talk.listDrawn = drawn;
+    drawQuestionList(list);
+  }
+  talk.threads.forEach((thread, index) => showLabel(talk.listLabels[index], threadState(thread).label));
+}
+
+function drawQuestionList(list) {
+  list.style.setProperty("--q-top", el("q-head").getBoundingClientRect().bottom + 8 + "px");
+  talk.listLabels = talk.threads.map(() => make("span", ""));
+  const rows = talk.threads.map((thread, index) => {
+    const go = () => goToQuestion(talk.threads.find(({number}) => number === thread.number));
+    const row = make("tr", "", make("td", "", clickable("", () => {}, thread.turns[0].text)), make("td", "", placeOf(thread.about)), make("td", "", talk.listLabels[index]));
+    row.addEventListener("click", go);
+    return row;
+  });
+  const head = make("thead", "", make("tr", "", ...["Question", "About", "State"].map((name) => make("th", "", name))));
+  const close = clickable("tiny", () => { talk.isListOpen = false; showQuestions(); }, "Close");
+  list.replaceChildren(make("div", "panel-head", make("h2", "", "Your questions"), close), make("table", "", head, make("tbody", "", ...rows)));
 }
 
 // The box to write in opens where the answer will be, so it never covers what
@@ -364,12 +482,15 @@ function placeComposer(put) {
 }
 
 function parkQuestions() {
+  talk.strip?.remove();
   if (talk.composer && talk.composer.parentElement !== document.body) document.body.append(talk.composer);
 }
 
 function showQuestions() {
   if (talk.composer && !talk.composer.hidden) showComposerWays();
   placeQuestions();
+  renderQuestionHead();
+  renderQuestionList();
   clearTimeout(talk.tick);
   const waiting = talk.data && !talk.data.ended && !talk.isLost ? talk.data.questions.filter(isUnanswered) : [];
   if (!waiting.length || document.hidden) return;
@@ -381,9 +502,27 @@ function goToQuestion(thread) {
   const own = ownOf(thread.number);
   own.isOpen = true;
   own.isNew = false;
-  if (thread.about.scope === "line") jumpToLine(thread.about);
+  talk.isListOpen = false;
+  showPlace(thread.about);
   showQuestions();
   own.card?.scrollIntoView({block: isNarrow() ? "center" : "nearest"});
+}
+
+const partsOf = ({boxes, gates, steps, reasons, knobs}) => [...(boxes || []), ...(gates || []), ...[steps, reasons, knobs].flatMap((list) => (list || []).map(({part}) => part))];
+
+function showPlace(about) {
+  const {sections, parts} = state.data.guide || {};
+  if (about.scope === "section") return setReviewView("section-" + sections.indexOf(sectionOf(about)));
+  const part = !isLinked() ? null : about.scope === "part" ? guidePart(about.id) : about.scope === "line" ? parts.find(({code}) => code.some((shown) => holdsLine(shown, about))) : null;
+  if (part) return showPart(part);
+  if (about.scope === "line") jumpToLine(about);
+}
+
+function showPart({id, kind}) {
+  const {sections} = state.data.guide;
+  const isHere = isSectionView() && partsOf(currentSection().section).includes(id);
+  if (!isHere) setReviewView("section-" + sections.findIndex((section) => partsOf(section).includes(id)));
+  choose((look) => ({part: id, key: null, ...(currentSection().section.kind === "map" ? {isAfter: isInVersion(kind, look.isAfter) ? look.isAfter : !look.isAfter} : {})}));
 }
 
 const isNarrow = () => matchMedia("(max-width:760px)").matches;
@@ -416,7 +555,8 @@ async function askFromComposer() {
   const text = el("composer-text").value.trim();
   if (!text) { say("A question needs text.", "warn"); el("composer-text").focus(); return; }
   const target = state.pendingTarget;
-  if (!await sendQuestion({about: target, text}) || state.pendingTarget !== target) return;
+  const about = target.scope === "part" ? {scope: "part", name: target.id} : target;
+  if (!await sendQuestion({about, text}) || state.pendingTarget !== target) return;
   hideComposer();
   state.selection = null;
   paintSelection();

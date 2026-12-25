@@ -176,7 +176,7 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.attributes = {};
-    this.style = {};
+    this.style = {setProperty() {}};
     this.listeners = {};
     this.hidden = false;
     if (tag === 'textarea') this.value = '';
@@ -197,6 +197,7 @@ class Element {
   append(...children) { children.forEach(child => this.appendChild(typeof child === 'string' ? new TextNode(child) : child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
+  prepend(node) { node.remove(); node.parent = this; this.children.unshift(node); }
   get nextElementSibling() { return this.parent.children.slice(this.parent.children.indexOf(this) + 1).find(child => child.nodeType === 1) || null; }
   after(node) { node.remove?.(); const siblings = this.parent.children; siblings.splice(siblings.indexOf(this) + 1, 0, node); node.parent = this.parent; }
   replaceWith(node) { this.after(node); this.remove(); }
@@ -234,7 +235,7 @@ function page(lines, file = {}) {
   ui.composer.hidden = true;
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
-  ['composer-save', 'composer-ask', 'review-comment'].forEach(id => { ui[id] = new Element(); });
+  ['composer-save', 'composer-ask', 'review-comment', 'q-head', 'q-list'].forEach(id => { ui[id] = new Element(); });
   const context = {PHONE: false, ACTS: false, matchMedia: () => ({matches: false}), clearTimeout, state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
     md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
     el: id => ui[id], document: {body: new Element('body'), createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
@@ -246,7 +247,7 @@ function page(lines, file = {}) {
     'setReviewView', 'onReviewTabKey', 'renderGuideOverview', 'renderGuidedDiff', 'guideLayout', 'visibleFiles',
     'markThreadedRows', 'lineAnchor', 'jumpToLine', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
-    'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
+    'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'countOf', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
     'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile'];
   vm.createContext(context);
   vm.runInContext([...functions.map(pageFunction), pageOf('review-guide.js'), pageOf('review-questions.js')].join('\n'), context);
@@ -2295,14 +2296,13 @@ test('a question and what follows it are one thread', () => {
   assert.deepEqual(threads.map(({number, turns}) => [number, turns.map(turn => turn.number)]), [[1, [1, 3]], [2, [2]]]);
 });
 
-function talkPage() {
-  const setup = page([line('context', 1, 1), line('add', null, 2), line('add', null, 3)]);
+function talkPage(setup = page([line('context', 1, 1), line('add', null, 2), line('add', null, 3)])) {
   const {context, state, ui} = setup;
   const posts = [];
   const replies = [];
   const body = context.document.body;
   body.append(ui.composer);
-  Object.assign(state, {data: {}, nextThreadId: 1});
+  Object.assign(state, {data: state.data || {}, nextThreadId: 1});
   Object.assign(context, {crypto, AbortController, setTimeout: () => 0, NotSent: class extends Error {}, keepDraft() {}, renderFooter() {}, reviewText: () => ui['review-comment'].value || ''});
   Object.assign(context.boot, {url: '/review/'});
   context.document.createElementNS = (_, tag) => new Element(tag);
@@ -2442,4 +2442,51 @@ test('a page that nobody looks at holds no connection', async () => {
   listeners.forEach(listener => listener());
   await end;
   assert.deepEqual(seen, ['/review/api/questions', '/review/api/questions?seen=7']);
+});
+
+test('a part, a section and the whole change take a question, and each answer stays there', async () => {
+  const setup = linkedPage();
+  setup.context.jumpToLine = () => {};
+  const {context, ui, take, cards, press, posts, replies, state} = talkPage(setup);
+  const about = {part: {scope: 'part', id: 'total', name: 'Total'}, section: {scope: 'section', name: 'Title'}, review: {scope: 'review'}};
+  take(talkOf([asked(1, 'answered', {about: about.part}), asked(2, 'given', {about: about.review})]));
+  setup.press('part-total');
+  const pane = () => ui.diff.querySelector('.guide-pane');
+  assert.match(pane().textContent, /Question 1Agent/);
+  assert.match(ui.diff.firstElementChild.textContent, /Your question · Whole changeWaiting 5 sQuestion 2/);
+  const badge = key => ui.diff.querySelector('[data-key="' + key + '"]').querySelector('.q-badge')?.textContent;
+  assert.deepEqual([badge('part-total'), badge('part-order')], ['?', undefined]);
+  setup.press('part-order');
+  assert.doesNotMatch(pane().textContent, /Question 1/);
+  pane().querySelector('.q-ask').listeners.click();
+  assert.deepEqual([ui['composer-save'].hidden, ui['composer-ask'].hidden, ui['composer-where'].textContent], [true, false, 'About: Order']);
+  ui['composer-text'].value = 'Who is the buyer?';
+  replies.push({status: 200});
+  await context.askFromComposer();
+  assert.deepEqual(plain(posts[0][1].about), {scope: 'part', name: 'order'});
+  take(talkOf([asked(1, 'answered', {about: about.part}), asked(3, 'waits', {about: shopLine(3), follows: null})]));
+  assert.equal(badge('part-total'), '2 ?');
+  assert.equal(ui.diff.querySelectorAll('.q-strip').length, 0);
+  context.setReviewView('section-1');
+  assert.equal(cards().length, 0);
+  press(ui['q-head'], '2 questions');
+  const rows = ui['q-list'].querySelector('tbody').children;
+  assert.deepEqual(rows.map(row => row.textContent), ['Question 1TotalAnswered', 'Question 3example.js, line 3Waiting 5 s']);
+  rows[0].listeners.click();
+  assert.ok(ui['q-list'].hidden);
+  assert.match(pane().textContent, /Question 1Agent/);
+});
+
+test('the head says when an agent takes no questions', () => {
+  const {ui, take, press, state} = talkPage(linkedPage());
+  take(talkOf([], {can_answer: false, takes: false, listens: false}));
+  assert.equal(ui['q-head'].textContent, 'This agent takes no questions');
+  assert.equal(ui.diff.querySelectorAll('.q-ask').length, 0);
+  take(talkOf([]));
+  assert.equal(ui['q-head'].textContent, 'Ask about the whole change');
+  assert.equal(ui.diff.querySelectorAll('.q-ask').length, 2);
+  press(ui['q-head'], 'Ask about the whole change');
+  assert.deepEqual(plain(state.pendingTarget), {scope: 'review'});
+  take(talkOf([], {ended: 'stopped'}));
+  assert.equal(ui.diff.querySelectorAll('.q-ask').length, 0);
 });
