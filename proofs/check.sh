@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks the model of the approval rule. Nothing is installed: Java comes from
 # Nix, and quint and its engines go to ~/.npm and ~/.quint.
+# One checker runs at a time, and limit.py stops it above 4 GB of memory.
 # usage: proofs/check.sh [--long] [WORD]
 #   --long  also the runs that take longer than 5 minutes
 #   WORD    only the runs with this word in the name
@@ -30,7 +31,7 @@ JAVA
 chmod +x "$WORK/bin/java"
 PATH="$WORK/bin:$PATH"
 
-$QUINT typecheck "$HERE/approval.qnt" || exit 2
+$QUINT typecheck "$HERE/unbounded.qnt" || exit 2
 
 ALL="page tree reportParent exactCommit newLine consumeFirst reviewId"
 SAFE="onlyApproved onlyOnce noFalseApproval endedStaysEnded neverSilent"
@@ -72,6 +73,27 @@ MODULE
   cd "$HERE" || exit 2
 }
 
+# prove EXPECTED NAME START STEPS PROPERTY WITHOUT, in unbounded.qnt with Apalache.
+# WITHOUT is a fix that is taken out, or empty.
+prove() {
+  local expected=$1 name=$2 folder="$WORK/run" found memory
+  [[ "$name" == *"$only"* ]] || return 0
+  rm -rf "$folder"; mkdir "$folder"; cp "$HERE"/*.qnt "$folder/"; cd "$folder" || exit 2
+  if [ -n "$6" ]; then
+    sed "/FIXES = Set/s/\"$6\", //" "$HERE/unbounded.qnt" > unbounded.qnt
+    cmp -s "$HERE/unbounded.qnt" unbounded.qnt && { echo "cannot take out $6"; exit 2; }
+  fi
+  JVM_ARGS=-Xmx3g "$HERE/limit.py" $MEGABYTES $QUINT verify unbounded.qnt --backend apalache \
+    --init "$3" --step oneStep --max-steps "$4" --invariant "$5" > out 2>&1
+  if grep -q "^\[ok\]" out; then found=holds
+  elif grep -q "^\[violation\]" out; then found=fails
+  else found=broken; fi
+  memory=$(sed -n 's/^limit.py: at most \(.*\) MB$/\1/p' out)
+  printf '%-6s %-52s %-6s %10s        %5s MB\n' "$([ $found = "$expected" ] && echo ok || echo WRONG)" "$name" "$found" "any" "${memory:-?}"
+  [ $found = "$expected" ] || { bad=$((bad + 1)); tail -5 out; }
+  cd "$HERE" || exit 2
+}
+
 echo "== The code of today"
 for property in onlyApproved endedStaysEnded neverSilent; do
   run fails "today, anything happens: $property" $property "" "" "$ANY" false 2 "A B" 1 11
@@ -87,6 +109,12 @@ run holds "fixed, anything happens" "$SAFE" "$ALL" "" "$ANY" false 1 "A B" 1,2 1
 run holds "fixed, anything happens, more changes" "$SAFE" "$ALL" "" "$ANY" false 3 "A B A+x" 1 11
 run holds "fixed, nothing fails: a commit follows" commitFollows "$ALL" "" "" false 0 "A" 1 11
 run holds "fixed, but with git commit: never silent" "onlyOnce noFalseApproval endedStaysEnded neverSilent" "$(without exactCommit)" "" "$ANY" false 2 "A B" 1 11
+
+echo "== The code with the fixes, any number of steps: A and C"
+prove holds "proof, the start" start 0 staysTrue ""
+prove holds "proof, one step from any state" anyState 2 staysTrue ""
+prove fails "proof, a commit is among the steps" anyState 2 nothingIsCommitted ""
+for fix in page tree exactCommit; do prove fails "proof, without $fix" anyState 2 staysTrue $fix; done
 
 echo "== Remove one fix from the fixed code"
 run fails "gap 1, without page" onlyApproved "$(without page)" "" "edit" false 2 "A B" 1 11
