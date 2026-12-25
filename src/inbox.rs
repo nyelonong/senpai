@@ -271,13 +271,15 @@ fn connect_or_start(at_address: bool) -> Result<UnixStream> {
     if let Ok(stream) = connect(&socket) {
         return Ok(stream);
     }
-    if let Some(_waiting) = at_address.then(|| address::wake(&dir)).flatten() {
+    if at_address && address::wake(&dir).is_some() {
         let deadline = Instant::now() + START_WAIT / 2;
         while Instant::now() < deadline {
+            // Again each time: a service that ends at this moment can take the connection with it.
+            let _waiting = address::wake(&dir);
             if let Ok(stream) = connect(&socket) {
                 return Ok(stream);
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(50));
         }
         address::forget_sign_ins(&dir)?;
     }
@@ -298,12 +300,11 @@ fn connect_or_start(at_address: bool) -> Result<UnixStream> {
     }
 }
 
-fn wait_for_exit() {
-    let Ok(socket) = socket_path() else { return };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && UnixStream::connect(&socket).is_ok() {
-        thread::sleep(Duration::from_millis(50));
-    }
+/// `service` said that it stops. Its end closes the connection, and until then
+/// it still takes requests of the page, though its socket file is gone.
+fn wait_for_exit(mut service: BufReader<UnixStream>) {
+    set_wait(service.get_ref(), Duration::from_secs(5));
+    let _ = service.read_to_end(&mut Vec::new());
 }
 
 /// Sends one request and returns its first reply with the open connection.
@@ -335,7 +336,7 @@ fn exchange_within(message: Object, wait: Option<Duration>) -> Result<(BufReader
             Ok(Some(Value::Object(reply))) => {
                 match reply.get("error").and_then(Value::as_pystr) {
                     Some(code) if code == "restart" => {
-                        wait_for_exit();
+                        wait_for_exit(reader);
                         restarts += 1;
                         continue;
                     }
@@ -1826,14 +1827,16 @@ pub(crate) fn stop_when_idle() -> Result<()> {
     let Ok(mut stream) = connect(&socket_path()?) else { return Ok(()) };
     set_wait(&stream, ANSWER_WAIT);
     let asked = Object::new().with("op", "yield").with("build", build_id());
-    let answer = write_message(&mut stream, &Value::Object(asked)).and_then(|()| read_message(&mut BufReader::new(stream)));
+    let sent = write_message(&mut stream, &Value::Object(asked));
+    let mut reader = BufReader::new(stream);
+    let answer = sent.and_then(|()| read_message(&mut reader));
     if answer.as_ref().is_err_and(is_timeout) {
         return Err(no_answer());
     }
     match answer.ok().flatten().as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_pystr) {
         Some(error) if error != "restart" => Err(Error::Other(error.display())),
         _ => {
-            wait_for_exit();
+            wait_for_exit(reader);
             Ok(())
         }
     }
@@ -2044,10 +2047,11 @@ pub fn serve_main(argv: &[PyStr]) -> i32 {
                 Err(_) => return not_running(),
             };
             let sent = write_message(&mut stream, &Value::Object(Object::new().with("op", "stop")));
-            let stopped = sent.is_ok() && read_message(&mut BufReader::new(stream)).is_ok();
+            let mut reader = BufReader::new(stream);
+            let stopped = sent.is_ok() && read_message(&mut reader).is_ok();
             print_json(Object::new().with("stopped", stopped));
             if stopped {
-                wait_for_exit();
+                wait_for_exit(reader);
                 crate::EXIT_OK
             } else {
                 crate::EXIT_ERROR
