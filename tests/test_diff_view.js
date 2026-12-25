@@ -2676,7 +2676,7 @@ function talkPage(setup = page([line('context', 1, 1), line('add', null, 2), lin
   const body = context.document.body;
   body.append(ui.composer);
   Object.assign(state, {data: state.data || {}, nextThreadId: 1});
-  Object.assign(context, {crypto, AbortController, setTimeout: () => 0, NotSent: class extends Error {}, keepDraft() {}, renderFooter() {}, reviewText: () => ui['review-comment'].value || ''});
+  Object.assign(context, {crypto, AbortController, setTimeout: () => 0, NotSent: class extends Error {}, keepDraft() {}, renderFooter() {}, askOutcome: async () => ({state: 'unknown'}), reviewText: () => ui['review-comment'].value || ''});
   Object.assign(context.boot, {url: '/review/'});
   context.document.createElementNS = (_, tag) => new Element(tag);
   Object.assign(context.document, {activeElement: body, hidden: false, addEventListener() {}});
@@ -3008,16 +3008,122 @@ test('a request takes the open questions with it, at their lines', () => {
   assert.equal(sent.length, 1, 'nothing to send');
 });
 
-test('a review that ended takes no decision, and says how it ended', () => {
-  for (const [ended, words] of [['stopped', 'because the agent stopped. Nothing is approved.'], ['cancelled', 'Nothing is approved.'], ['approve', 'Somebody approved'], ['request-changes', 'Somebody requested changes'], ['unknown', 'did not hear how']]) {
+test('a review that ended says how, only as far as the page knows', async () => {
+  const late = 'The time limit of the review ended before the command could finish.';
+  const cases = [
+    ['stopped', {state: 'refused', reason: late}, /^This review is over, and nothing is approved\./, /over, and nothing is approved\. The time limit/],
+    ['stopped', {state: 'unknown'}, /^This review is over, and nothing is approved\./, /command of your agent stopped/],
+    ['cancelled', {state: 'recorded'}, /nothing is approved/, /cancelled or ran out of time\. Nothing is approved/],
+    ['approve', {state: 'recorded'}, /^An approval was sent\. It counts after/, /over\. It was approved\./],
+    ['approve', {state: 'refused', reason: 'The code changed while the review was open.'}, /^An approval was sent/, /did not count, so nothing is approved\. The code changed/],
+    ['approve', {state: 'unknown'}, /^An approval was sent/, /cannot tell if it counts/],
+    ['request-changes', {state: 'recorded'}, /^A request for changes was sent/, /over\. Changes were requested/],
+    ['request-changes', {state: 'refused'}, /^A request for changes was sent/, /may not have the comments/],
+    ['request-changes', {state: 'unknown'}, /^A request for changes was sent/, /cannot tell if your agent has it/],
+    ['unknown', null, /did not hear how/, /did not hear how/],
+  ];
+  for (const [ended, outcome, first, then] of cases) {
+    const {context, ui, settle} = decisionPage();
+    let learn;
+    context.fetch = async () => ({ok: true, json: async () => talkOf([], {ended})});
+    context.askOutcome = () => outcome ? new Promise(resolve => { learn = () => resolve(outcome); }) : assert.fail('nobody knows it');
+    const end = vm.runInContext('followQuestions()', context);
+    await settle();
+    assert.match(ui['q-notice'].textContent, first, ended);
+    learn?.();
+    await end;
+    assert.match(ui['q-notice'].textContent, then, ended);
+    assert.doesNotMatch(ui['q-notice'].textContent, /Somebody|another page/);
+  }
+});
+
+test('a page that first looks after the end shows the end, with the answers', async () => {
+  const {context, ui, cards} = decisionPage();
+  context.askOutcome = async () => ({state: 'unknown'});
+  context.fetch = async () => ({ok: true, json: async () => talkOf([asked(1, 'answered')], {ended: 'stopped', listens: false})});
+  await vm.runInContext('followQuestions()', context);
+  assert.ok(ui.approve.disabled && !ui['q-notice'].hidden);
+  assert.match(cards()[0].textContent, /Answer 1/);
+  const none = decisionPage();
+  none.context.fetch = async () => ({ok: false, status: 404});
+  await vm.runInContext('followQuestions()', none.context);
+  assert.ok(none.ui.approve.disabled && !none.ui['q-notice'].hidden);
+  assert.doesNotMatch(none.ui['q-head'].textContent, /takes no questions/, 'the page does not know that');
+});
+
+test('an answer that comes with the end is shown, and a decision that is maybe sent stays said until its result', async () => {
+  const {take, context, said, cards} = decisionPage();
+  take(talkOf([asked(1, 'given')]));
+  take(talkOf([asked(1, 'answered')], {ended: 'approve'}));
+  assert.match(said(), /The agent answered: Question 1/);
+  assert.match(cards()[0].textContent, /New answer/);
+  for (const [isUnsure, outcome, stays] of [[true, 'unknown', true], [true, 'recorded', false], [false, 'unknown', false]]) {
+    const {context, state, said, settle} = decisionPage();
+    let learn;
+    Object.assign(context, {fetch: async () => ({ok: true, json: async () => talkOf([], {ended: 'approve'})}), askOutcome: () => new Promise(resolve => { learn = resolve; })});
+    state.isUnsure = isUnsure;
+    context.say('Look, then try again.', 'error');
+    const end = vm.runInContext('followQuestions()', context);
+    await settle();
+    assert.equal(Boolean(said()), isUnsure);
+    learn({state: outcome});
+    await end;
+    assert.equal(Boolean(said()), stays, outcome);
+  }
+});
+
+test('the same change for two lines is accepted for one line at a time', () => {
+  const {state, take, cards, press, ui} = talkPage();
+  const change = 'Add a test.';
+  const card = number => cards().find(one => one.dataset.question === String(number));
+  take(talkOf([asked(1, 'answered', {change}), asked(2, 'answered', {change, about: shopLine(3)}), asked(3, 'answered', {change, about: {scope: 'review'}})]));
+  press(card(1), 'Add to my comments');
+  assert.match(card(1).textContent, /In your comments/);
+  for (const other of [2, 3]) assert.match(card(other).textContent, /Add to my comments/);
+  assert.deepEqual(plain(state.threads.map(({text, target}) => [text, target.start_line])), [[change, 2]]);
+  ui['review-comment'].value = 'Fee: Add a test. Soon.';
+  take(talkOf([asked(3, 'answered', {change, about: {scope: 'review'}})]));
+  assert.match(card(3).textContent, /Add to my comments/, 'a part of another sentence is no comment');
+  press(card(3), 'Add to my comments');
+  assert.match(card(3).textContent, /In your comments/);
+  assert.equal(ui['review-comment'].value, 'Fee: Add a test. Soon.\nAdd a test.');
+});
+
+test('typed words count also in a folded card and in another view', () => {
+  const {context, take, cards} = talkPage();
+  const isTyped = () => Boolean(vm.runInContext('hasTypedQuestion()', context));
+  take(talkOf([asked(1, 'answered')]));
+  assert.equal(isTyped(), false);
+  const field = cards()[0].querySelector('textarea');
+  field.value = 'And five';
+  field.listeners.input();
+  cards()[0].querySelectorAll('button')[0].listeners.click();
+  assert.equal(cards()[0].querySelector('textarea'), null);
+  assert.equal(isTyped(), true);
+  take(talkOf([]));
+  assert.equal(isTyped(), false, 'a question that is gone holds nobody back');
+});
+
+test('an answer ends the dialog of a request too', () => {
+  const {context, take, sent, dialog, said} = decisionPage();
+  take(talkOf([asked(1, 'given')]));
+  context.requestChanges();
+  assert.match(dialog(), /1 question without an answer goes to the agent/);
+  take(talkOf([asked(1, 'answered')]));
+  assert.equal(dialog(), null);
+  assert.match(said(), /The agent answered/);
+  assert.deepEqual(sent, []);
+});
+
+test('a review that ended takes no decision and no question', () => {
+  for (const ended of ['stopped', 'cancelled', 'approve', 'request-changes', 'unknown']) {
     const {context, take, sent, ui, cards} = decisionPage();
     take(talkOf([asked(1, 'given')]));
     take(talkOf([asked(1, 'given')], {ended}));
-    assert.ok(ui['q-notice'].textContent.includes(words), ended);
     assert.ok(['approve', 'changes', 'cancel', 'review-comment'].every(id => ui[id].disabled), ended);
     context.approve();
     assert.deepEqual(sent, []);
-    assert.match(cards()[0].textContent, ended === 'stopped' ? /No answer.*The agent stopped before/ : /No answer.*The review ended before/);
+    assert.match(cards()[0].textContent, ended === 'unknown' ? /No answer.*did not hear if the agent answered/ : /No answer.*The review ended before/);
   }
 });
 

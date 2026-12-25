@@ -68,22 +68,24 @@ pub(crate) enum Heard {
     Nothing,
 }
 
-/// How the last reviews ended. A page that did not wait at that moment asks later.
+/// What the pages of the last reviews showed at the end. A page that nobody
+/// looked at then asks later, and an agent that was told "the person has your
+/// answer" must be right.
 #[derive(Default)]
-pub(crate) struct Ends(Mutex<Vec<(String, PyStr)>>);
+pub(crate) struct Ends(Mutex<Vec<(String, Object)>>);
 
 impl Ends {
     pub(crate) fn add(&self, token: &str, talk: &Talk) {
-        let Some(how) = talk.lock().end.clone() else { return };
+        let last = talk.page_value(None);
         let mut ends = self.0.lock().expect("ends");
-        ends.push((token.into(), how));
+        ends.push((token.into(), last));
         let old = ends.len().saturating_sub(KEPT_ENDS);
         ends.drain(..old);
     }
 
     pub(crate) fn of(&self, token: &str) -> Option<Object> {
         let ends = self.0.lock().expect("ends");
-        ends.iter().find(|(own, _)| constant_time_eq(own, token)).map(|(_, how)| Object::new().with("ended", how))
+        ends.iter().find(|(own, _)| constant_time_eq(own, token)).map(|(_, last)| last.clone())
     }
 }
 
@@ -234,7 +236,7 @@ impl Talk {
         Object::new()
             .with("can_answer", self.key.is_some())
             .with("takes", state.listeners > 0)
-            .with("listens", state.listener.is_some())
+            .with("listens", state.listener.is_some() && state.end.is_none())
             .with("changed", state.is_changed)
             .with("ended", state.end.clone())
             .with("revision", Value::Int(state.revision))
@@ -251,22 +253,26 @@ impl Talk {
         }
     }
 
-    /// Says whether the person sees the answer. False means that they took the question back.
-    pub(crate) fn answer(&self, number: i128, text: Option<PyStr>, change: Option<PyStr>) -> Result<bool, String> {
+    /// Says whether the person sees the answer. False means that they took the
+    /// question back, and None that the review is over.
+    pub(crate) fn answer(&self, number: i128, text: Option<PyStr>, change: Option<PyStr>) -> Result<Option<bool>, String> {
         let text = short(text, "The answer needs text.").map_err(|(_, error)| error)?;
         let change = change.map(|change| short(Some(change), "The change needs text.")).transpose().map_err(|(_, error)| error)?;
         let mut state = self.lock();
+        if state.end.is_some() {
+            return Ok(None);
+        }
         if number < 1 || number > state.asked {
             return Err(format!("this review has no question {number}"));
         }
-        let Some(question) = state.questions.iter_mut().find(|question| question.number == number) else { return Ok(false) };
+        let Some(question) = state.questions.iter_mut().find(|question| question.number == number) else { return Ok(Some(false)) };
         if let Stage::Answered { text: said, change: proposed } = &question.stage {
             let is_repeat = *said == text && *proposed == change;
-            return if is_repeat { Ok(true) } else { Err(format!("question {number} has another answer already, so the person does not see this one")) };
+            return if is_repeat { Ok(Some(true)) } else { Err(format!("question {number} has another answer already, so the person does not see this one")) };
         }
         question.stage = Stage::Answered { text, change };
         self.change(&mut state);
-        Ok(true)
+        Ok(Some(true))
     }
 
     pub(crate) fn has_ended(&self) -> bool {
@@ -344,5 +350,20 @@ impl Talk {
         while state.listener == Some(listener) && state.end.is_none() {
             state = self.changed.wait(state).expect("questions");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_answers_after_the_end() {
+        let talk = Talk::new(Some("key".into()), &Value::Null);
+        talk.listen().unwrap();
+        talk.ask(br#"{"id":"a","text":"Why two?","about":{"scope":"review"}}"#, |_| Err("no line".into())).unwrap();
+        talk.end(&"approve".into());
+        assert_eq!(talk.answer(1, Some("One for each shop.".into()), None), Ok(None));
+        assert_eq!(json::dumps(&Value::Object(talk.page_value(None)), json::COMPACT).matches("answered").count(), 0);
     }
 }

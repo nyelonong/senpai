@@ -371,6 +371,8 @@ pub(crate) fn talk_to_running_service(message: Object) -> Result<Option<(BufRead
     let mut reader = BufReader::new(stream);
     match read_message(&mut reader).map_err(failure)? {
         Some(Value::Object(reply)) => match reply.get("error").and_then(Value::as_pystr) {
+            // Only a service without an open review says this.
+            Some(error) if error == "restart" => Ok(None),
             Some(error) => Err(Error::Launcher(error.display())),
             None => Ok(Some((reader, reply))),
         },
@@ -1237,6 +1239,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         let _ = reply(&mut writer, Object::new().with("stopped", true));
         service.shutdown();
     }
+    // The review stays with this service, so an agent of another build must reach it here.
+    if op == talk::OP {
+        return serve_answers(service, &message, reader, writer);
+    }
     if op == "yield" || !matches!(text_field(&message, "build"), Some(b) if b == service.build.as_str()) {
         let inbox = service.lock();
         if inbox.items.is_empty() && inbox.connections == 1 {
@@ -1366,7 +1372,6 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
         }
-        talk::OP => serve_answers(service, &message, reader, writer),
         "ask" => {
             if title.strip().is_empty() {
                 let _ = reply(&mut writer, Object::new().with("error", "a question needs text"));
@@ -1482,7 +1487,11 @@ fn serve_answers(service: &Service, message: &Object, reader: BufReader<UnixStre
     talk.note_change(message.get("changed"));
     let answered = message.get("question").and_then(Value::as_int).map(|number| talk.answer(number, text_field(message, "text"), text_field(message, "change")));
     let shown = match answered.transpose() {
-        Ok(shown) => shown,
+        Ok(Some(None)) => {
+            say(Object::new().with("ended", true));
+            return;
+        }
+        Ok(shown) => shown.flatten(),
         Err(error) => {
             say(Object::new().with("error", error));
             return;

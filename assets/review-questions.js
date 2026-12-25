@@ -2,7 +2,7 @@
 
 const LONG_WAIT = 300;
 const QUESTION_ICON = "M4 6.500A2.500 2.500 0 016.500 4h11A2.500 2.500 0 0120 6.500v7a2.500 2.500 0 01-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 014 13.500z";
-const talk = {data: null, at: 0, threads: [], own: new Map(), isLost: false, isSending: false, unsure: null, request: null, tick: 0, composer: null, strip: null, isListOpen: false, dialog: null, noticeDrawn: "", headDrawn: "", listDrawn: "", listLabels: []};
+const talk = {data: null, at: 0, threads: [], own: new Map(), isLost: false, outcome: null, isSending: false, unsure: null, request: null, tick: 0, composer: null, strip: null, isListOpen: false, noticeDrawn: "", headDrawn: "", listDrawn: "", listLabels: []};
 
 // ------------------------------------------------------------------- reading
 
@@ -62,10 +62,10 @@ function takeQuestions(data) {
   const fresh = talk.data ? data.questions.filter((question) => !isUnanswered(question) && (!before.has(question.number) || isUnanswered(before.get(question.number)))) : [];
   Object.assign(talk, {data, at: Date.now(), isLost: false, threads: questionThreads(data.questions)});
   for (const {number, follows} of fresh) ownOf(follows ?? number).isNew = true;
-  if (state.dialog && (fresh.length && state.dialog === talk.dialog || isApprovalOff())) closeDialog();
+  if (state.dialog && (fresh.length || isApprovalOff())) closeDialog();
   showQuestions();
-  if (data.ended) say("");
-  else if (fresh.length) announceAnswer(fresh.at(-1));
+  if (fresh.length) announceAnswer(fresh.at(-1));
+  else if (data.ended && !state.isUnsure) say("");
 }
 
 function announceAnswer({number, follows, text}) {
@@ -97,12 +97,13 @@ async function followQuestions() {
       const seen = talk.data && !talk.isLost ? "?seen=" + talk.data.revision : "";
       const response = await readQuestions(boot.url + "api/questions" + seen, talk.request.signal);
       if (!response.ok && response.status !== 404) throw new Error("questions " + response.status);
-      const data = {...talk.data, ...(response.ok ? await response.json() : {ended: "unknown", questions: talk.data?.questions || []})};
+      const data = {questions: [], ...talk.data, ...(response.ok ? await response.json() : {ended: "unknown"})};
       await untilOpen();
       if (state.submitted) return;
       takeQuestions(data);
       failures = 0;
-      if (!data.can_answer || data.ended) return;
+      if (data.ended) return learnOutcome();
+      if (!data.can_answer) return;
     } catch {
       if (talk.request.signal.aborted) continue;
       failures += 1;
@@ -110,6 +111,14 @@ async function followQuestions() {
       await new Promise((resolve) => setTimeout(resolve, Math.min(30, 2 ** failures) * 1000));
     }
   }
+}
+
+async function learnOutcome() {
+  if (talk.data.ended === "unknown") return;
+  talk.outcome = await askOutcome();
+  if (state.submitted) return;
+  if (state.isUnsure && talk.outcome.state !== "unknown") say("");
+  showQuestions();
 }
 
 // ------------------------------------------------------------------- sending
@@ -179,13 +188,19 @@ function addComment(about, text) {
     return;
   }
   const field = el("review-comment");
-  field.value = [field.value.trim(), (about.scope === "review" ? "" : placeOf(about) + ": ") + text].filter(Boolean).join("\n");
+  field.value = [field.value.trim(), noteOf(about, text)].filter(Boolean).join("\n");
   field.rows = Math.min(4, field.value.split("\n").length);
   keepDraft();
   showQuestions();
 }
 
-const isInComments = (text) => state.threads.some((thread) => thread.text === text) || reviewText().includes(text);
+const noteOf = (about, text) => (about.scope === "review" ? "" : placeOf(about) + ": ") + text;
+
+function isInComments(about, text) {
+  if (about.scope !== "line") return ("\n" + reviewText() + "\n").includes("\n" + noteOf(about, text) + "\n");
+  const place = JSON.stringify(about);
+  return state.threads.some((thread) => thread.text === text && JSON.stringify(thread.target) === place);
+}
 
 // --------------------------------------------------------------------- cards
 
@@ -226,7 +241,7 @@ function showLabel(node, [text, kind]) {
 function questionCard(thread) {
   const own = ownOf(thread.number);
   const {open, now, label} = threadState(thread);
-  const drawn = JSON.stringify([own.isOpen, thread.turns.map(({number, answer, change}) => [number, answer, change, change && isInComments(change)]), now, longTime(open, now), own.keepsCode, canAsk()]);
+  const drawn = JSON.stringify([own.isOpen, thread.turns.map(({number, answer, change}) => [number, answer, change, change && isInComments(thread.about, change)]), now, longTime(open, now), own.keepsCode, canAsk()]);
   if (own.drawn !== drawn) {
     keepFocus(() => {
       const card = drawCard(thread, own, now);
@@ -286,7 +301,7 @@ function waitingPart(thread, now) {
     untaken: () => [stuck("The agent did not take your question for " + time + ". senpai cannot see if it still works."), comment, back],
     away: () => [stuck("The agent does not listen right now, so it does not have your question. It gets it when it listens again."), comment, back],
     lost: () => [stuck("This page cannot reach senpai, so it cannot tell if the agent answered. It tries again by itself.")],
-    ended: () => [stuck(talk.data.ended === "stopped" ? "The agent stopped before it answered." : "The review ended before the agent answered.")],
+    ended: () => [stuck(talk.data.ended === "unknown" ? "This page did not hear if the agent answered." : "The review ended before the agent answered.")],
   };
   const [text, ...ways] = parts[now]();
   return ways.length ? [text, make("div", "q-acts", ...ways)] : [text];
@@ -294,7 +309,7 @@ function waitingPart(thread, now) {
 
 function proposal(thread, own, change) {
   const box = make("div", "q-suggest", make("b", "", "The agent would change this"), make("p", "", change));
-  if (isInComments(change)) box.append(make("p", "done", "In your comments. The agent changes the code after you press Request changes."));
+  if (isInComments(thread.about, change)) box.append(make("p", "done", "In your comments. The agent changes the code after you press Request changes."));
   else if (own.keepsCode === change) box.append(make("p", "done", "You keep the code as it is."));
   else if (!talk.data.ended) box.append(make("div", "q-acts",
     clickable("tiny primary", () => { own.isNew = false; addComment(thread.about, change); say("Comment added. The agent gets it with your decision."); }, "Add to my comments"),
@@ -443,7 +458,7 @@ function renderQuestionHead() {
   if (talk.headDrawn === drawn) return;
   talk.headDrawn = drawn;
   const nodes = [];
-  if (!talk.data.takes) nodes.push(make("span", "none", "This agent takes no questions"));
+  if (!talk.data.takes && !talk.data.ended) nodes.push(make("span", "none", "This agent takes no questions"));
   if (canAsk()) {
     const all = boot.mode === "document" ? "document" : "change";
     nodes.push(clickable("q-ask", () => openComposer({scope: "review"}, "ask"), questionIcon(), "Ask about the " + (isNarrow() ? "" : "whole ") + all));
@@ -546,14 +561,13 @@ const isNarrow = () => matchMedia("(max-width:760px)").matches;
 
 const openQuestions = () => talk.data ? talk.data.questions.filter(isUnanswered) : [];
 const isApprovalOff = () => Boolean(talk.data && (talk.data.changed || talk.data.ended));
-const hasTypedQuestion = () => [...talk.own.values()].some(({more}) => more?.field.isConnected && more.field.value.trim());
+const hasTypedQuestion = () => talk.threads.some(({number}) => ownOf(number).more?.field.value.trim());
 
 function askToWait(approveAnyway) {
   const open = openQuestions().length;
   if (!open) return false;
   openDialog(countOf(open, "question") + (open === 1 ? " has" : " have") + " no answer yet", "If you approve now, you will not see the answer" + (open === 1 ? "." : "s."),
     [{label: "Wait", primary: true, run: () => {}}, {label: "Approve without " + (open === 1 ? "it" : "them"), run: approveAnyway}]);
-  talk.dialog = state.dialog;
   return true;
 }
 
@@ -566,12 +580,33 @@ function questionsAsComments() {
 }
 
 const ENDS = {
-  stopped: "This review ended because the agent stopped. Nothing is approved.",
-  cancelled: "This review was cancelled or ran out of time. Nothing is approved.",
-  "approve": "Somebody approved this review on another page.",
-  "request-changes": "Somebody requested changes on another page.",
-  unknown: "This review is over, but this page did not hear how it ended. Ask your agent.",
+  stopped: {
+    first: "This review is over, and nothing is approved.",
+    unknown: "This review is over, because the command of your agent stopped. Nothing is approved.",
+  },
+  cancelled: {
+    first: "This review is over, and nothing is approved.",
+    recorded: "This review was cancelled or ran out of time. Nothing is approved.",
+  },
+  "approve": {
+    first: "An approval was sent. It counts after a last check that nothing changed.",
+    recorded: "This review is over. It was approved.",
+    refused: "This review is over. The approval did not count, so nothing is approved.",
+    unknown: "An approval was sent, but this page cannot tell if it counts. Ask your agent.",
+  },
+  "request-changes": {
+    first: "A request for changes was sent.",
+    recorded: "This review is over. Changes were requested.",
+    refused: "A request for changes was sent, but it failed. Your agent may not have the comments.",
+    unknown: "A request for changes was sent, but this page cannot tell if your agent has it. Ask your agent.",
+  },
+  unknown: {first: "This review is over, but this page did not hear how it ended. Ask your agent."},
 };
+
+function endWords(ended, outcome) {
+  const words = ENDS[ended] || ENDS.unknown;
+  return [words[outcome?.state] || words.first, outcome?.reason].filter(Boolean).join(" ");
+}
 
 function renderQuestionLimits() {
   if (!talk.data) return;
@@ -585,13 +620,13 @@ function renderQuestionLimits() {
   }
   const notice = el("q-notice");
   notice.hidden = !isApprovalOff();
-  const drawn = JSON.stringify([changed, ended, isNarrow()]);
+  const drawn = JSON.stringify([changed, ended, talk.outcome, isNarrow()]);
   if (talk.noticeDrawn === drawn) return;
   talk.noticeDrawn = drawn;
   if (isNarrow()) document.querySelector("footer").prepend(notice);
   else document.querySelector("header").after(notice);
   const [what, shown] = boot.mode === "document" ? ["document", "text"] : ["code", "code"];
-  if (ended) notice.replaceChildren(make("span", "", (ENDS[ended] || ENDS.unknown) + " You can still read everything here."), clickable("", copyTalk, "Copy my comments and questions"));
+  if (ended) notice.replaceChildren(make("span", "", endWords(ended, talk.outcome) + " You can still read everything here."), clickable("", copyTalk, "Copy my comments and questions"));
   else if (changed) notice.replaceChildren(make("span", "", "The " + what + " changed after you opened this review. This page shows the old " + shown + ", so you cannot approve it."),
     clickable("", () => askForNewReview("The " + what + " changed during the review. Open a new review for the " + shown + " as it is now."), "Ask for a new review"));
 }

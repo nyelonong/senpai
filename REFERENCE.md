@@ -114,7 +114,8 @@ The command waits without a poll and prints one JSON line:
   **Request changes** sends open questions as comments. A proposed `--change` becomes a comment only when the person accepts it.
 - Each `answer` compares the reviewed files with the review. When they changed, the page says so and turns
   **Approve** off. The check of the client after the decision stays as it is.
-- Questions and answers stay in the memory of `senpai serve` and end with the review. From a phone, each question needs Face ID.
+- Questions and answers stay only in the memory of `senpai serve`. A page that you look at after the end still shows
+  them, for the last 50 reviews and until the service stops. From a phone, each question needs Face ID.
 
 ## Guided Diff
 

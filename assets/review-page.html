@@ -972,6 +972,7 @@ async function sendDecision(decision) {
       return false;
     }
   } catch (error) {
+    state.isUnsure = !(error instanceof NotSent);
     say(error instanceof NotSent ? error.message : "No answer came back, so your decision is maybe sent. Look in For you: a decided review is no longer there.", "error");
     return false;
   }

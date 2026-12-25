@@ -25,6 +25,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_command_can_start_before_its_review", a_command_can_start_before_its_review),
     ("only_the_key_of_the_review_lets_a_program_answer", only_the_key_of_the_review_lets_a_program_answer),
     ("the_end_of_the_review_ends_the_wait", the_end_of_the_review_ends_the_wait),
+    ("a_page_that_looks_after_the_end_sees_every_answer", a_page_that_looks_after_the_end_sees_every_answer),
+    ("the_page_can_learn_why_a_review_ended", the_page_can_learn_why_a_review_ended),
+    ("an_answer_of_another_build_reaches_the_open_review", an_answer_of_another_build_reaches_the_open_review),
     ("a_stopped_service_ends_the_wait_with_an_error", a_stopped_service_ends_the_wait_with_an_error),
     ("a_document_review_takes_questions", a_document_review_takes_questions),
     ("a_box_and_a_part_of_a_guide_take_questions", a_box_and_a_part_of_a_guide_take_questions),
@@ -231,7 +234,8 @@ fn a_question_is_never_a_decision() {
     open.decide(json!({"decision": "request-changes", "annotations": [{"text": "Count again.", "target": open.line(2)}]}));
     let page = |address: &str| get(&format!("{}api/{address}", open.url)).json();
     assert_eq!(page("outcome"), json!({"state": "recorded"}));
-    assert_eq!(page("questions"), json!({"ended": "request-changes"}));
+    let last = page("questions");
+    assert_eq!((&last["ended"], &last["listens"]), (&json!("request-changes"), &json!(false)));
     assert_eq!(open.send("b", "Too late?").status, 404);
     over(waits);
     let done = open.ends();
@@ -474,14 +478,70 @@ fn the_end_of_the_review_ends_the_wait() {
     stop(open.review.take().unwrap());
     assert_eq!(page.join().unwrap()["ended"], json!("stopped"));
     over(waits);
-    let late = wait_for(5.0, "the review to leave the service", || {
-        let page = get(&format!("{}api/questions", open.url)).json();
-        page.get("can_answer").is_none().then_some(page)
-    });
-    assert_eq!(late, json!({"ended": "stopped"}), "a page that was not looked at meanwhile");
     let late = run(&mut talk.answer(&["--question", "1", "--text", "Too late."]));
     assert_eq!(late.code, EXIT_NOT_APPROVED, "{late:?}");
     assert!(late.stderr.contains("does not see the answer to question 1"), "{late:?}");
+}
+
+/// The review has left the service too, so its page has no session to ask any more.
+fn left(open: &Open) {
+    wait_for(10.0, "the review to leave the service", || (get(&open.url).status == 404).then_some(()));
+}
+
+fn a_page_that_looks_after_the_end_sees_every_answer() {
+    let talk = Talk::new();
+    let mut open = talk.review();
+    open.asked("Why two?");
+    let waits = open.listen(&["--question", "1", "--text", "One for each shop.", "--change", "Name the shops."]);
+    open.ask("Tested?");
+    heard(waits);
+    stop(open.review.take().unwrap());
+    left(&open);
+    let page = open.questions();
+    assert_eq!((&page["ended"], &page["takes"], &page["listens"]), (&json!("stopped"), &json!(true), &json!(false)));
+    let shown = page["questions"].as_array().unwrap();
+    assert_eq!(shown.iter().map(|question| &question["state"]).collect::<Vec<_>>(), [&json!("answered"), &json!("given")]);
+    assert_eq!((&shown[0]["answer"], &shown[0]["change"]), (&json!("One for each shop."), &json!("Name the shops.")));
+}
+
+fn the_page_can_learn_why_a_review_ended() {
+    let talk = Talk::new();
+    let open = talk.opens(&["review", "--criterion", "ship it", "--repo", talk.repo.to_str().unwrap()], |command| {
+        command.env(TIMEOUT_ENV, "2");
+    });
+    let url = open.url.clone();
+    assert_eq!(open.ends().code, EXIT_ERROR);
+    let outcome = get(&format!("{url}api/outcome")).json();
+    assert_eq!(outcome, json!({"state": "refused", "reason": "The time limit of the review ended before the command could finish."}));
+}
+
+fn an_answer_of_another_build_reaches_the_open_review() {
+    let talk = Talk::new();
+    let other = talk.temp.path().join("other-senpai");
+    std::fs::copy(binary(), &other).unwrap();
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    let answer = |args: &[&str]| {
+        let command = talk.answer(args);
+        let mut other = Command::new(&other);
+        other.args(command.get_args());
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => other.env(name, value),
+                None => other.env_remove(name),
+            };
+        }
+        other
+    };
+    let mut open = talk.review();
+    let waits = spawn(&mut answer(&[]));
+    open.listens();
+    open.ask("Why two?");
+    assert_eq!(heard(waits)["question"]["number"], json!(1));
+    stop(open.review.take().unwrap());
+    left(&open);
+    let late = run(&mut answer(&["--question", "1", "--text", "Too late."]));
+    assert_eq!((late.code, late.stderr.contains("does not see the answer to question 1")), (EXIT_NOT_APPROVED, true), "{late:?}");
+    assert_eq!(open.questions()["ended"], json!("stopped"), "the service still runs");
 }
 
 fn a_stopped_service_ends_the_wait_with_an_error() {

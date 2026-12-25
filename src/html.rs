@@ -1316,18 +1316,24 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
     }
 }
 
+/// `senpai answer` wakes when the name appears, so the file has its text by then.
 pub(crate) fn publish_url(path: Option<&[u8]>, url: &str) {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
         return;
     };
     use std::os::unix::fs::OpenOptionsExt;
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(os::os_path(path))
-        .and_then(|mut f| f.write_all(format!("{url}\n").as_bytes()));
+    let write = |to: &std::path::Path| {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(to)?;
+        file.write_all(format!("{url}\n").as_bytes())
+    };
+    let target = os::os_path(path);
+    let is_link_or_device = std::fs::symlink_metadata(target).is_ok_and(|found| !found.is_file());
+    let written = if is_link_or_device {
+        write(target)
+    } else {
+        let staged = [path, b".part"].concat();
+        write(os::os_path(&staged)).and_then(|()| std::fs::rename(os::os_path(&staged), target))
+    };
     if let Err(error) = written {
         crate::diag::write(&format!(
             "{PRODUCER}: unable to publish the review URL to {} ({})\n",
@@ -1551,6 +1557,26 @@ pub fn main(argv: &[PyStr]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_never_sees_a_url_file_without_its_url() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("senpai-url-{}", os::token_urlsafe(9)));
+        std::fs::create_dir(&folder).unwrap();
+        let (path, before) = (folder.join("browser-url.txt"), folder.join("before"));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::hard_link(&path, &before).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/shop/");
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!((read(&path), read(&before)), ("http://127.0.0.1/shop/\n".into(), "old".into()), "it was replaced in one step");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing else stays");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&before, &path).unwrap();
+        publish_url(Some(&os::path_bytes(&path)), "http://127.0.0.1/cups/");
+        assert_eq!(read(&before), "http://127.0.0.1/cups/\n", "a link or a device of a caller stays what it is");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_session_that_gave_its_decision_away_takes_no_other() {
