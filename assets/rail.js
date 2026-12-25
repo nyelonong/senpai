@@ -1,0 +1,142 @@
+const isDone = task => task.group === "done";
+const isAsking = agent => agent.state === "asking";
+const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
+const isOpen = work => !work.error && !work.over && work.state === "active";
+const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/jump": "jump"};
+
+function pageRoute(hash) {
+  const text = hash.replace(/^#/, "");
+  if (!text.startsWith("/")) {
+    const [work, task] = text.split("/");
+    return work ? {place: "work", work, task} : {place: "you"};
+  }
+  const [, name, first, second] = text.split("/");
+  const place = places["/" + name] || "you";
+  if (name === "item") return {place, item: first};
+  return name === "you" && second ? {place, work: first, task: second} : {place};
+}
+
+const kindNames = {diff: "Diff review", document: "Document review", question: "Question"};
+const folder = path => path.split("/").filter(Boolean).pop() || path;
+
+function placeText(item, items) {
+  if (item.kind === "question") return item.places.map(place => place.startsWith("/") ? folder(place) : place).join(" · ");
+  const others = items.filter(other => other.kind !== "question").flatMap(other => other.places);
+  const isShared = path => others.some(other => other !== path && folder(other) === folder(path));
+  return item.places.map(path => isShared(path) ? path : folder(path)).join(" · ");
+}
+
+function itemRow(item, items) {
+  return {pick: "#/item/" + item.id, item, title: item.title || "(no description)", minutes: Math.floor(item.age / 60),
+    sub: [kindNames[item.kind] || item.kind, placeText(item, items)].filter(Boolean).join(" · ")};
+}
+
+function askingRow(agent, start = "#/you/") {
+  const to = agent.work ? start + agent.work.id + "/" + agent.task?.id : "";
+  return {pick: agent.task ? to : agent.work ? "#" + agent.work.id : "", agent, title: agent.task?.name || agent.work?.title || "No task yet",
+    minutes: agent.minutes, sub: "Needs you · " + agent.project + " · " + agent.agent};
+}
+
+function taskNote(task) {
+  let first = "";
+  if (task.group === "people") first = task.waits;
+  if (task.after) first = "After task " + task.after.id + (task.after.name ? ", " + task.after.name : "") + (task.after.done ? " (done)" : "");
+  return [first, task.note].filter(Boolean).join(": ");
+}
+
+function taskRow(work, task, start = "#") {
+  return {pick: start + work.id + "/" + task.id, task, title: task.name, minutes: task.updated ? minutesSince(task.updated) : null, sub: taskNote(task) || task.next || ""};
+}
+
+function forYou(data) {
+  const now = [...data.items.map(item => itemRow(item, data.items)), ...data.agents.filter(isAsking).map(agent => askingRow(agent))];
+  const works = data.works.filter(isOpen).map(work => ({title: work.title, work: work.id,
+    rows: work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, "#/you/"))}));
+  return [{title: "An agent is waiting now", rows: now}, ...works].filter(group => group.rows.length);
+}
+
+const waitingCount = data => forYou(data).reduce((sum, group) => sum + group.rows.length, 0);
+
+function jumpHits(data, words, inSketches = []) {
+  const wanted = words.trim().toLowerCase();
+  const has = text => (text || "").toLowerCase().includes(wanted);
+  const works = data.works.filter(work => !work.error);
+  const tasks = works.flatMap(work => work.tasks.map(task => ({to: "#" + work.id + "/" + task.id, title: task.name || "Task " + task.id,
+    sub: work.title + " · Task " + task.id, more: [task.note, task.next].join("\n")})));
+  const all = [
+    ...data.items.map(item => itemRow(item, data.items)).map(row => ({to: row.pick, title: row.title, sub: row.sub})),
+    {to: "#", title: "For you", sub: "What waits for you"}, {to: "#/running", title: "Running", sub: "Programs on this computer"},
+    ...works.map(work => ({to: "#" + work.id, title: work.title, sub: "Work", more: work.goal})), ...tasks,
+  ];
+  const named = all.filter(hit => has(hit.title));
+  const sketches = new Set(inSketches.map(({work, task}) => "#" + work + "/" + task));
+  const inText = wanted.length < 3 ? [] : all.filter(hit => !named.includes(hit) && (has(hit.more) || sketches.has(hit.to)));
+  return [...named, ...inText.map(hit => ({...hit, sub: hit.sub + " · in the text"}))].slice(0, 8);
+}
+
+// Storage belongs to one address with its port; a cookie goes to every port.
+function keyHeader() {
+  try {
+    const key = localStorage.getItem("senpai-key");
+    return key ? {"X-Senpai-Key": key} : {};
+  } catch { return {}; }
+}
+
+const ICONS = {you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
+  jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500"};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(path);
+  return svg;
+}
+
+function railLink(href, text, isCurrent) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.append(Object.assign(document.createElement("span"), {textContent: text}));
+  if (isCurrent) link.setAttribute("aria-current", "page");
+  return link;
+}
+
+function showNumber(link, number, isHot) {
+  link.querySelector("small")?.remove();
+  if (!number) return;
+  link.append(Object.assign(document.createElement("small"), {textContent: number, className: isHot ? "hot" : ""}));
+}
+
+function showRail(data, base, route) {
+  const railLinks = [...document.querySelectorAll(".rail>[data-place]")];
+  for (const link of railLinks) {
+    if (route.place === link.dataset.place) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (!data) return;
+  showNumber(railLinks.find(link => link.dataset.place === "you"), waitingCount(data), true);
+  const heading = (text, to) => {
+    const title = document.createElement("h2");
+    title.append(to ? railLink(to, text, route.place === "works") : text);
+    return title;
+  };
+  const workLink = work => {
+    const link = railLink(base + "#" + work.id, work.title || work.id, route.place === "work" && route.work === work.id);
+    const mine = work.error ? 0 : work.tasks.filter(task => task.group === "you").length;
+    if (work.error) showNumber(link, "Cannot be read", true);
+    else if (isOpen(work)) showNumber(link, mine || work.tasks.filter(isDone).length + "/" + work.tasks.length, mine > 0);
+    return link;
+  };
+  const open = data.works.filter(work => work.error || isOpen(work));
+  const parked = data.works.filter(work => !work.error && !work.over && work.state === "parked");
+  const unread = railLink(base + "#/works", "Works");
+  showNumber(unread, "Cannot be read", true);
+  const first = data.works.length ? [heading("Works", base + "#/works")] : data.error ? [unread] : [];
+  document.getElementById("rail-works").replaceChildren(...first, ...open.map(workLink),
+    ...(parked.length ? [heading("Parked")] : []), ...parked.map(workLink));
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = {pageRoute, forYou, jumpHits};

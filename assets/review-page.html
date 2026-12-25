@@ -27,6 +27,12 @@ __SENPAI_LOOK__
   }
 }
 html,body{height:100%}
+.to-list{flex:none; padding:12px 24px 0; color:var(--fg); font-weight:600; text-decoration:none}
+@media (min-width:1200px){
+  body:has(>.rail){padding-left:226px}
+  .to-list{display:none}
+}
+@media (max-width:1199px){.rail{display:none}}
 body{
   margin:0; background:var(--bg); color:var(--fg);
   font:14.5px/1.5 var(--font);
@@ -594,6 +600,7 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 @media(max-width:760px){
   html,body{height:auto}
   body{display:block; overflow:visible}
+  .to-list{display:inline-block; padding:calc(10px + env(safe-area-inset-top)) 16px 2px; line-height:40px}
   header{max-height:none; padding:12px 16px 6px}
   #toolbar{padding:4px 16px 10px}
   #toolbar input{max-width:none; flex:1 1 100%}
@@ -764,7 +771,7 @@ __SENPAI_MENU__
     </table>
   </div>
 </div>
-<div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/inbox/" hidden>Open the inbox</a></div>
+<div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
@@ -828,6 +835,7 @@ const state = {
 // ---------------------------------------------------------------- transport
 
 __SENPAI_SEND__
+__SENPAI_RAIL__
 
 async function loadReview() {
   const response = await fetch(boot.url + boot.reviewUrl, {cache: "no-store", credentials: PHONE ? "same-origin" : "omit"});
@@ -869,7 +877,7 @@ async function sendDecision(decision) {
       return false;
     }
   } catch (error) {
-    say(error instanceof NotSent ? error.message : "No answer came back, so your decision is maybe sent. Look in the inbox: a decided review is no longer there.", "error");
+    say(error instanceof NotSent ? error.message : "No answer came back, so your decision is maybe sent. Look in For you: a decided review is no longer there.", "error");
     return false;
   }
   state.submitted = true;
@@ -878,6 +886,10 @@ async function sendDecision(decision) {
   // Browsers close only tabs that a script or the OS opened with a single
   // history entry; any other tab ignores this and keeps the overlay.
   window.close();
+  if (rail) {
+    try { sessionStorage.setItem("senpai-said", {approve: "Approved.", cancelled: "Review cancelled."}[decision] || "Changes requested."); } catch {}
+    location.replace("/");
+  }
   return true;
 }
 
@@ -891,7 +903,7 @@ const draftKey = DRAFTS + boot.url;
 // Without the menu, the address changes with each review or service, and
 // nothing would remove a lasting draft there.
 function draftStore() {
-  return document.querySelector(".top") ? localStorage : sessionStorage;
+  return document.querySelector(".rail") ? localStorage : sessionStorage;
 }
 
 function keepDraft() {
@@ -3064,11 +3076,36 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("button")) state.armed = false;
 });
 
-const inboxLink = document.querySelector(".top a:last-child");
-if (inboxLink) {
-  inboxLink.setAttribute("aria-current", "true");
+const rail = document.querySelector(".rail");
+if (rail) {
+  document.querySelectorAll(".rail>a").forEach((node) => node.prepend(icon(node.dataset.place)));
+  showRail(null, "/", {place: "you"});
   el("overlay-inbox").hidden = false;
 }
+
+const RAIL_SECONDS = 60;
+const hasRailRoom = matchMedia("(min-width:1200px)");
+let isRailFilled = false;
+
+async function fillRail() {
+  if (!rail || !hasRailRoom.matches) return;
+  isRailFilled = true;
+  try {
+    const answer = await fetch("/api/works?page=" + (document.hidden ? "hidden" : "review"), {cache: "no-store", headers: keyHeader()});
+    if (answer.ok) showRail(await answer.json(), "/", {place: "you"});
+  } catch {}
+}
+
+function leaveRail() {
+  if (isRailFilled) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
+  isRailFilled = false;
+}
+
+fillRail();
+setInterval(fillRail, RAIL_SECONDS * 1000);
+hasRailRoom.addEventListener("change", () => hasRailRoom.matches ? fillRail() : leaveRail());
+// A page that closes becomes hidden too, and must not report itself after leaveRail.
+document.addEventListener("visibilitychange", () => setTimeout(fillRail, document.hidden ? 1000 : 0));
 
 el("approve").addEventListener("click", approve);
 el("changes").addEventListener("click", requestChanges);
@@ -3163,6 +3200,11 @@ document.addEventListener("keydown", (event) => {
     if (!el("composer").hidden) { hideComposer(); return; }
     if (state.selection) { state.selection = null; paintSelection(); return; }
   }
+  if (rail && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    location.assign("/#/jump");
+    return;
+  }
   if (typing) return;
   if (onSelectionEnter(event)) return;
   if (event.key === "?") { event.preventDefault(); el("help").hidden = !el("help").hidden; return; }
@@ -3190,6 +3232,7 @@ window.addEventListener("beforeunload", (event) => {
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 
 window.addEventListener("pagehide", () => {
+  leaveRail();
   // A closed window is a withdrawn review, but a reload also ends the page: the
   // server withdraws the review only if this is still the newest page.
   if (state.submitted) return;

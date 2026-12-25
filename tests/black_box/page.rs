@@ -1014,7 +1014,7 @@ fn the_page_uses_the_bundled_font_and_nerd_glyphs() {
     assert!(page.contains("font-family:\"JetBrains Mono\""));
     assert!(page.contains("src:url(\"font/jetbrains-mono-400.woff2\")"));
     assert!(page.contains("src:url(\"font/allo-latin-var.woff2\")"));
-    assert!(!page.contains("<nav class=\"top\""), "a menu would end a review that has no inbox");
+    assert!(!page.contains("<nav class=\"rail\""), "a menu would end a review that has no inbox");
     assert!(page.contains("--nerd:"));
     assert!(page.contains("FILE_GLYPHS"), "file icons come from the nerd glyph map");
 }

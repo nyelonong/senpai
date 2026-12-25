@@ -404,11 +404,11 @@ senpai:
 
 The built-in HTML reviewer sends every review to one local inbox. The first
 review starts `senpai serve` in the background, and later reviews from any
-agent session join the same page. The service stops itself after 10 minutes
-with nothing waiting.
+agent session join the same list: **For you** on [the page](#the-page). The service
+stops itself after 10 minutes with nothing waiting.
 
 ```sh
-"$SENPAI" inbox                       # open the inbox page; prints {"inbox": URL, "pending": N}
+"$SENPAI" inbox                       # open the page on what waits for you; prints {"inbox": URL, "pending": N}
 "$SENPAI" serve --stop                # stop the service; waiting reviews fail with exit 2
 "$SENPAI" ask --question "Which port should the dev server use?" \
   --option 8080 --option 9090 --context /path/to/repo
@@ -416,7 +416,7 @@ with nothing waiting.
 
 - **Same contract.** `review` still blocks and returns the same JSON and exit codes. The client still fingerprints, rechecks and writes the ledger; the service only queues, shows and relays. If it dies or is stopped, the review fails with exit 2 and nothing is approved.
 - **Withdrawal.** A client that ends early (interrupt, timeout, killed) withdraws its item. Closing a review tab does not, and at the [fixed address](#an-address-that-stays-the-same) the browser keeps your unsent comments for 7 days: the item stays until you decide, within the usual `HTML_REVIEW_LIFETIME` and `HTML_REVIEW_IDLE` page limits.
-- **Attention.** A new item opens the inbox in the browser, or shows a macOS notification when the inbox is already open. `HTML_REVIEW_NO_BROWSER=1` turns both off. Inside Rex it opens in a split instead (see below).
+- **Attention.** A new item opens the page in the browser, or shows a macOS notification when the page is already open. On another system an open page shows the item itself, and a hidden one gets a new tab. `HTML_REVIEW_NO_BROWSER=1` turns both off. Inside Rex it opens in a split instead (see below).
 - **`ask`.** Prints `{"version": "1", "question_id": N, "option": …, "text": …}`. Exit 0 answered, 1 dismissed, 2 error or `TASK_REVIEW_TIMEOUT`. No ledger is written.
 - **One-off page.** `SENPAI_INBOX=0` gives each review its own page and server, as before the inbox.
 - **Files.** `~/Library/Application Support/senpai/` (mode 0700): `senpai.sock`, `serve.lock`, `serve.log`. `SENPAI_HOME` moves them; a Unix socket path must stay under 104 bytes. `SENPAI_SERVE_IDLE` sets the idle exit in seconds.
@@ -466,11 +466,36 @@ senpai task list
 
 `senpai open` opens the page with your work and its tasks and prints
 `{"url": URL}`. While that page is still open in a browser tab, it opens no second one
-and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address. The page is part of the
-inbox service and also fits a phone screen.
+and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address.
 
-- The page changes nothing in your work. It shows how many tasks are done, what waits for whom, and
-  the sketch and files of each task. An open page updates itself.
+### The page
+
+One page shows everything, on a laptop and on a phone. Its parts are on the left, or at the bottom
+of a small screen:
+
+- **For you** lists the reviews and questions that an agent waits for, then the tasks of active works
+  that wait for you, then the agents that run. On a wide screen the first one is open.
+- **Works** lists every work. A work shows its tasks by state, and a task shows its sketch and files.
+- **Running** shows [the programs that run now](#the-programs-that-run-now).
+- **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
+  its sketch.
+
+A question is answered on the page. Then the next item opens on a wide screen, and on a phone you are
+back at the list. An item that opened by itself takes no press for the first 0.7 seconds, so a double
+click does not answer it too. Text that you did not send yet stays while the page is open. A review has a page of its own. At the [fixed address](#an-address-that-stays-the-same)
+it opens in the same tab, and you are back at **For you** after the decision. At an address with a token
+it opens in a new tab.
+
+| Key | What it does |
+| --- | --- |
+| `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
+| `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
+| `j` `k` | Open the next or the previous item of the list |
+
+- The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
+  hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
+  fixed address updates the list beside it once a minute, and only on a wide screen.
+- When the works cannot be read, the page still shows each waiting review and question, with the error.
 - A sketch is **Approved** when the newest `review-doc` decision about that file
   approved exactly its current text. `consume-doc` does not end the label. The label
   is only information: `verify-doc` checks an approval.
@@ -611,8 +636,8 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
 - It writes a launchd agent, `~/Library/LaunchAgents/senpai.address.plist`, that holds the
   port on `127.0.0.1` and `::1`, and starts `senpai serve --activated` at the first visit or
   command. With `SENPAI_HOME` set, the agent has a name of its own and keeps that value.
-- `/` is the page with your work, and `/inbox/` the inbox. The addresses with a token work
-  as before.
+- `/` is [the page](#the-page), and so are the older `/work/` and `/inbox/`. The addresses with a token
+  work as before.
 - `senpai open` then prints `{"url": URL, "address": URL}`. `url` signs one browser in: it works
   once, for five minutes. A `#work/task` at its end is kept.
 - The browser keeps a key in the storage of this address and port, and the pages send it as
@@ -678,7 +703,7 @@ Tailscale.
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the
 real review page in a Tern browser block docked beside that pane, with the same
-HTML, CSS and mouse support as the browser; a question opens the inbox there.
+HTML, CSS and mouse support as the browser; a question opens the page there.
 The block closes once the item is decided or its agent goes away. If Tern can't
 show it, the item still waits in the inbox and the browser opens instead. Tern
 and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
@@ -692,7 +717,7 @@ click a line or drag across lines to select them, click **Comment**, then
 for confirmation first. `senpai tui --item ID` opens one item and exits once it
 is decided, here or in the browser. Press `?` for all keys.
 
-- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows the inbox); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
+- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows **For you**); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
 - **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.
   If the launcher might lose the environment, pass the saved value as
   `--rex-block BLOCK` in the arguments to `review` or `review-doc`. The flag
@@ -734,7 +759,7 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 | --- | --- |
 | Browser | `127.0.0.1`, session token, same-origin JS/fonts; **keep the URL private** |
 | Reviewed text | The review page runs only its own scripts, and Mermaid draws each diagram in a sandboxed frame without the token, so a document or a guide cannot send a decision |
-| Inbox | Private directory and socket; client and service each refuse a peer run by another user; every review, the inbox page (with the task page) and the attached files have their own random token |
+| Inbox | Private directory and socket; client and service each refuse a peer run by another user; every review, the page and the attached files have their own random token |
 | Tern | The page opens in a browser block the agent's own `tern browser` commands can drive, so an agent could click it; like the URL itself, this is not a barrier against a local agent |
 | Data | Local by default, accessible to unrestricted local processes; custom reviewers must be trusted |
 | Ledger | `task-review-approval.jsonl` in Git metadata; document reviews use their resolved context; contains criteria, paths, comments/decisions |

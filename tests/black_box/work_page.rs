@@ -21,6 +21,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_page_does_not_wait_for_a_writer", the_page_does_not_wait_for_a_writer),
     ("a_page_in_use_keeps_the_service", a_page_in_use_keeps_the_service),
     ("waiting_questions_are_counted", waiting_questions_are_counted),
+    ("the_page_gets_the_items_that_wait", the_page_gets_the_items_that_wait),
+    ("a_work_folder_that_cannot_be_read_hides_no_item", a_work_folder_that_cannot_be_read_hides_no_item),
+    ("an_item_opens_no_tab_beside_the_open_page", an_item_opens_no_tab_beside_the_open_page),
+    ("a_page_that_stopped_reporting_is_not_open", a_page_that_stopped_reporting_is_not_open),
+    ("a_browser_that_did_not_start_is_not_an_open_page", a_browser_that_did_not_start_is_not_an_open_page),
+    ("a_hidden_page_without_a_notification_gets_a_tab", a_hidden_page_without_a_notification_gets_a_tab),
+    ("words_in_a_sketch_are_found", words_in_a_sketch_are_found),
 ];
 
 struct Page {
@@ -116,7 +123,7 @@ fn open_without_any_work_creates_no_work() {
     let desk = Desk::new();
     std::fs::remove_dir_all(desk.root()).unwrap();
     let page = Page::open(desk, &[]);
-    assert_eq!(page.works(), json!({"works": [], "agents": [], "waiting": 0}));
+    assert_eq!(page.works(), json!({"works": [], "agents": [], "waiting": 0, "items": []}));
     assert!(!page.desk.root().exists());
 }
 
@@ -144,7 +151,7 @@ fn open_adds_no_second_tab_while_the_page_is_open() {
     assert_eq!(open(), "");
     count(2);
     assert_eq!(page.get("api/closed").status, 204);
-    assert_eq!(page.get("api/open").status, 204);
+    assert_eq!(page.get("api/works?page=hidden").status, 200);
     assert!(open().contains("already open"), "a tab in the background counts");
     std::thread::sleep(Duration::from_millis(300));
     count(2);
@@ -365,6 +372,145 @@ fn a_page_in_use_keeps_the_service() {
     }
     let gone = |path: &Path| (!path.exists()).then_some(());
     wait_for(10.0, "the unused service to exit", || gone(&socket));
+}
+
+fn the_page_gets_the_items_that_wait() {
+    let page = Page::new();
+    let mut ask = spawn(page.desk.command(&["ask", "--question", "Which port?", "--option", "8080"]).env(NO_BROWSER_ENV, "1"));
+    let item = wait_for(10.0, "the question", || page.works()["items"].as_array().unwrap().first().cloned());
+    assert_eq!((&item["title"], &item["options"]), (&json!("Which port?"), &json!(["8080"])));
+    let answer = json!({"id": item["id"], "key": item["key"], "option": "8080", "text": ""});
+    assert_eq!(post(&format!("{}api/answer", page.base()), &answer).status, 204);
+    assert_eq!(ask.wait().unwrap().code(), Some(EXIT_OK));
+    assert_eq!(page.works()["items"], json!([]));
+}
+
+fn a_work_folder_that_cannot_be_read_hides_no_item() {
+    let page = Page::new();
+    let mut ask = spawn(page.desk.command(&["ask", "--question", "Which port?"]).env(NO_BROWSER_ENV, "1"));
+    wait_for(10.0, "the question", || (page.works()["waiting"] == 1).then_some(()));
+    assert_eq!(page.works().get("error"), None);
+    std::fs::remove_dir_all(page.desk.root()).unwrap();
+    std::fs::write(page.desk.root(), "not a folder").unwrap();
+    let answer = page.works();
+    assert_eq!((&answer["items"][0]["title"], &answer["waiting"]), (&json!("Which port?"), &json!(1)));
+    assert_eq!((&answer["works"], &answer["agents"]), (&json!([]), &json!([])));
+    assert!(answer["error"].as_str().is_some_and(|text| text.contains("work")), "{answer}");
+    let _ = ask.kill();
+    let _ = ask.wait();
+}
+
+struct Screen {
+    path: String,
+    calls: std::path::PathBuf,
+}
+
+impl Screen {
+    fn new(desk: &Desk, programs: &[&str], end: &str) -> Self {
+        let bin = desk.tmp.path().join("bin");
+        let calls = desk.tmp.path().join("calls");
+        std::fs::create_dir(&bin).unwrap();
+        for program in programs {
+            script(&bin.join(program), &format!("#!/bin/sh\necho {program} >> {}\n{end}\n", shell_quote(&calls.to_string_lossy())));
+        }
+        Self { path: bin.display().to_string(), calls }
+    }
+
+    fn tabs(&self) -> usize {
+        std::fs::read_to_string(&self.calls).unwrap_or_default().lines().filter(|call| call.ends_with("open")).count()
+    }
+
+    fn ask_and_expect(&self, page: &Page, tabs: usize, why: &str) {
+        let before = self.tabs();
+        let mut ask = spawn(page.desk.command(&["ask", "--question", "Which port?"]).env("PATH", &self.path).env_remove(NO_BROWSER_ENV));
+        wait_for(10.0, "the question", || (page.works()["waiting"] == 1).then_some(()));
+        wait_for(10.0, why, || (self.tabs() >= before + tabs).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = ask.kill();
+        let _ = ask.wait();
+        wait_for(10.0, "the end of the question", || (page.works()["waiting"] == 0).then_some(()));
+        assert_eq!(self.tabs() - before, tabs, "{why}");
+    }
+}
+
+const SCREEN: &[&str] = &["open", "xdg-open", "osascript"];
+const PAST_THE_SHORT_WINDOW: Duration = Duration::from_millis(8500);
+
+fn an_item_opens_no_tab_beside_the_open_page() {
+    let desk = Desk::new();
+    let screen = Screen::new(&desk, SCREEN, "");
+    let page = Page::open(desk, &[("PATH", &screen.path)]);
+    for state in ["visible", "review"] {
+        assert_eq!(page.get(&format!("api/works?page={state}")).status, 200);
+        screen.ask_and_expect(&page, 0, state);
+    }
+    assert_eq!(page.get("api/closed").status, 204);
+    for path in ["api/works", "api/items", "api/works?page=other"] {
+        assert_eq!(page.get(path).status, 200);
+    }
+    screen.ask_and_expect(&page, 1, "a program that only reads is not an open page");
+    screen.ask_and_expect(&page, 0, "a tab that still loads counts");
+}
+
+fn a_page_that_stopped_reporting_is_not_open() {
+    let desk = Desk::new();
+    let screen = Screen::new(&desk, SCREEN, "");
+    let page = Page::open(desk, &[("PATH", &screen.path)]);
+    let open = || run(page.desk.command(&["open"]).env(NO_BROWSER_ENV, "0").env("PATH", &screen.path)).stderr;
+    page.get("api/works?page=visible");
+    std::thread::sleep(PAST_THE_SHORT_WINDOW);
+    screen.ask_and_expect(&page, 1, "a visible page reports every few seconds");
+    std::thread::sleep(PAST_THE_SHORT_WINDOW);
+    assert_eq!(open(), "", "nor does senpai open count on it");
+    page.get("api/works?page=hidden");
+    std::thread::sleep(PAST_THE_SHORT_WINDOW);
+    assert!(open().contains("already open"), "a hidden page reports about once a minute");
+    page.get("api/works?page=review");
+    assert_eq!(open(), "", "a review is not the page that senpai open promises");
+}
+
+fn a_browser_that_did_not_start_is_not_an_open_page() {
+    let desk = Desk::new();
+    let screen = Screen::new(&desk, SCREEN, "exit 1");
+    let page = Page::open(desk, &[("PATH", &screen.path)]);
+    for _ in 0..2 {
+        screen.ask_and_expect(&page, 1, "each question tries again");
+    }
+
+    let nothing = page.desk.tmp.path().join("nothing");
+    let open = || run(page.desk.command(&["open"]).env(NO_BROWSER_ENV, "0").env("PATH", &nothing)).stderr;
+    for _ in 0..2 {
+        let said = open();
+        assert!(said.contains("unable to open a browser") && !said.contains("already open"), "{said}");
+    }
+}
+
+fn a_hidden_page_without_a_notification_gets_a_tab() {
+    let desk = Desk::new();
+    let screen = Screen::new(&desk, &["open", "xdg-open"], "");
+    let page = Page::open(desk, &[("PATH", &screen.path)]);
+    for (state, tabs) in [("visible", 0), ("review", 0), ("hidden", 1)] {
+        page.get(&format!("api/works?page={state}"));
+        screen.ask_and_expect(&page, tabs, state);
+    }
+}
+
+fn words_in_a_sketch_are_found() {
+    let page = Page::new();
+    for (id, name) in [(1, "Price"), (2, "Payment")] {
+        page.desk.ok(&["task", "add", name]);
+        page.desk.sketch(id, &format!("# {name}\n\nThe shop sells Blue Cups, 50% off.\n"));
+    }
+    page.desk.sketch(2, "Nothing here.\n");
+    let find = |words: &str| page.get(&format!("api/find/{words}")).json()["tasks"].clone();
+    let first = json!([{"work": "build-with-ai", "task": 1}]);
+    assert_eq!(find("blue%20cups"), first);
+    assert_eq!(find("50%25%20OFF"), first);
+    assert_eq!((find("green"), find("%20")), (json!([]), json!([])));
+    std::fs::write(page.desk.file("sketches/1.md"), b"\xff blue cups").unwrap();
+    assert_eq!(find("blue"), first);
+    assert_eq!(get(&format!("{}/wrong/api/find/blue", page.host())).status, 404);
+    assert_eq!(post(&format!("{}api/find/blue", page.base()), &json!({})).status, 404);
 }
 
 fn waiting_questions_are_counted() {

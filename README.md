@@ -122,7 +122,8 @@ A lint runs only when you call it, for example from a script in `checks`. See [R
 
 ## Work that ends
 
-`senpai work` and `senpai task` keep the tasks of your agents, and `senpai open` shows them.
+`senpai work` and `senpai task` keep the tasks of your agents. `senpai open` shows one page with
+what waits for you, your works and what runs. Press `⌘K` there to jump to anything.
 A work has a goal, and it ends as `done` or as `dropped`:
 
 ```sh
@@ -150,7 +151,7 @@ work:
 
 ## What still runs
 
-**Running** on the page of `senpai open` shows the agents and services that run in your projects,
+**Running** on that page shows the agents and services that run in your projects,
 with their memory, on macOS. Docker containers and iOS simulators are in the same table. It marks a
 service whose terminal is closed, an agent session that is quiet for 3 days, and a container or
 simulator that is on for a day. **Stop** asks a program to end, after you confirm it. senpai looks

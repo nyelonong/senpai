@@ -169,7 +169,7 @@ impl Drop for ActivatedService {
 fn a_browser_that_is_not_signed_in_sees_no_work() {
     let service = ActivatedService::new();
     let forged = "A".repeat(43);
-    for path in ["/api/works", "/api/works/build-with-ai/1", "/api/open", "/api/items", "/inbox/api/items", "/work/api/works"] {
+    for path in ["/api/works", "/api/works/build-with-ai/1", "/api/find/cups", "/api/works?page=visible", "/api/closed", "/api/items", "/inbox/api/items", "/work/api/works"] {
         for key in [None, Some(""), Some(forged.as_str())] {
             let refused = service.get(path, key);
             assert_eq!(refused.status, 401, "{path} {key:?}");
@@ -203,7 +203,7 @@ fn a_sign_in_link_works_once() {
     assert_ne!(service.new_sign_in_path(), path);
 
     let page = service.get("/", None);
-    assert!(page.text().contains("const BASE = \"/\"") && page.text().contains("\"/inbox/\""), "the page keeps to the fixed address");
+    assert!(page.text().contains("const BASE = \"/\""), "the page keeps to the fixed address");
     assert!(!page.text().contains("__SENPAI_"));
     assert!(page.header("Content-Security-Policy").unwrap().contains("frame-ancestors 'none'"));
     let works = service.get("/api/works", Some(&key));
@@ -222,9 +222,9 @@ fn a_review_has_the_menu_only_at_the_fixed_address() {
     let path = wait_for(10.0, "the review", || {
         service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
     });
-    let menu = "<nav class=\"top\"";
+    let menu = "<nav class=\"rail\"";
     let page = service.get(&path, None).text();
-    assert!(page.contains(menu) && page.contains("href=\"/inbox/\""), "{page}");
+    assert!(page.contains(menu) && page.contains("href=\"/#/running\""), "{page}");
     assert!(!page.contains(&key), "the page of a review holds no key");
     let elsewhere = service.call("GET", &format!("127.0.0.1:{}", service.port()), &path, None, &[], "").text();
     assert!(elsewhere.contains("id=\"approve\"") && !elsewhere.contains(menu), "the links work only at the fixed address");

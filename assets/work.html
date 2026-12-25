@@ -2,13 +2,52 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>senpai</title>
 <style>
 __SENPAI_LOOK__
 [hidden]{display:none !important}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--font)}
-main{max-width:1180px;margin:0 auto;padding:30px 28px 64px;overflow-wrap:anywhere}
+html,body{height:100%}
+body{margin:0;background:var(--sunken);color:var(--fg);font:15px/1.5 var(--font);overflow:hidden}
+#page{height:100%;display:grid;grid-template:auto minmax(0,1fr)/clamp(300px,29vw,380px) minmax(0,1fr)}
+#page>.notice{grid-column:1/-1;margin:8px 8px 0 0}
+#list,#detail{grid-row:2}
+#list{overflow:auto;padding:16px 8px 30px;background:var(--bg);border-radius:20px 0 0 20px;margin:8px 0;border-right:1px solid var(--line-soft);overflow-wrap:anywhere}
+#detail{overflow:auto;padding:24px 28px 40px;background:var(--bg);border-radius:0 20px 20px 0;margin:8px 8px 8px 0;container-type:inline-size;overflow-wrap:anywhere}
+[data-place=running] #list,[data-place=problem] #list{display:none}
+:is([data-place=running],[data-place=problem]) #detail{grid-column:1/-1;border-radius:20px}
+#list .head{padding:0 12px 8px;margin:0}
+#list h1{font-size:22px}
+#list h2,#list summary{font-size:13px;font-weight:500;color:var(--faint);margin:16px 12px 4px}
+.it{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;padding:9px 12px;border-radius:14px;color:inherit;text-decoration:none}
+a.it:hover:not([aria-current]){background:var(--raised)}
+.it[aria-current]{background:var(--accent-soft)}
+.it b{font-weight:600;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.it .end{font-size:13px;line-height:1.55;color:var(--faint)}
+.it p{grid-column:1/-1;margin:2px 0 0;color:var(--muted);font-size:14px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it.now b::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--hot);margin-right:7px;vertical-align:2px}
+.it.over b{color:var(--muted);font-weight:500}
+.it .logo{display:inline-block;width:14px;height:14px;font-size:12px;line-height:14px;vertical-align:-2px;margin-right:6px}
+.question{max-width:720px}
+.question h1{white-space:pre-wrap}
+.answers{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.answers button,.open{min-height:42px;padding:9px 18px;border-radius:21px;white-space:normal;text-align:left}
+.answers [aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
+.primary,.open{background:var(--fg);color:var(--bg)}
+.open{display:inline-block;font-weight:600;text-decoration:none}
+textarea{display:block;width:100%;min-height:76px;background:var(--raised);color:var(--fg);border:0;border-radius:14px;padding:11px 14px;font:16px/1.45 var(--font);resize:vertical;field-sizing:content}
+textarea::placeholder,#jump input::placeholder{color:var(--faint)}
+.question .choices{margin-top:12px}
+.question .choices button{min-height:42px;padding:9px 18px}
+.quiet{background:none;color:var(--muted)}
+.question>[inert]:is(textarea,.open),.question>[inert] button{opacity:.6}
+.error{color:var(--hot);font-weight:600;margin:10px 0 0}
+.error:empty{display:none}
+#jump{top:16vh;margin:0 auto;width:min(560px,calc(100vw - 24px));max-height:70vh;padding:14px}
+#jump input{width:100%;border:0;outline:0;background:none;color:var(--fg);font:18px/1.4 var(--font);padding:6px 10px 12px}
+#jump .none{padding:4px 10px 12px}
+#toast{position:fixed;z-index:9;bottom:calc(86px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:11px 18px;border-radius:20px;font-weight:600;width:max-content;max-width:90vw}
+.tabs{display:none}
 a{color:var(--accent)}
 h1{font-size:28px;line-height:1.2;font-weight:700;letter-spacing:-.02em;margin:0;text-wrap:balance}
 h1:focus{outline:none}
@@ -21,11 +60,6 @@ h1:focus{outline:none}
 h2,summary{font-size:15px;font-weight:650;margin:26px 12px 4px}
 h2 span{color:var(--faint);font-weight:500;margin-left:6px}
 summary{cursor:pointer;padding:5px 0;width:fit-content;color:var(--muted)}
-.row{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,4fr) minmax(0,5fr) 56px 76px;gap:0 18px;align-items:center;min-height:42px;padding:8px 12px;border-radius:12px;color:inherit;text-decoration:none}
-a.row:hover{background:var(--raised)}
-.row.task{grid-template-columns:26px minmax(0,5fr) minmax(0,8fr) 56px 76px}
-.row.agent{grid-template-columns:minmax(0,5fr) minmax(0,4fr) 92px 82px}
-.row.work{grid-template-columns:minmax(0,5fr) minmax(0,5fr) minmax(0,4fr)}
 .marked{display:flex;align-items:center;gap:10px}
 .marked>:last-child{min-width:0}
 .logo{flex:none;width:17px;height:17px;fill:currentColor;color:var(--muted);font:650 13px/17px var(--font);text-align:center}
@@ -39,7 +73,6 @@ a.row:hover{background:var(--raised)}
 .progress .bar{flex:0 1 90px}
 .red{color:var(--hot)}
 .green{color:var(--ok)}
-.two>section{margin-top:26px}
 a:focus-visible,summary:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:-2px}
 button,select{font:600 14px/1.4 var(--font);min-height:32px;padding:4px 12px;border:0;border-radius:20px;background:var(--raised);color:var(--fg);cursor:pointer;white-space:nowrap}
 button:disabled{opacity:.6;cursor:default}
@@ -75,18 +108,17 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .notice{background:var(--raised);border-radius:14px;padding:10px 16px;margin:0 0 16px;font-weight:500}
 .offline{color:var(--hot);background:var(--hot-bg)}
 .stay{position:sticky;top:8px;z-index:1}
-#offline:not([hidden])~#app .stay{position:static}
-.back{display:inline-block;padding:4px 0;margin-bottom:6px;color:var(--muted);text-decoration:none}
-.back:hover{color:var(--fg)}
+.back{display:none;padding:8px 0;color:var(--fg);font-weight:600;text-decoration:none}
+#list .back{padding-left:12px}
 .head{margin:0 0 18px}
 .head p{margin:6px 0 0;color:var(--muted)}
-.card{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:18px 22px;margin-bottom:16px}
+.card{background:var(--surface);border:1px solid var(--line-soft);border-radius:18px;padding:18px 22px;margin-bottom:16px}
 .card h2{margin:0;font-size:17px}
-main.sketch{max-width:1720px;padding:22px 28px 40px}
-.sketch .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:0 0 14px}
-.sketch .head p{margin:0}
+#app .head{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline;margin:0 0 14px}
+#app .head p{margin:0}
 .head b{font-weight:600;color:var(--fg)}
 .head .ok{color:var(--ok)}
+.head .red{color:var(--hot)}
 .parts{display:grid;gap:14px;margin-bottom:14px}
 .parts .card{margin:0;min-width:0}
 .pick{outline:2px solid var(--accent)}
@@ -110,22 +142,14 @@ code{font-family:var(--mono);font-size:.88em}
 .shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:12px;margin-top:4px}
 .files{list-style:none;padding:0;margin:8px 0 0}
 .files a{display:block;padding:8px 0;font-weight:500}
-@media (min-width:1000px){
-  .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}
+@container (min-width:900px){
   .parts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .full{grid-column:1/-1}
   .full .text>p{max-width:100ch}
   .full .text>ul{columns:2;column-gap:44px}
   .full .text>ul>li{break-inside:avoid}
 }
-@media (max-width:760px){
-  main,main.sketch{padding:22px 12px 48px}
-  h1{font-size:24px}
-  .card{padding:16px 14px}
-  .row,.row.task,.row.agent,.row.work{grid-template-columns:minmax(0,1fr) auto;gap:0 12px}
-  .row>*{grid-column:1}
-  .row .end{grid-column:2;grid-row:1}
-  .row .id,.row:not(.agent) .tag,.row .why:empty{display:none}
+@container (max-width:760px){
   .programs thead,.programs .wide{display:none}
   .programs small{display:block}
   .programs td,.programs .group th{padding-left:8px;padding-right:8px}
@@ -133,34 +157,56 @@ code{font-family:var(--mono);font-size:.88em}
   .programs .choices button{padding:4px 8px}
   .filters select{margin-left:0}
 }
+@media (max-width:820px){
+  body{background:var(--bg);font-size:16px;display:flex;flex-direction:column;height:100dvh}
+  #page{flex:1;min-height:0;display:flex;flex-direction:column}
+  #page>.notice{margin:calc(8px + env(safe-area-inset-top)) 8px 0}
+  #list,#detail,[data-place=running] #detail{flex:1;min-width:0;min-height:0;margin:0;border:0;border-radius:0}
+  #list{padding:calc(14px + env(safe-area-inset-top)) 6px 16px}
+  #detail{padding:calc(10px + env(safe-area-inset-top)) 16px 30px}
+  .shows-list #detail,.shows-detail #list{display:none}
+  h1{font-size:23px}
+  #list h1{font-size:28px}
+  .it{padding:11px 12px}
+  .it p{font-size:15px}
+  #list .it[aria-current],a.it:hover:not([aria-current]){background:none}
+  .card{padding:16px 14px}
+  .back{display:inline-block}
+  .question .choices button{flex:1;min-height:50px;border-radius:25px}
+  #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
+  .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+  .shows-detail:not([data-place=running]) .tabs{display:none}
+  .tabs a{flex:1;display:grid;justify-items:center;align-content:center;gap:1px;min-height:50px;position:relative;color:var(--muted);font-size:12.5px;font-weight:600;border-radius:14px;text-decoration:none}
+  .tabs [aria-current]{color:var(--fg);background:var(--raised)}
+  .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
+}
 </style>
 </head>
 <body>
 __SENPAI_MENU__
-<main>
-  <p class="notice offline stay" id="offline" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
-  <div id="app"></div>
-</main>
+<div id="page">
+  <p class="notice offline" id="offline" role="status" hidden>The senpai service stopped, so this page can be out of date. Run <code>senpai open</code> for a new one.</p>
+  <section id="list" aria-label="List"></section>
+  <main id="detail">
+    <div id="app"></div>
+  </main>
+</div>
+<nav class="tabs" aria-label="Pages"></nav>
 <script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
-const INBOX = "__SENPAI_INBOX__";
+__SENPAI_RAIL__
 const LOGOS = __SENPAI_LOGOS__;
-// Storage belongs to one address with its port; a cookie goes to every port.
-function keyHeader() {
-  try {
-    const key = localStorage.getItem("senpai-key");
-    return key ? {"X-Senpai-Key": key} : {};
-  } catch { return {}; }
-}
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
   ["people", "Waiting for others"], ["tasks", "Waiting for a task"], ["todo", "To do"], ["later", "Later"],
 ];
 const LABELS = Object.fromEntries([...GROUPS, ["done", "Done"]]);
 const app = document.getElementById("app");
+const list = document.getElementById("list");
+const detail = document.getElementById("detail");
 const offline = document.getElementById("offline");
 if (PHONE) offline.textContent = "Your computer does not answer, so this page can be out of date. It can be asleep or off.";
 
@@ -214,35 +260,14 @@ function heading(text) {
   return node;
 }
 
-const isDone = task => task.group === "done";
-
-function why(task) {
-  let first = "";
-  if (task.group === "people") first = task.waits;
-  if (task.after) first = "After task " + task.after.id + (task.after.name ? ", " + task.after.name : "") + (task.after.done ? " (done)" : "");
-  return [first, task.note].filter(Boolean).join(": ");
-}
-
 function bar(tasks) {
   const fill = el("i");
   fill.style.width = (tasks.length ? 100 * tasks.filter(isDone).length / tasks.length : 0) + "%";
   return el("div", "bar", fill);
 }
 
-function short(text, className = "why") {
-  const node = el("span", className, text);
-  node.title = text;
-  return node;
-}
-
-function taskRow(work, task, place) {
-  return link(place ? "row" : "row task", "#" + work.id + "/" + task.id, place ? null : el("span", "id", String(task.id)),
-    el("span", "name", task.name), place ? short(place) : null, short(why(task)), el("span", "tag", task.sketch ? "Sketch" : ""),
-    el("span", "end", task.updated ? age(minutesSince(task.updated)) : ""));
-}
-
-function section(title, count, rows) {
-  return el("section", "", el("h2", "", title, el("span", "", String(count))), ...rows);
+function section(title, rows) {
+  return rows.length ? el("section", "", el("h2", "", title), ...rows) : null;
 }
 
 function foldedList(key, label, rows) {
@@ -252,17 +277,27 @@ function foldedList(key, label, rows) {
   return node;
 }
 
-function inboxNotice(waiting) {
-  if (!waiting) return null;
-  const node = link("", INBOX, waiting + (waiting === 1 ? " review or question" : " reviews or questions"));
-  return el("p", "notice", node, (waiting === 1 ? " waits" : " wait") + " in the inbox.");
+function listRow({pick, href, className = "", title, end = "", sub = "", mark = null}) {
+  const to = href || pick;
+  const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", "end", end), sub || mark ? el("p", "", mark, sub) : null);
+  if (to) node.href = to;
+  if (pick) node.dataset.pick = node.dataset.key = pick;
+  return node;
 }
 
-function broken(work) {
-  return el("div", "row work", el("span", "name", work.id), el("span", "red", work.error));
+const isAtFixedAddress = BASE === "/";
+
+function waitingRow(row) {
+  const isReview = row.item?.url;
+  const node = listRow({...row, href: isReview ? row.item.url : "", className: row.task ? "" : "now", end: row.minutes === null ? "" : age(row.minutes), sub: row.sub || "No note"});
+  if (isReview && !isAtFixedAddress) outside(node);
+  return node;
 }
 
-const isReached = work => work.state === "active" && !work.over && work.tasks.length > 0 && work.tasks.every(isDone);
+const workTaskRow = work => task => {
+  const row = taskRow(work, task);
+  return listRow({...row, className: isDone(task) ? "over" : "", end: row.minutes === null ? "" : age(row.minutes), sub: isDone(task) ? "" : row.sub});
+};
 
 function stateText(work) {
   if (work.state === "active") return "";
@@ -270,131 +305,158 @@ function stateText(work) {
   return name + (work.note ? ": " + work.note : "");
 }
 
-function workView(work, data, agents) {
-  const asking = agents.filter(isAsking).map(agentRow);
-  if (work.error) return [heading(work.id), el("p", "red", work.error), asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(agents)];
-  const done = work.tasks.filter(isDone);
-  const parts = [
-    data.works.length > 1 ? link("back", "#", "‹ All work") : null,
-    data.works.length > 1 ? null : inboxNotice(data.waiting),
-    heading(work.title),
-    work.goal ? el("p", "goal", el("b", "", "Goal: "), work.goal) : null,
-    stateText(work) ? el("p", "goal", el("b", "", stateText(work))) : null,
-    el("p", "count", el("b", "", done.length + " of " + work.tasks.length), " tasks done",
-      ...(work.state === "closed" ? [] : [", ", el("b", "", String(work.tasks.length - done.length)), " left"])),
-    bar(work.tasks),
-  ];
-  if (work.state === "closed") {
-    const left = work.tasks.filter(task => !isDone(task));
-    return [...parts, asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(agents), foldedList("left", "Not done", left.map(task => taskRow(work, task))),
-      foldedList("done", "Done", done.map(task => taskRow(work, task)))];
-  }
-  for (const [group] of GROUPS) {
-    const rows = work.tasks.filter(task => task.group === group).map(task => taskRow(work, task));
-    if (group === "you") rows.unshift(...asking);
-    if (rows.length) parts.push(section(LABELS[group], rows.length, rows));
-    else if (group === "you" && work.state === "active") parts.push(el("p", "idle", "Nothing is waiting for you."));
-  }
-  parts.push(...agentParts(agents), foldedList("done", "Done", done.map(task => taskRow(work, task))));
-  return parts;
-}
-
 function workRow(work) {
-  if (work.error) return broken(work);
-  const count = group => work.tasks.filter(task => task.group === group).length;
-  const blocked = count("blocked") + count("damaged");
-  const progress = el("span", "progress", bar(work.tasks), work.tasks.filter(isDone).length + " of " + work.tasks.length);
-  const state = work.state !== "active" ? short(stateText(work))
-    : blocked ? el("span", "why red", blocked + " blocked")
-    : count("you") ? el("span", "why red", count("you") + (count("you") === 1 ? " waits for you" : " wait for you"))
-    : isReached(work) ? el("span", "why green", "Ready to close")
-    : el("span", "why", count("doing") ? count("doing") + " in progress" : work.label || "");
-  return link("row work", "#" + work.id, el("span", "name", work.title), progress, state);
+  if (work.error) return listRow({pick: "#" + work.id, title: work.id, sub: el("span", "red", LABELS.damaged)});
+  const number = group => work.tasks.filter(task => task.group === group).length;
+  const blocked = number("blocked") + number("damaged");
+  const isReached = isOpen(work) && work.tasks.length > 0 && work.tasks.every(isDone);
+  const state = work.state !== "active" ? stateText(work)
+    : blocked ? el("span", "red", blocked + " blocked")
+    : number("you") ? el("span", "red", number("you") + " for you")
+    : isReached ? el("span", "green", "Ready to close")
+    : number("doing") ? number("doing") + " in progress" : work.label || work.goal || "";
+  return listRow({pick: "#" + work.id, title: work.title, end: work.tasks.filter(isDone).length + " of " + work.tasks.length, sub: state});
 }
 
 const AGENT_STATES = {asking: "Needs you", working: "Working", done: "Your turn", ready: "Not started"};
 const QUIET_MINUTES = 24 * 60;
 
-function agentRow(agent) {
-  const name = agent.task ? agent.task.name : agent.work ? agent.work.title : "No task yet";
-  const tone = {asking: "tag red", done: "tag green"}[agent.state] || "tag";
-  const row = [el("span", "name", name), el("span", "marked", logo(agent.agent), el("span", "why", agent.project + " · " + agent.agent)),
-    el("span", tone, AGENT_STATES[agent.state]), el("span", "end", age(agent.minutes))];
-  if (!agent.work) return el("div", "row agent", ...row);
-  return link("row agent", "#" + agent.work.id + (agent.task ? "/" + agent.task.id : ""), ...row);
+function agentRow(agent, start) {
+  const tone = {asking: "red", done: "green"}[agent.state] || "";
+  const row = askingRow(agent, start);
+  return listRow({...row, end: age(agent.minutes), mark: logo(agent.agent), sub: el("span", "", el("span", tone, AGENT_STATES[agent.state]), " · " + agent.project + " · " + agent.agent)});
 }
 
-const isAsking = agent => agent.state === "asking";
-
-function agentParts(agents) {
+function agentParts(agents, start) {
   const isQuiet = agent => agent.minutes >= QUIET_MINUTES;
   const order = Object.keys(AGENT_STATES);
   const others = agents.filter(agent => !isAsking(agent));
   const active = others.filter(agent => !isQuiet(agent)).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  return [section("Agents", active.map(agent => agentRow(agent, start))), foldedList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agent => agentRow(agent, start)))];
+}
+
+function youList(data) {
+  const waiting = waitingCount(data);
   return [
-    active.length ? section("Agents", active.length, active.map(agentRow)) : null,
-    foldedList("quiet", "Agents quiet for a day or more", others.filter(isQuiet).map(agentRow)),
+    el("div", "head", heading(!waiting ? data.error ? "No review or question waits for you" : "Nothing waits for you" : waiting === 1 ? "1 thing for you" : waiting + " things for you")),
+    ...forYou(data).map(group => section(group.title, group.rows.map(waitingRow))),
+    ...agentParts(data.agents),
   ];
 }
 
-const FIRST_ROWS = 8;
-
-function longList(rows) {
-  const rest = el("details", "", el("summary", "", "Show " + (rows.length - FIRST_ROWS) + " more"), ...rows.slice(FIRST_ROWS));
-  rest.dataset.key = "more";
-  return rows.length > FIRST_ROWS ? [...rows.slice(0, FIRST_ROWS), rest] : rows;
-}
-
-function agentsText(agents) {
-  const working = agents.filter(agent => agent.state === "working" && agent.minutes < QUIET_MINUTES).length;
-  if (!working) return "No agent is working now.";
-  return working === 1 ? "1 agent is working now." : working + " agents are working now.";
-}
-
-function homeView(data) {
-  const asking = data.agents.filter(isAsking).map(agentRow);
-  if (!data.works.length) return [heading("Work"), inboxNotice(data.waiting),
-    asking.length ? section(LABELS.you, asking.length, asking) : null, ...agentParts(data.agents),
-    el("p", "none", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), ".")];
-  if (data.works.length === 1) return workView(data.works[0], data, data.agents);
+function worksList(data) {
   const inState = state => data.works.filter(work => !work.error && !work.over && work.state === state);
-  const mine = [...asking, ...inState("active").flatMap(work => work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, work.title)))];
-  const open = [...data.works.filter(work => work.error), ...inState("active")];
-  const all = mine.length + data.waiting;
-  const [active, quiet] = agentParts(data.agents);
+  if (!data.works.length) return [el("div", "head", heading("Works"), data.error ? null : el("p", "", "There is no work yet. An agent adds it with ", el("code", "", "senpai work new"), "."))];
   return [
-    heading(!all ? "Nothing waits for you" : all === 1 ? "1 thing waits for you" : all + " things wait for you"),
-    el("p", "lead", agentsText(data.agents)),
-    inboxNotice(data.waiting),
-    ...longList(mine),
-    el("div", "two", active, open.length ? section("Open works", open.length, open.map(workRow)) : null),
-    quiet,
-    foldedList("parked", "Parked", inState("parked").map(workRow)),
+    el("div", "head", heading("Works")),
+    ...[...data.works.filter(work => work.error), ...inState("active")].map(workRow),
+    section("Parked", inState("parked").map(workRow)),
     foldedList("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow)),
   ];
 }
 
-const waitingTasks = data => data.agents.filter(isAsking).length
-  + data.works.filter(work => !work.error && !work.over && work.state === "active").flatMap(work => work.tasks).filter(task => task.group === "you").length;
+function workList(work, agents) {
+  const back = link("back", "#/works", "‹ Works");
+  const asking = section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
+  if (work.error) return [back, el("div", "head", heading(work.id), el("p", "red", work.error)), asking, ...agentParts(agents, "#")];
+  const done = work.tasks.filter(isDone);
+  const rows = tasks => tasks.map(workTaskRow(work));
+  const groups = work.state === "closed" ? [section("Not done", rows(work.tasks.filter(task => !isDone(task))))]
+    : GROUPS.map(([group]) => section(LABELS[group], rows(work.tasks.filter(task => task.group === group))));
+  return [
+    back,
+    el("div", "head", heading(work.title), work.goal ? el("p", "", work.goal) : null, stateText(work) ? el("p", "", stateText(work)) : null,
+      el("p", "", done.length + " of " + work.tasks.length + " tasks done"), bar(work.tasks)),
+    asking, ...groups, ...agentParts(agents, "#"), foldedList("done", "Done", rows(done)),
+  ];
+}
 
-const RUNNING = "#/running";
+const questions = new Map();
+
+function questionView(item) {
+  const name = item.id + " " + item.key;
+  if (!questions.has(name)) questions.set(name, newQuestion(item));
+  return questions.get(name);
+}
+
+function newQuestion(item) {
+  let chosen = null;
+  const where = [kindNames.question, ...item.places].join(" · ");
+  const back = link("back", "#", "‹ For you");
+  const title = heading(item.title || "(no description)");
+  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", "Answer it on your computer. To answer here, remove this phone and add it again with Face ID."));
+  const choices = item.options.map(option => {
+    const choice = button(option, () => {
+      chosen = chosen === option ? null : option;
+      for (const other of choices) other.setAttribute("aria-pressed", String(other === choice && chosen !== null));
+    });
+    choice.setAttribute("aria-pressed", "false");
+    return choice;
+  });
+  const text = el("textarea");
+  text.placeholder = item.options.length ? "Add a note (optional)" : "Write your answer";
+  text.setAttribute("aria-label", "Answer");
+  const error = el("p", "error");
+  error.setAttribute("role", "alert");
+  const answer = async (body, said) => {
+    error.textContent = "";
+    sending.disabled = dismiss.disabled = true;
+    try {
+      const response = await postAction(BASE + "api/answer", JSON.stringify({id: item.id, key: item.key, ...body}), {headers: {"Content-Type": "application/json", ...keyHeader()}});
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "the answer was not accepted");
+      toast(said);
+      if (route().item === String(item.id)) location.replace("#");
+      refresh();
+    } catch (failure) {
+      error.textContent = failure.message;
+      sending.disabled = dismiss.disabled = false;
+    }
+  };
+  const sending = button("Send answer", () => answer({option: chosen, text: text.value}, "Answer sent."));
+  const dismiss = button("Dismiss", () => answer({dismissed: true}, "Dismissed."));
+  sending.className = "primary";
+  dismiss.className = "quiet";
+  return el("section", "question", back, title, el("p", "lead", where), choices.length ? el("div", "answers", ...choices) : null, text, error, el("div", "choices", dismiss, sending));
+}
+
+function reviewView(row) {
+  const open = link("open", row.item.url, "Open the review");
+  if (!isAtFixedAddress) outside(open);
+  return el("section", "question", link("back", "#", "‹ For you"), heading(row.title), el("p", "lead", row.sub), open);
+}
+
+function toast(text) {
+  document.getElementById("toast")?.remove();
+  const node = el("div", "", text);
+  node.id = "toast";
+  node.setAttribute("role", "status");
+  document.body.append(node);
+  setTimeout(() => node.remove(), 2600);
+}
+
 const SCAN_SECONDS = 30;
 
-const [workPlace, runningPlace, inboxPlace] = document.querySelectorAll(".top a");
-workPlace.href = "#";
-runningPlace.href = RUNNING;
+const tabs = document.querySelector(".tabs");
+for (const [place, name] of [["you", "For you"], ["works", "Works"], ["running", "Running"], ["jump", "Jump"]]) {
+  const tab = link("", place === "you" ? "#" : "#/" + place, icon(place), name);
+  tab.dataset.place = place;
+  tabs.append(tab);
+}
+document.querySelectorAll(".rail>a").forEach(node => node.prepend(icon(node.dataset.place)));
 
-function showPlace(isRunning) {
-  const [here, other] = isRunning ? [runningPlace, workPlace] : [workPlace, runningPlace];
-  here.setAttribute("aria-current", "page");
-  other.removeAttribute("aria-current");
+function showPlaces(data, here) {
+  showRail(data, "", here);
+  for (const tab of tabs.children) {
+    if (tab.dataset.place === (here.place === "work" ? "works" : here.place)) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  if (data) showNumber(tabs.querySelector("[data-place=you]"), waitingCount(data), true);
 }
 
-function showCount(place, number) {
-  place.replaceChildren(place.firstChild, ...(number ? [el("span", "", String(number))] : []));
+function showForgotten(data) {
+  const forgotten = data.projects.flatMap(project => project.programs).filter(program => program.check).length;
+  for (const node of document.querySelectorAll(":is(.rail,.tabs)>[data-place=running]")) showNumber(node, forgotten, true);
 }
-
-const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
 
 function age(minutes) {
   if (minutes < 1) return "now";
@@ -458,7 +520,7 @@ function keepButton(program, keep) {
   return programButton(program, "keep", keep ? "Keep" : "Stop keeping", async event => {
     event.currentTarget.disabled = true;
     runningProblem = (await send("keep", {id: program.id, keep})).problem || "";
-    refresh();
+    rescan();
   });
 }
 
@@ -519,7 +581,7 @@ function askToStop(project, program) {
     if (!answer.problem) watchForRestart(project, program, asked);
     if (ended || !box.open) {
       if (!ended) runningProblem = answer.problem || stillRuns + ": it got " + STOP_SECONDS + " seconds. " + refused;
-      await refresh();
+      await rescan();
       box.close();
       return;
     }
@@ -537,7 +599,7 @@ function askToStop(project, program) {
       stop.disabled = false;
     }
     close.focus();
-    refresh();
+    rescan();
   });
   const box = el("dialog", "", title, text, unsent, el("div", "choices", close, stop));
   box.setAttribute("aria-labelledby", title.id);
@@ -613,7 +675,7 @@ const table = {filter: "all", project: "", column: "Memory", up: false, data: nu
 
 function showTable(change) {
   Object.assign(table, change);
-  draw(runningView(table.data));
+  draw(app, runningView(table.data));
 }
 
 function headCell([name, value, className = ""]) {
@@ -726,20 +788,27 @@ function drawDiagram(box) {
     frame.contentWindow.postMessage({type: "senpai-diagram", diagram: {kind: "sketch", title: "Diagram", source}}, "*");
   }, {once: true});
   frame.src = "/senpai-diagram/";
-  frames.set(frame, failed);
-  setTimeout(() => { if (!frame.style.height) failed(); }, 8000);
+  if (heights.has(source)) frame.style.height = heights.get(source) + "px";
+  const drawing = {source, failed, isDrawn: false};
+  frames.set(frame, drawing);
+  setTimeout(() => { if (!drawing.isDrawn) failed(); }, 8000);
   box.replaceChildren(frame);
 }
 
 const frames = new Map();
+const heights = new Map();
 addEventListener("message", event => {
   if (event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
-  for (const [frame, failed] of frames) {
+  for (const [frame, drawing] of frames) {
     if (!frame.isConnected) { frames.delete(frame); continue; }
     if (event.source !== frame.contentWindow) continue;
     const {error, height} = event.data;
-    if (error === true) failed();
-    else if (Number.isSafeInteger(height) && height > 0) frame.style.height = Math.min(height, 1600) + "px";
+    if (error === true) drawing.failed();
+    else if (Number.isSafeInteger(height) && height > 0) {
+      drawing.isDrawn = true;
+      heights.set(drawing.source, Math.min(height, 1600));
+      frame.style.height = heights.get(drawing.source) + "px";
+    }
   }
 });
 
@@ -800,122 +869,356 @@ function filesCard(files) {
 }
 
 function taskView(task) {
-  const reason = why(task);
-  const facts = el("p", "", el("b", "", LABELS[task.group]), " · Task " + task.id + (reason ? " · " + reason : ""));
+  const reason = taskNote(task);
+  const facts = el("p", "", el("b", "", LABELS[task.group]), " · " + task.work.title + " · Task " + task.id + (reason ? " · " + reason : ""));
   if (task.sketch) facts.append(" · ", sketchState(task.sketch));
   return [
-    link("back", "#" + task.work.id, "‹ " + task.work.title),
+    route().place === "you" ? link("back", "#", "‹ For you") : link("back", "#" + task.work.id, "‹ " + task.work.title),
     el("div", "head", heading(task.name), facts,
-      task.next && !task.sketch ? el("p", "", el("b", "", "Next: "), task.next) : null),
+      task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
     task.sketch ? sketchParts(task.sketch) : el("p", "none", "This task has no sketch yet."),
     filesCard(task.files),
   ];
 }
 
-function route() {
-  const [work, task] = location.hash.slice(1).split("/");
-  return {work, task, key: location.hash || "#", isRunning: location.hash === RUNNING};
-}
+const route = () => pageRoute(location.hash);
+const isRunningShown = () => route().place === "running";
 
-function problem(text) {
-  return [link("back", "#", "‹ All work"), el("p", "none", text)];
-}
-
-let shown = {key: null, body: null, content: null};
+let shown = {key: null, body: null};
+let works = null;
 let turn = 0;
+let askedAt = 0;
+let reportedAs = "";
+let isLoading = false;
+let wantsJump = false;
 let quietUntil = 0;
 const isQuiet = () => Date.now() < quietUntil;
-const stopped = offline.innerHTML;
+const stopped = [...offline.childNodes];
+let notice = null;
+
+function showNotice(next) {
+  if (next === notice) return;
+  notice = next;
+  offline.hidden = !next;
+  if (next) offline.replaceChildren(...[next].flat());
+}
 
 // Each request at an address that is not available starts a process.
 function pause() {
   quietUntil = Date.now() + 30000;
-  offline.textContent = "This page cannot be updated now, and a review or a question can be waiting. Reload it to see why.";
-  offline.hidden = false;
+  showNotice("This page cannot be updated now, and a review or a question can be waiting. Reload it to see why.");
 }
+
 const scrolls = new Map();
 let scanned = 0;
 let scans = 0;
-const isScanFresh = () => route().isRunning && (scans > 0 || Date.now() - scanned < (stoppedPrograms.some(before => Date.now() < before.until) ? WATCH_SCAN_SECONDS : SCAN_SECONDS) * 1000);
+const isScanFresh = () => scans > 0 || Date.now() - scanned < (stoppedPrograms.some(before => Date.now() < before.until) ? WATCH_SCAN_SECONDS : SCAN_SECONDS) * 1000;
+
+class NoAnswer extends Error {}
+
+async function ask(path) {
+  try {
+    const response = await fetch(BASE + "api/" + path, {cache: "no-store", headers: keyHeader()});
+    return {status: response.status, body: await response.text()};
+  } catch {
+    throw new NoAnswer(path);
+  }
+}
+
+async function scanPrograms() {
+  scanned = Date.now();
+  scans++;
+  try {
+    return await ask("running");
+  } finally {
+    scans--;
+  }
+}
+
+const isWide = matchMedia("(min-width:821px)");
+
+function listParts(here) {
+  const work = here.place === "work" && works.works.find(entry => entry.id === here.work);
+  if (here.place === "works") return worksList(works);
+  if (here.place !== "work") return youList(works);
+  return work ? workList(work, works.agents.filter(agent => agent.work?.id === work.id)) : [el("div", "head", heading("Not found"), el("p", "", "There is no work with the id " + here.work + "."))];
+}
+
+const isPicked = here => Boolean(here.item || here.task);
+const pickOf = here => here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
+
+function opened(here, moved) {
+  if (isPicked(here) || !isWide.matches || !["you", "work"].includes(here.place)) return here;
+  const picks = [...list.querySelectorAll("[data-pick]")].map(node => node.dataset.pick).filter(pick => isPicked(pageRoute(pick)));
+  const pick = !moved && picks.includes(shown.pick) ? shown.pick : picks[0];
+  return pick ? pageRoute(pick) : here;
+}
+
+let needsScan = false;
+
+function rescan() {
+  needsScan = true;
+  return refresh();
+}
 
 async function refresh() {
   const mine = ++turn;
-  const {work, task, key, isRunning} = route();
-  if (isRunning && document.hidden) return;
-  if (isRunning) {
-    scanned = Date.now();
-    scans++;
+  askedAt = Date.now();
+  reportedAs = document.hidden ? "hidden" : "visible";
+  if (route().place === "jump") {
+    wantsJump = true;
+    history.replaceState(null, "", "#");
   }
-  let status, body;
+  const hash = location.hash;
+  // The address changes before its hashchange event starts the next refresh.
+  const isOld = () => mine !== turn || hash !== location.hash;
   try {
-    const response = await fetch(BASE + (isRunning ? "api/running" : "api/works") + (!isRunning && task ? "/" + work + "/" + task : ""), {cache: "no-store", headers: keyHeader()});
-    status = response.status;
-    body = await response.text();
+    await load(hash, isOld);
   } catch (failure) {
-    if (mine === turn) offline.hidden = false;
-    return;
+    if (!(failure instanceof NoAnswer)) throw failure;
+    if (!isOld()) showNotice(stopped);
   } finally {
-    if (isRunning) scans--;
+    if (mine === turn) isLoading = false;
   }
-  if (mine !== turn) return;
-  if (status === 503) {
-    pause();
-    return;
-  }
-  offline.hidden = true;
-  offline.innerHTML = stopped;
-  if (shown.key === key && shown.body === body && !isRunning) return;
-  const data = JSON.parse(body);
-  showCount(workPlace, data.works ? waitingTasks(data) : 0);
-  showCount(runningPlace, data.projects ? data.projects.flatMap(project => project.programs).filter(program => program.check).length : 0);
-  showCount(inboxPlace, data.waiting);
-  const content = task ? JSON.stringify({...data, waiting: 0}) : body;
-  if (shown.key === key && shown.content === content && !isRunning) {
-    shown.body = body;
-    return;
-  }
-  let parts;
-  if (status === 401) parts = [heading("Sign in to senpai"), el("p", "none", data.error)];
-  else if (isRunning) parts = status === 200 ? runningView(data) : [heading("Running"), el("p", "none", data.error)];
-  else if (status !== 200) parts = problem(data.error);
-  else if (task) parts = taskView(data);
-  else if (!work) parts = homeView(data);
-  else {
-    const found = data.works.find(entry => entry.id === work);
-    parts = found ? workView(found, data, data.agents.filter(agent => agent.work?.id === work)) : problem("There is no work with the id " + work + ".");
-  }
-  const moved = shown.key !== key;
-  const first = shown.key === null;
-  shown = {key, body, content};
-  showPlace(isRunning);
-  app.parentElement.classList.toggle("sketch", Boolean(data.sketch));
-  draw(parts, moved);
-  app.querySelectorAll(".diagram").forEach(drawDiagram);
-  const title = app.querySelector("h1");
-  document.title = (title ? title.textContent + " · " : "") + "senpai";
-  if (!moved) return;
-  scrollTo(0, scrolls.get(key) || 0);
-  if (!first && title) title.focus({preventScroll: true});
 }
 
-function draw(parts, moved = false) {
-  const open = new Set(moved ? [] : [...app.querySelectorAll("details[open]")].map(node => node.dataset.key));
-  const focused = moved ? null : document.activeElement?.closest?.("[data-key]")?.dataset.key;
-  app.replaceChildren(...parts.filter(Boolean));
-  for (const node of app.querySelectorAll("details")) node.open = open.has(node.dataset.key);
-  const again = focused && [...app.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
+async function load(hash, isOld) {
+  isLoading = true;
+  const here = pageRoute(hash);
+  const isRunning = here.place === "running";
+  const moved = shown.key !== hash;
+  if (moved && works) showPlaces(works, here);
+  const isScan = isRunning && !document.hidden && (moved || needsScan || !isScanFresh());
+  if (isScan) needsScan = false;
+  const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null]);
+  if (isOld()) {
+    needsScan ||= isScan;
+    return;
+  }
+  const [{status, body}, programs] = answers;
+  if (status === 503 || programs?.status === 503) return pause();
+  if (status !== 200) {
+    showNotice(null);
+    return showProblem(status === 401 ? "Sign in to senpai" : "senpai", JSON.parse(body).error);
+  }
+  works = JSON.parse(body);
+  showNotice(works.error ? "Works, tasks or agents can be missing here: " + works.error : null);
+  showPlaces(works, here);
+  if (wantsJump) openJump();
+  wantsJump = false;
+  document.body.dataset.place = here.place;
+  document.body.classList.toggle("shows-detail", isPicked(here) || isRunning);
+  document.body.classList.toggle("shows-list", !isPicked(here) && !isRunning);
+  if (isRunning) {
+    if (programs) showPrograms(programs, hash, moved);
+    return;
+  }
+  const listBody = JSON.stringify({...works, items: works.items.map(item => ({...item, age: Math.floor(item.age / 60), left: null})), minute: Math.floor(Date.now() / 60000)});
+  if (moved || shown.list !== listBody) {
+    const place = here.place + " " + (here.place === "work" ? here.work : "");
+    const isSamePlace = list.dataset.place === place;
+    draw(list, listParts(here), !isSamePlace);
+    if (!isSamePlace) list.scrollTop = scrolls.get(place) || 0;
+    list.dataset.place = place;
+  }
+  const open = opened(here, moved);
+  mark(pickOf(open));
+  if (moved && isPicked(here)) list.querySelector("[aria-current]")?.scrollIntoView({block: "nearest"});
+  const answer = await detailOf(open);
+  if (!isOld()) showDetail(open, answer, {hash, listBody, moved});
+}
+
+function showProblem(title, text) {
+  const isShown = shown.problem === text;
+  shown = {key: null, problem: text};
+  if (isShown) return;
+  works = null;
+  showPlaces({works: [], agents: [], items: []}, route());
+  showForgotten({projects: []});
+  document.title = "senpai";
+  document.body.className = "shows-detail";
+  document.body.dataset.place = "problem";
+  draw(app, [heading(title), el("p", "none", text)]);
+}
+
+function showPrograms({status, body}, hash, moved) {
+  const data = JSON.parse(body);
+  shown = {key: hash};
+  if (status === 200) showForgotten(data);
+  draw(app, status === 200 ? runningView(data) : [heading("Running"), el("p", "none", data.error)], moved);
+  finish(moved);
+}
+
+function mark(pick) {
+  for (const node of list.querySelectorAll("[data-pick]")) {
+    if (node.dataset.pick === pick) node.setAttribute("aria-current", "true");
+    else node.removeAttribute("aria-current");
+  }
+}
+
+async function detailOf(open) {
+  if (open.item) {
+    const item = works.items.find(entry => String(entry.id) === open.item);
+    if (!item) return {body: "gone", parts: () => [link("back", "#", "‹ For you"), el("p", "none", "This is no longer waiting for you.")]};
+    return {body: "item " + item.id + " " + (item.key || item.url), parts: () => [item.kind === "question" ? questionView(item) : reviewView(itemRow(item, works.items))]};
+  }
+  if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
+  const {status, body} = await ask("works/" + open.work + "/" + open.task);
+  const data = JSON.parse(body);
+  const parts = () => status === 200 ? taskView(data) : [link("back", "#" + open.work, "‹ Back"), el("p", "none", data.error)];
+  return {body: JSON.stringify({...data, waiting: 0}), parts};
+}
+
+function showDetail(open, answer, {hash, listBody, moved}) {
+  const pick = pickOf(open) || open.place;
+  const isNew = shown.pick !== pick;
+  const before = shown.body;
+  const isOpenedByPerson = moved && isPicked(pageRoute(hash));
+  shown = {key: hash, list: listBody, pick, body: answer.body};
+  if (isOpenedByPerson) release();
+  if (isNew || before !== answer.body) {
+    draw(app, answer.parts(), isNew);
+    app.querySelectorAll(".diagram").forEach(drawDiagram);
+    if (!isOpenedByPerson && (isNew || open.item)) hold();
+  }
+  finish(moved, isNew);
+}
+
+const HOLD_MS = 700;
+let held = [];
+let holding = 0;
+
+function release() {
+  clearTimeout(holding);
+  for (const node of held.splice(0)) node.inert = false;
+}
+
+// A second press that was meant for the item before must not reach the one that replaced it.
+function hold() {
+  release();
+  held = [...app.querySelectorAll(":scope>:not(:has(h1)),.question>:not(h1)")];
+  for (const node of held) node.inert = true;
+  holding = setTimeout(release, HOLD_MS);
+}
+
+let isFirst = true;
+
+function finish(moved, isNew = moved) {
+  const waiting = works ? waitingCount(works) : 0;
+  const isInList = document.body.classList.contains("shows-list") && !isWide.matches;
+  const title = (isInList ? list : app).querySelector("h1") || list.querySelector("h1");
+  document.title = (waiting ? "(" + waiting + ") " : "") + (title ? title.textContent + " · " : "") + "senpai";
+  if (isNew) detail.scrollTop = scrolls.get(shown.pick || "") || 0;
+  const isFocusLost = isNew && document.activeElement === document.body;
+  if ((moved || isFocusLost) && !isFirst && title && !document.querySelector("dialog[open]") && !(isWide.matches && list.contains(document.activeElement))) title.focus({preventScroll: true});
+  isFirst = false;
+}
+
+function draw(host, parts, isNew = false) {
+  const open = new Set(isNew ? [] : [...host.querySelectorAll("details[open]")].map(node => node.dataset.key));
+  const focused = isNew ? null : host.contains(document.activeElement) && document.activeElement.closest("[data-key]")?.dataset.key;
+  host.replaceChildren(...parts.filter(Boolean));
+  for (const node of host.querySelectorAll("details")) node.open = open.has(node.dataset.key);
+  const again = focused && [...host.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
   if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
 }
 
+function openJump() {
+  if (document.getElementById("jump")) return;
+  const words = el("input");
+  words.placeholder = "Work, task, review or words in a sketch";
+  words.setAttribute("aria-label", "Jump to");
+  const hits = el("div");
+  const box = el("dialog", "", words, hits);
+  box.id = "jump";
+  box.setAttribute("aria-label", "Jump to");
+  let found = [];
+  let on = 0;
+  let asked = 0;
+  const show = () => {
+    const rows = works ? jumpHits(works, words.value, found) : [];
+    on = Math.max(0, Math.min(on, rows.length - 1));
+    hits.replaceChildren(...rows.map((hit, i) => {
+      const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});
+      if (i === on) node.setAttribute("aria-current", "true");
+      node.addEventListener("click", () => box.close());
+      return node;
+    }), ...(rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
+  };
+  words.addEventListener("input", () => {
+    on = 0;
+    found = [];
+    show();
+    clearTimeout(asked);
+    const text = words.value.trim();
+    if (text.length < 3) return;
+    asked = setTimeout(async () => {
+      const answer = await ask("find/" + encodeURIComponent(text)).catch(() => null);
+      if (answer?.status !== 200 || words.value.trim() !== text) return;
+      found = JSON.parse(answer.body).tasks;
+      show();
+    }, 150);
+  });
+  box.addEventListener("keydown", event => {
+    const step = {ArrowDown: 1, ArrowUp: -1}[event.key];
+    if (step) {
+      event.preventDefault();
+      on += step;
+      show();
+    }
+    if (event.key === "Enter" && event.target === words) hits.querySelector("[aria-current]")?.click();
+  });
+  box.addEventListener("click", event => { if (event.target === box) box.close(); });
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  words.focus();
+  show();
+}
+
+document.addEventListener("click", event => {
+  if (!event.target.closest?.('[href$="#/jump"]')) return;
+  event.preventDefault();
+  openJump();
+});
+
+document.addEventListener("keydown", event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    openJump();
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector("dialog[open]") || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+  const step = {j: 1, k: -1}[event.key];
+  if (!step || held.length || isRunningShown()) return;
+  const rows = [...list.querySelectorAll("[data-pick]")].filter(node => node.offsetParent && isPicked(pageRoute(node.dataset.pick)));
+  const picks = [...new Set(rows.map(node => node.dataset.pick))];
+  if (!picks.length) return;
+  const at = picks.indexOf(list.querySelector("[aria-current]")?.dataset.pick);
+  const next = picks[Math.max(0, Math.min(picks.length - 1, at + step))];
+  mark(next);
+  list.querySelector("[aria-current]").scrollIntoView({block: "nearest"});
+  location.hash = next;
+});
+
 history.scrollRestoration = "manual";
-addEventListener("scroll", () => { if (shown.key === route().key) scrolls.set(shown.key, scrollY); }, {passive: true});
+list.addEventListener("scroll", () => { if (list.dataset.place) scrolls.set(list.dataset.place, list.scrollTop); }, {passive: true});
+detail.addEventListener("scroll", () => { if (shown.pick) scrolls.set(shown.pick, detail.scrollTop); }, {passive: true});
+isWide.addEventListener("change", () => refresh());
 addEventListener("hashchange", refresh);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden && !isQuiet() && !isScanFresh()) refresh(); }, 3000);
-const tell = event => fetch(BASE + "api/" + event, {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
-setInterval(() => { if (!isQuiet()) tell("open").then(answer => { if (answer?.status === 503) pause(); }); }, 3000);
-addEventListener("pageshow", () => tell("open"));
-addEventListener("pagehide", () => tell("closed"));
+const HIDDEN_SECONDS = 15;
+const LOADING_SECONDS = 30;
+const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;
+const isDue = () => !document.hidden || reportedAs === "visible" || Date.now() - askedAt >= HIDDEN_SECONDS * 1000;
+setInterval(() => { if (!isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
+addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+addEventListener("pagehide", () => { fetch(BASE + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {}); });
+try {
+  const said = sessionStorage.getItem("senpai-said");
+  sessionStorage.removeItem("senpai-said");
+  if (said) toast(said);
+} catch {}
 refresh();
 </script>
 </body>

@@ -24,6 +24,7 @@ use crate::os;
 use crate::pystr::{py_repr, py_splitlines, py_strip, PyStr};
 use crate::request::{parse_request_json, DocumentRequest, Repository, ReviewRequest, PROTOCOL_VERSION};
 use crate::result::{is_annotation, is_document_annotation, validate_decision_semantics, ReviewResult};
+use crate::reviewer::Starter;
 use crate::screenshots::Screenshots;
 use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
 
@@ -44,8 +45,9 @@ const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
 const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
+const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
-pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
@@ -59,7 +61,7 @@ const FONTS: [(&str, &[u8]); 5] = [
     ("allo-latin-var.woff2", include_bytes!("../assets/fonts/allo-latin-var.woff2")),
 ];
 pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
-    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_SEND__", SEND).replace("__SENPAI_BASE__", asset_base)
+    page.replace("__SENPAI_LOOK__", LOOK).replace("__SENPAI_SEND__", SEND).replace("__SENPAI_RAIL__", RAIL).replace("__SENPAI_BASE__", asset_base)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,10 +92,17 @@ impl Visitor {
     }
 }
 
-pub(crate) fn menu(work: &str, inbox: &str) -> String {
+pub(crate) fn menu(base: &str) -> String {
+    let link = |place: &str, hash: &str, name: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"><span>{name}</span></a>");
     format!(
-        "<nav class=\"top\" aria-label=\"Pages\"><b>senpai</b><a href=\"{work}\">Work</a><a href=\"{work}#/running\">Running</a><a href=\"{inbox}\">Inbox</a></nav>"
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}<div id=\"rail-works\"></div></nav>",
+        link("you", "", "For you"),
+        link("running", "/running", "Running"),
     )
+}
+
+pub(crate) fn review_menu() -> String {
+    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/"))
 }
 
 /// A bundled font by file name, for other pages served by senpai.
@@ -955,6 +964,24 @@ impl Session {
         });
     }
 
+    /// Blocks until the review ends, by a decision or by one of these limits.
+    pub(crate) fn end_at_limits(&self, lifetime: Option<Duration>, idle: Option<Duration>, starter: Option<&Starter>) {
+        let started = Instant::now();
+        let mut state = self.state.lock().expect("session state");
+        while !self.settled() {
+            let idle = idle.filter(|_| !self.opened());
+            let left = [lifetime, idle].into_iter().flatten().min().map(|limit| limit.saturating_sub(started.elapsed()));
+            if left.is_some_and(|left| left.is_zero()) || starter.is_some_and(Starter::is_gone) {
+                drop(state);
+                return self.stop();
+            }
+            state = match left.into_iter().chain(starter.map(|_| Starter::LOOK_EVERY)).min() {
+                Some(most) => self.decided.wait_timeout(state, most).expect("session state").0,
+                None => self.decided.wait(state).expect("session state"),
+            };
+        }
+    }
+
     pub(crate) fn wait(&self) -> ReviewResult {
         let mut state = self.state.lock().expect("session state");
         while state.result.is_none() {
@@ -1228,7 +1255,7 @@ pub(crate) fn withdraw_url(path: Option<&[u8]>) {
     }
 }
 
-pub(crate) fn open_browser(url: &str) {
+pub(crate) fn start_browser(url: &str) -> Option<std::process::Child> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let spawned = std::process::Command::new(opener)
         .arg(url)
@@ -1236,12 +1263,18 @@ pub(crate) fn open_browser(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    match spawned {
-        Ok(mut child) => {
-            thread::spawn(move || child.wait());
-        }
-        Err(error) => crate::diag::write(&format!("{PRODUCER}: unable to open a browser ({error}); open the URL above\n")),
+    spawned
+        .inspect_err(|error| crate::diag::write(&format!("{PRODUCER}: unable to open a browser ({error}); open the URL above\n")))
+        .ok()
+}
+
+pub(crate) fn open_browser(url: &str) -> bool {
+    let started = start_browser(url);
+    let is_started = started.is_some();
+    if let Some(mut child) = started {
+        thread::spawn(move || child.wait());
     }
+    is_started
 }
 
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
@@ -1278,15 +1311,9 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
         let server = Arc::clone(&server);
         let session = Arc::clone(&session);
         thread::spawn(move || {
-            while !session.stopped.load(Ordering::SeqCst) {
-                match server.recv_timeout(Duration::from_millis(100)) {
-                    Ok(Some(request)) => {
-                        let session = Arc::clone(&session);
-                        thread::spawn(move || handle(&session, request, None, Visitor::Computer));
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
+            for request in server.incoming_requests() {
+                let session = Arc::clone(&session);
+                thread::spawn(move || handle(&session, request, None, Visitor::Computer));
             }
         })
     };
@@ -1295,33 +1322,15 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
     publish_url(url_file.as_deref(), &url);
     {
         let session = Arc::clone(&session);
-        // SAFETY: getppid has no preconditions.
-        let parent = unsafe { libc::getppid() };
-        let started = Instant::now();
-        thread::spawn(move || {
-            let lifetime = duration(lifetime);
-            let idle = duration(idle);
-            while !session.stopped.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(500));
-                // SAFETY: getppid has no preconditions.
-                if unsafe { libc::getppid() } != parent {
-                    return session.stop();
-                }
-                let elapsed = started.elapsed();
-                if lifetime.is_some_and(|l| elapsed >= l) {
-                    return session.stop();
-                }
-                if idle.is_some_and(|i| elapsed >= i) && session.requests.load(Ordering::SeqCst) == 0 {
-                    return session.stop();
-                }
-            }
-        });
+        let starter = Starter::find();
+        thread::spawn(move || session.end_at_limits(duration(lifetime), duration(idle), Some(&starter)));
     }
     if browser {
         open_browser(&url);
     }
     let result = session.wait();
     withdraw_url(url_file.as_deref());
+    server.unblock();
     let _ = serving.join();
     Ok(result)
 }

@@ -30,6 +30,7 @@ use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
+use crate::reviewer::{self, Starter, Woken};
 use crate::work_page;
 
 pub(crate) const HOME_ENV: &str = "SENPAI_HOME";
@@ -43,9 +44,9 @@ const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 const IDLE_SECONDS: f64 = 600.0;
 const START_WAIT: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
-const TAB_ALIVE: Duration = Duration::from_secs(8);
+const PAGE_ALIVE: Duration = Duration::from_secs(8);
 /// Chrome runs the timers of a background tab only once a minute.
-const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
+const QUIET_PAGE_ALIVE: Duration = Duration::from_secs(75);
 const SIGN_IN_LINK_ALIVE: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
 const PHONE_CODE_TRIES: u32 = 5;
@@ -55,7 +56,6 @@ const NOT_CONFIRMED: &str = "This confirmation is used or too old. Look at the p
 const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// `sockaddr_un.sun_path` holds 104 bytes on macOS, including the final NUL.
 const MAX_SOCKET_PATH: usize = 104;
-const INBOX_PAGE: &str = include_str!("../assets/inbox.html");
 
 /// Reviews go through the inbox unless `SENPAI_INBOX` turns it off.
 pub fn enabled() -> bool {
@@ -592,9 +592,11 @@ fn terminal_browser() -> Option<PathBuf> {
 /// Starts terminal-browser (`$1`) on the page (`$2`) once Rex shows the pane.
 /// Until then Rex reports 24x80 cells of a placeholder 8x16 pixels.
 /// terminal-browser takes the later change to the real cell size for a
-/// terminal font zoom and zooms the page to match.
+/// terminal font zoom and zooms the page to match. A pane can stay hidden for
+/// hours, so the shell waits for the signal of a new size (WINCH) and looks
+/// only every 5 seconds, for a signal that came just before the wait.
 const OPEN_WHEN_SHOWN: &str =
-    r#"while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 0.2; done; exec "$1" open "$2""#;
+    r#"trap : WINCH; while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 5 & wait $!; kill $! 2>/dev/null; done; exec "$1" open "$2""#;
 
 /// Moves a loopback page to a host of its own under `.localhost`, which
 /// Chromium resolves to loopback. terminal-browser follows every change of
@@ -700,27 +702,23 @@ fn url_file() -> Option<Vec<u8>> {
 /// `watch_parent`, when the client that started it is gone, even if it was
 /// killed outright. Its connection then closes and the inbox withdraws the
 /// item.
-fn exit_when_done(watch_parent: bool) -> crate::reviewer::SignalGuard {
-    let guard = crate::reviewer::SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
-    // SAFETY: getppid has no preconditions.
-    let parent = unsafe { libc::getppid() };
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(100));
-        // SAFETY: getppid has no preconditions.
-        let orphaned = watch_parent && unsafe { libc::getppid() } != parent;
-        if orphaned || crate::reviewer::interrupted() {
-            // A second interrupt while the pane closes ends the process at once.
-            // SAFETY: restores the default disposition; no handler state is shared.
-            unsafe {
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            }
-            let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(shown) = shown {
-                close_shown(&shown);
-            }
-            std::process::exit(crate::EXIT_ERROR);
+fn exit_when_done(watch_parent: bool) -> reviewer::SignalGuard {
+    let guard = reviewer::SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
+    let starter = watch_parent.then(Starter::find);
+    thread::spawn(move || {
+        let look_every = starter.as_ref().map(|_| Starter::LOOK_EVERY);
+        while !starter.as_ref().is_some_and(Starter::is_gone) && reviewer::wait(None, look_every) != Woken::Interrupted {}
+        // A second interrupt while the pane closes ends the process at once.
+        // SAFETY: restores the default disposition; no handler state is shared.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
         }
+        let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(shown) = shown {
+            close_shown(&shown);
+        }
+        std::process::exit(crate::EXIT_ERROR);
     });
     guard
 }
@@ -834,13 +832,51 @@ struct Inbox {
     items: Vec<Item>,
     connections: usize,
     last_activity: Instant,
-    last_poll: Option<Instant>,
-    work_tab_held_since: Option<Instant>,
+    open_page: Option<OpenPage>,
     sign_in_codes: Vec<(String, Instant)>,
     phone_code: Option<PhoneCode>,
     new_phone: Option<NewPhone>,
     phone_challenges: Vec<PhoneChallenge>,
     next_id: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PageKind {
+    Visible,
+    Hidden,
+    Review,
+}
+
+#[derive(Clone, Copy)]
+struct OpenPage {
+    until: Instant,
+    kind: PageKind,
+}
+
+impl OpenPage {
+    fn new(kind: PageKind) -> Self {
+        let alive = if kind == PageKind::Visible { PAGE_ALIVE } else { QUIET_PAGE_ALIVE };
+        Self { until: Instant::now() + alive, kind }
+    }
+
+    fn from_report(query: &str) -> Option<Self> {
+        match query {
+            "page=visible" => Some(Self::new(PageKind::Visible)),
+            "page=review" => Some(Self::new(PageKind::Review)),
+            "page=hidden" => Some(Self::new(PageKind::Hidden)),
+            _ => None,
+        }
+    }
+}
+
+impl Inbox {
+    fn open_page_or_start(&mut self) -> Option<OpenPage> {
+        let open = self.open_page.filter(|page| Instant::now() < page.until);
+        if open.is_none() {
+            self.open_page = Some(OpenPage::new(PageKind::Visible));
+        }
+        open
+    }
 }
 
 struct PhoneCode {
@@ -924,21 +960,6 @@ impl Service {
         self.lock().last_activity = Instant::now();
     }
 
-    fn work_page_seen(&self) {
-        let mut inbox = self.lock();
-        inbox.last_activity = Instant::now();
-        inbox.work_tab_held_since = Some(Instant::now());
-    }
-
-    fn claim_work_tab(&self) -> bool {
-        let mut inbox = self.lock();
-        let open = inbox.work_tab_held_since.is_some_and(|t| t.elapsed() < WORK_TAB_ALIVE);
-        if !open {
-            inbox.work_tab_held_since = Some(Instant::now());
-        }
-        !open
-    }
-
     fn create_sign_in_link(&self, fixed: &FixedAddress) -> String {
         let code = os::token_urlsafe(24);
         self.lock().sign_in_codes.push((code.clone(), Instant::now()));
@@ -1018,25 +1039,28 @@ impl Service {
         inbox.last_activity = Instant::now();
     }
 
-    /// Brings a new item to the person's attention: a notification when the
-    /// inbox is already open, otherwise the inbox itself.
-    fn announce(&self, browser: bool, title: &PyStr) {
+    /// Brings a new item to the person's attention. An open page shows it, with a notification
+    /// where the system has one, so only a hidden page without a notification needs a new tab.
+    fn announce(self: &Arc<Self>, browser: bool, title: &PyStr) {
         if !browser {
             return;
         }
-        let open = {
-            let mut inbox = self.lock();
-            let alive = inbox.last_poll.is_some_and(|t| t.elapsed() < TAB_ALIVE);
-            if !alive {
-                inbox.last_poll = Some(Instant::now());
-            }
-            !alive
-        };
-        if open {
-            html::open_browser(&self.url);
-        } else {
-            notify(&title.display());
+        let open = self.lock().open_page_or_start();
+        let is_shown = open.is_some_and(|page| notify(&title.display()) || page.kind != PageKind::Hidden);
+        if is_shown {
+            return;
         }
+        let Some(mut browser) = html::start_browser(&self.url) else { return self.close_page() };
+        let service = Arc::clone(self);
+        thread::spawn(move || {
+            if !browser.wait().is_ok_and(|status| status.success()) {
+                service.close_page();
+            }
+        });
+    }
+
+    fn close_page(&self) {
+        self.lock().open_page = None;
     }
 
     fn items_value(&self, with_keys: bool) -> Value {
@@ -1068,15 +1092,6 @@ impl Service {
         Value::Array(items)
     }
 
-    /// The waiting items for a page. Only a page on the computer counts as an open inbox tab.
-    fn items_json(&self, visitor: Visitor) -> Vec<u8> {
-        if visitor == Visitor::Computer {
-            self.lock().last_poll = Some(Instant::now());
-        }
-        let items = self.items_value(true);
-        json::dumps(&Value::Object(Object::new().with("items", items)), json::COMPACT).into_bytes()
-    }
-
     fn find(&self, id: i128) -> Option<Found> {
         self.lock().items.iter().find(|item| item.id as i128 == id).map(|item| match &item.kind {
             Kind::Review { session, mode } => Found::Review(Arc::clone(session), mode, item.title.clone(), item.key.clone()),
@@ -1099,9 +1114,9 @@ impl Service {
     }
 }
 
-fn notify(message: &str) {
+fn notify(message: &str) -> bool {
     if !cfg!(target_os = "macos") {
-        return;
+        return false;
     }
     let spawned = Command::new("osascript")
         .args([
@@ -1118,9 +1133,11 @@ fn notify(message: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+    let is_started = spawned.is_ok();
     if let Ok(mut child) = spawned {
         thread::spawn(move || child.wait());
     }
+    is_started
 }
 
 /// Withdraws an item when its client goes away: the client sends nothing
@@ -1146,21 +1163,6 @@ fn seconds_left(item: &Item, session: &Session) -> Option<u64> {
     let idle = item.limits.idle.filter(|_| !session.opened());
     let limit = [item.limits.lifetime, idle].into_iter().flatten().min()?;
     Some(limit.saturating_sub(item.created.elapsed()).as_secs())
-}
-
-/// Cancels a review that outlives its lifetime, or whose page was never
-/// opened within the idle limit, exactly as a one-off page does.
-fn expire(session: Arc<Session>, lifetime: Option<Duration>, idle: Option<Duration>) {
-    let started = Instant::now();
-    thread::spawn(move || {
-        while !session.settled() {
-            thread::sleep(Duration::from_millis(250));
-            let elapsed = started.elapsed();
-            if lifetime.is_some_and(|l| elapsed >= l) || idle.is_some_and(|i| elapsed >= i && !session.opened()) {
-                session.stop();
-            }
-        }
-    });
 }
 
 fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
@@ -1228,8 +1230,17 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             let name = text_field(&message, "name").unwrap_or_default().display();
             let _ = reply(&mut writer, Object::new().with("code", service.create_phone_code(name).as_str()));
         }
-        "claim-work-tab" => {
-            let _ = reply(&mut writer, Object::new().with("claimed", service.claim_work_tab()));
+        "claim-page" => {
+            let is_claimed = {
+                let mut inbox = service.lock();
+                inbox.open_page = inbox.open_page.filter(|page| page.kind != PageKind::Review);
+                inbox.open_page_or_start().is_none()
+            };
+            let _ = reply(&mut writer, Object::new().with("claimed", is_claimed));
+        }
+        "release-page" => {
+            service.close_page();
+            let _ = reply(&mut writer, Object::new());
         }
         "submit" => {
             let mode = match text_field(&message, "mode") {
@@ -1280,7 +1291,8 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             service.announce(browser, &title);
             let watched = Arc::clone(&session);
             on_disconnect(reader, move || watched.stop());
-            expire(Arc::clone(&session), limits.lifetime, limits.idle);
+            let limited = Arc::clone(&session);
+            thread::spawn(move || limited.end_at_limits(limits.lifetime, limits.idle, None));
             let result = session.wait();
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
@@ -1431,7 +1443,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
         return match (service.session(first), &service.fixed) {
             (Some(session), fixed) => {
                 let has_menu = fixed.as_ref().is_some_and(|fixed| address::is_for(&request, fixed.port));
-                let menu = has_menu.then(|| html::menu("/", "/inbox/"));
+                let menu = has_menu.then(html::review_menu);
                 html::handle(&session, request, menu.as_deref(), Visitor::Computer)
             }
             (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
@@ -1439,7 +1451,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
         };
     }
     let base = format!("/{}/", service.token);
-    serve_pages(service, request, &parts[1..], &base, &base, Visitor::Computer);
+    serve_pages(service, request, &parts[1..], &base, Visitor::Computer);
 }
 
 fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
@@ -1473,7 +1485,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         };
     }
     if let Some(session) = service.session(first) {
-        return html::handle(&session, request, Some(&html::menu("/", "/inbox/")), visitor);
+        return html::handle(&session, request, Some(&html::review_menu()), visitor);
     }
     let parts = below_address(&parts);
     if let ["api", "works", work, task] = parts {
@@ -1481,7 +1493,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         let waiting = service.lock().items.len();
         return work_page::serve_task(request, work, task, &phone.file_token(&service.file_token), waiting);
     }
-    serve_pages(service, request, parts, "/", "/inbox/", visitor);
+    serve_pages(service, request, parts, "/", visitor);
 }
 
 fn serve_challenge(service: &Service, request: tiny_http::Request, phone: &phone::Phone) {
@@ -1623,44 +1635,33 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Requ
     if parts.contains(&"api") && !address::is_signed_in(&request, &fixed.login) {
         return address::refuse_signed_out(request);
     }
-    serve_pages(service, request, below_address(parts), "/", "/inbox/", Visitor::Computer);
+    serve_pages(service, request, below_address(parts), "/", Visitor::Computer);
 }
 
-fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, inbox_path: &str, visitor: Visitor) {
+fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, visitor: Visitor) {
     match (request.method(), parts) {
-        (tiny_http::Method::Get, []) => {
-            let work = if base_path == "/" { base_path.to_string() } else { work_page::url(base_path) };
-            let boot = Object::new().with("itemsUrl", "api/items").with("answerUrl", "api/answer");
-            let page = html::with_look(INBOX_PAGE, "")
-                .replace("__SENPAI_MENU__", &html::menu(&work, inbox_path))
-                .replace("__INBOX_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT));
-            let policy = visitor.policy(format!("{}; frame-ancestors 'none'", html::CONTENT_SECURITY_POLICY));
-            html::respond_with_policy(request, 200, visitor.page(page).into_bytes(), "text/html; charset=utf-8", &policy);
-        }
-        (tiny_http::Method::Get, ["work"]) => {
+        (tiny_http::Method::Get, [] | ["work"]) => {
             service.keep_running();
-            work_page::serve_page(request, base_path, inbox_path, visitor);
+            work_page::serve_page(request, base_path, visitor);
         }
         (tiny_http::Method::Get, ["api", "works"]) => {
-            service.keep_running();
-            let waiting = service.lock().items.len();
-            work_page::serve_works(request, waiting);
+            let page = OpenPage::from_report(&html::split_target(request.url()).1).filter(|_| visitor == Visitor::Computer);
+            {
+                let mut inbox = service.lock();
+                inbox.last_activity = Instant::now();
+                inbox.open_page = page.or(inbox.open_page);
+            }
+            work_page::serve_works(request, service.items_value(true));
         }
+        (tiny_http::Method::Get, ["api", "find", words]) => work_page::serve_find(request, words),
         (tiny_http::Method::Get, ["api", "works", work, task]) => {
             service.keep_running();
             let waiting = service.lock().items.len();
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
-        (tiny_http::Method::Get, ["api", "open"]) => {
-            match visitor {
-                Visitor::Computer => service.work_page_seen(),
-                Visitor::Phone { .. } => service.keep_running(),
-            }
-            html::respond(request, 204, Vec::new(), "text/plain");
-        }
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
-                service.lock().work_tab_held_since = None;
+                service.close_page();
             }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
@@ -1673,7 +1674,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             None => html::fail(request, 404, "not found"),
         },
         (tiny_http::Method::Get, ["api", "items"]) => {
-            let body = service.items_json(visitor);
+            let items = Object::new().with("items", service.items_value(true));
+            let body = json::dumps(&Value::Object(items), json::COMPACT).into_bytes();
             html::respond(request, 200, body, "application/json; charset=utf-8");
         }
         (tiny_http::Method::Get, ["api", "running"]) => {
@@ -1726,7 +1728,8 @@ fn read_answer(request: &mut tiny_http::Request) -> std::result::Result<Vec<u8>,
 fn idle_limit() -> Duration {
     let raw = std::env::var(IDLE_ENV).unwrap_or_default();
     let seconds = py_strip(&raw).parse::<f64>().ok().filter(|v| *v > 0.0).unwrap_or(IDLE_SECONDS);
-    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(600))
+    // A client looks for the service it started every 50 ms, so a shorter life would hide it.
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(600)).max(Duration::from_millis(250))
 }
 
 pub(crate) fn stop_when_idle() -> Result<()> {
@@ -1812,8 +1815,7 @@ fn run_service(activated: bool) -> Result<()> {
             items: Vec::new(),
             connections: 0,
             last_activity: Instant::now(),
-            last_poll: None,
-            work_tab_held_since: None,
+            open_page: None,
             sign_in_codes: Vec::new(),
             phone_code: None,
             new_phone: None,
@@ -1837,11 +1839,14 @@ fn run_service(activated: bool) -> Result<()> {
     {
         let service = Arc::clone(&service);
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(250));
             let inbox = service.lock();
-            if inbox.items.is_empty() && inbox.connections == 0 && inbox.last_activity.elapsed() >= service.idle {
+            let is_idle = inbox.items.is_empty() && inbox.connections == 0;
+            let left = if is_idle { service.idle.saturating_sub(inbox.last_activity.elapsed()) } else { service.idle };
+            if left.is_zero() {
                 service.shutdown();
             }
+            drop(inbox);
+            thread::sleep(left);
         });
     }
     for stream in clients.incoming() {
@@ -2022,12 +2027,12 @@ pub fn open_main(argv: &[PyStr]) -> i32 {
         Ok((url, page)) => {
             print_json(page.clone());
             if browser_allowed() {
-                let claim = request(Object::new().with("op", "claim-work-tab"));
+                let claim = request(Object::new().with("op", "claim-page"));
                 if claim.is_ok_and(|reply| matches!(reply.get("claimed"), Some(Value::Bool(false)))) {
                     let more = if page.get("address").is_some() { ". To sign another browser in, open the url in it" } else { "" };
                     diag::write(&format!("senpai open: the page is already open in your browser and updates itself{more}\n"));
-                } else {
-                    html::open_browser(&url);
+                } else if !html::open_browser(&url) {
+                    let _ = request(Object::new().with("op", "release-page"));
                 }
             }
             crate::EXIT_OK
