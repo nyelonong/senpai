@@ -8,6 +8,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 use fancy_regex::Regex;
@@ -47,6 +48,7 @@ pub const TESTS: &[(&str, fn())] = &[
         a_document_diagram_is_drawn_only_in_the_sandboxed_frame,
     ),
     ("every_route_is_behind_the_token", every_route_is_behind_the_token),
+    ("answers_every_connection_that_a_browser_keeps_open", answers_every_connection_that_a_browser_keeps_open),
     ("serves_the_bundled_code_font", serves_the_bundled_code_font),
     ("the_page_uses_the_bundled_font_and_nerd_glyphs", the_page_uses_the_bundled_font_and_nerd_glyphs),
     ("serves_no_filesystem_and_no_directory_listing", serves_no_filesystem_and_no_directory_listing),
@@ -943,6 +945,43 @@ fn every_route_is_behind_the_token() {
     let response = post(&format!("{}/api/decision", session.base_url), &json!({"decision": "approve", "annotations": []}));
     assert_eq!(404, response.status, "a decision without the token must not be recorded");
     assert!(session.still_open(0.5));
+}
+
+fn answers_every_connection_that_a_browser_keeps_open() {
+    const REVIEWS: usize = 4;
+    const ROUNDS_PER_REVIEW: usize = 15;
+    const TOGETHER: usize = 6;
+    const CLOSED_AFTER_A_ROUND: usize = 3;
+    const WORKERS_GO_IDLE: Duration = Duration::from_millis(5);
+    let case = Case::new();
+    for review in 1..=REVIEWS {
+        let session = case.session();
+        let (address, target) = split_url(&session.url);
+        let request = format!("GET {target}missing HTTP/1.1\r\nHost: {address}\r\n\r\n");
+        let mut kept_open = Vec::new();
+        for round in 1..=ROUNDS_PER_REVIEW {
+            let at_once = Barrier::new(TOGETHER);
+            let mut opened: Vec<_> = std::thread::scope(|scope| {
+                let open = || {
+                    at_once.wait();
+                    let mut stream = TcpStream::connect(&address)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    stream.write_all(request.as_bytes())?;
+                    let count = stream.read(&mut [0; 4096])?;
+                    Ok::<_, std::io::Error>((stream, count))
+                };
+                let threads: Vec<_> = (0..TOGETHER).map(|_| scope.spawn(open)).collect();
+                threads.into_iter().map(|thread| thread.join().expect("the thread of a connection")).collect()
+            });
+            for connection in &opened {
+                let answered = matches!(connection, Ok((_, count)) if *count > 0);
+                assert!(answered, "review {review}, round {round}: an open connection got no answer: {connection:?}");
+            }
+            opened.truncate(TOGETHER - CLOSED_AFTER_A_ROUND);
+            kept_open.append(&mut opened);
+            std::thread::sleep(WORKERS_GO_IDLE);
+        }
+    }
 }
 
 fn serves_the_bundled_code_font() {
