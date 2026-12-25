@@ -16,6 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_removed_while_it_adds_face_id_gets_none", a_phone_removed_while_it_adds_face_id_gets_none),
     ("an_approval_of_a_changed_document_does_not_count", an_approval_of_a_changed_document_does_not_count),
     ("face_id_is_added_only_with_a_code", face_id_is_added_only_with_a_code),
+    ("a_cookie_without_the_code_cannot_add_face_id", a_cookie_without_the_code_cannot_add_face_id),
     ("a_damaged_face_id_lets_nobody_in", a_damaged_face_id_lets_nobody_in),
     ("a_phone_with_face_id_cannot_close_a_review", a_phone_with_face_id_cannot_close_a_review),
     ("a_review_that_a_phone_can_decide_stays_open", a_review_that_a_phone_can_decide_stays_open),
@@ -75,16 +76,17 @@ fn new_key(seed: u8) -> SigningKey {
     SigningKey::from_slice(&[seed; 32]).unwrap()
 }
 
-fn new_passkey(key: &SigningKey, nonce: &str) -> String {
+fn new_passkey(key: &SigningKey, nonce: &str, code: &str) -> String {
     let point = key.verifying_key().to_encoded_point(false);
     let client = Answer { kind: "webauthn.create", ..Answer::good() }.client(nonce, "/phone/passkey", "");
-    json!({"id": "c0ffee", "key": format!("{SPKI_P256}{}", hex(point.as_bytes())), "client": hex(&client)}).to_string()
+    json!({"id": "c0ffee", "key": format!("{SPKI_P256}{}", hex(point.as_bytes())), "client": hex(&client), "code": code}).to_string()
 }
 
 impl FaceId {
     fn add(phones: &Phones, name: &str, seed: u8) -> Self {
-        let phone = Self { cookie: phones.add(name), key: new_key(seed) };
-        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey(&phone.key, &phone.nonce(phones)));
+        let (cookie, code) = phones.add_with_code(name);
+        let phone = Self { cookie, key: new_key(seed) };
+        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey(&phone.key, &phone.nonce(phones), &code));
         assert_eq!(answer.status, 204, "{}", answer.text());
         phone
     }
@@ -238,8 +240,9 @@ fn a_phone_removed_while_it_sends_cannot_act() {
 
 fn a_phone_removed_while_it_adds_face_id_gets_none() {
     let phones = Phones::new();
-    let phone = FaceId { cookie: phones.add("lost"), key: new_key(7) };
-    let body = new_passkey(&phone.key, &phone.nonce(&phones)) + &" ".repeat(LONG);
+    let (cookie, code) = phones.add_with_code("lost");
+    let phone = FaceId { cookie, key: new_key(7) };
+    let body = new_passkey(&phone.key, &phone.nonce(&phones), &code) + &" ".repeat(LONG);
     let answer = phone.send_slowly(&phones, "/phone/passkey", &body, "", || remove_during_the_request(&phones, "lost"));
     assert_eq!(answer.status, 401, "{}", answer.text());
     assert!(!read(&phones.list()).contains("passkey"));
@@ -261,27 +264,44 @@ fn face_id_is_added_only_with_a_code() {
     let phone = FaceId::add(&phones, "pocket", 7);
     let before = read(&phones.list());
     let nonce = phone.nonce(&phones);
-    let again = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey(&new_key(9), &nonce));
+    let again = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey(&new_key(9), &nonce, ""));
     assert!(again.status == 409 && again.text().contains("on already"), "a cookie alone cannot replace it: {}", again.text());
-    assert_eq!(phones.call("", "POST", "/phone/passkey", &new_passkey(&new_key(9), &nonce)).status, 401);
+    assert_eq!(phones.call("", "POST", "/phone/passkey", &new_passkey(&new_key(9), &nonce, "")).status, 401);
 
-    let late = FaceId { cookie: phones.add("tablet"), key: new_key(8) };
+    let (cookie, code) = phones.add_with_code("tablet");
+    let late = FaceId { cookie, key: new_key(8) };
     let nonce = late.nonce(&phones);
     for bad in ["", "[]", "{}", r#"{"id":"","key":"","client":""}"#, r#"{"id":"c0ffee","key":"3059","client":"7b7d"}"#] {
         assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", bad).status, 400, "{bad}");
     }
     let nonce_after = late.nonce(&phones);
-    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, &nonce)).status, 403, "an old challenge");
-    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, &nonce_after)).status, 403, "one try ends a challenge");
+    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, &nonce, &code)).status, 403, "an old challenge");
+    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, &nonce_after, &code)).status, 403, "one try ends a challenge");
     phones.service.stop();
     phones.service.start();
     let refused = phones.call(&late.cookie, "POST", "/phone/challenge", "");
     assert!(refused.status == 403 && refused.text().contains("can only look"), "the time of the code is over: {}", refused.text());
-    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, "")).status, 403);
+    assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, "", &code)).status, 403);
     assert!(read(&phones.list()).matches("passkey").count() == before.matches("passkey").count());
     assert!(phones.get(&late.cookie, "/").text().contains("<html lang=\"en\" data-phone>"), "it still looks");
     assert_eq!(phones.command(&["list"]).json()["phones"][1]["acts"], json!(false));
     phone.nonce(&phones);
+}
+
+fn a_cookie_without_the_code_cannot_add_face_id() {
+    let phones = Phones::new();
+    for (name, wrong) in [("pocket", json!("222222")), ("tablet", json!(null)), ("watch", json!(5))] {
+        let (cookie, code) = phones.add_with_code(name);
+        let phone = FaceId { cookie, key: new_key(7) };
+        let good = new_passkey(&phone.key, &phone.nonce(&phones), &code);
+        let mut stolen: Value = serde_json::from_str(&good).unwrap();
+        stolen["code"] = wrong;
+        let refused = phones.call(&phone.cookie, "POST", "/phone/passkey", &stolen.to_string());
+        assert!(refused.status == 403 && refused.text().contains("can only look"), "{name}: {}", refused.text());
+        assert_eq!(phones.call(&phone.cookie, "POST", "/phone/challenge", "").status, 403, "{name}: nobody can try codes");
+        assert_eq!(phones.get(&phone.cookie, "/api/works").status, 200, "{name}: it still looks");
+    }
+    assert!(!read(&phones.list()).contains("passkey"));
 }
 
 fn a_damaged_face_id_lets_nobody_in() {

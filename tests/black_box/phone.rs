@@ -152,9 +152,14 @@ impl Phones {
     }
 
     pub fn add(&self, name: &str) -> String {
-        let answer = self.send_code(&self.new_code(name));
+        self.add_with_code(name).0
+    }
+
+    pub fn add_with_code(&self, name: &str) -> (String, String) {
+        let code = self.new_code(name);
+        let answer = self.send_code(&code);
         assert_eq!(answer.status, 204, "{}", answer.text());
-        answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string()
+        (answer.header("Set-Cookie").expect("a cookie").split(';').next().unwrap().to_string(), code)
     }
 
     pub fn list(&self) -> PathBuf {

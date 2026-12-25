@@ -825,6 +825,7 @@ struct PhoneCode {
 
 struct NewPhone {
     id: String,
+    code: String,
     code_made: Instant,
 }
 
@@ -944,6 +945,17 @@ impl Service {
     fn can_get_passkey(&self, phone: &phone::Phone) -> bool {
         let is_new = |new: &NewPhone| new.id == phone.id() && new.can_get_passkey(Instant::now());
         phone.passkey().is_none() && self.lock().new_phone.as_ref().is_some_and(is_new)
+    }
+
+    /// A page on another port of the same computer name gets the cookie of the
+    /// phone, but not the code. One wrong try ends it, so nobody can guess.
+    fn knows_code(&self, typed: &str) -> bool {
+        let new = &mut self.lock().new_phone;
+        let is_right = new.as_ref().is_some_and(|new| html::constant_time_eq(&new.code, &typed.trim().to_ascii_uppercase()));
+        if !is_right {
+            *new = None;
+        }
+        is_right
     }
 
     fn create_challenge(&self, phone: &phone::Phone) -> String {
@@ -1473,6 +1485,10 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
     if !challenge.is_some_and(|challenge| passkey::is_new_for(sent, &challenge, host)) {
         return html::fail(request, 403, NOT_CONFIRMED);
     }
+    let code = sent.get("code").and_then(Value::as_pystr).map(PyStr::display).unwrap_or_default();
+    if !service.knows_code(&code) {
+        return html::fail(request, 403, phone::ONLY_LOOKS);
+    }
     match phone::add_passkey(phone.id(), passkey) {
         Ok(()) => html::respond(request, 204, Vec::new(), ""),
         Err(error) => html::fail(request, 500, &error.message()),
@@ -1546,7 +1562,7 @@ fn add_phone(service: &Service, mut request: tiny_http::Request) {
     match service.use_phone_code(&code.display()) {
         Some(used) => match phone::add(&used.name) {
             Ok(added) => {
-                service.lock().new_phone = Some(NewPhone { id: added.id, code_made: used.made });
+                service.lock().new_phone = Some(NewPhone { id: added.id, code: used.code, code_made: used.made });
                 html::respond_with_cookie(request, &added.cookie);
             }
             Err(error) => html::fail(request, 500, &error.message()),
@@ -2105,7 +2121,7 @@ mod tests {
         assert!(code(0).is_alive(made) && code(4).is_alive(last));
         assert!(!code(0).is_alive(last + Duration::from_secs(1)));
         assert!(!code(5).is_alive(made));
-        let phone = NewPhone { id: "pocket".into(), code_made: made };
+        let phone = NewPhone { id: "pocket".into(), code: "ABC234".into(), code_made: made };
         assert!(phone.can_get_passkey(last) && !phone.can_get_passkey(last + Duration::from_secs(1)));
     }
 
