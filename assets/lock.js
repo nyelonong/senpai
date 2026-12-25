@@ -8,6 +8,7 @@ const lock = (() => {
   const NO_ANSWER = "Your computer does not answer. Check that it is awake.";
   const [box, problem, button, again] = ["lock", "lock-problem", "unlock", "add-again"].map(id => document.getElementById(id));
   const readers = [];
+  const waiting = new Map();
   let state = "covered";
   let key = saved("senpai-unlocked");
   let asking = null;
@@ -118,7 +119,7 @@ const lock = (() => {
     const isAfterQuestion = wasAskingWhenLeft && Date.now() - leftAt < AWAY_MS;
     if (state === "locked") return isAfterQuestion || askWithoutTap();
     if (hasStorage) key = saved("senpai-unlocked");
-    const left = Number(saved("senpai-left")) || Date.now();
+    const left = Number(saved("senpai-left")) || leftAt || Date.now();
     const away = Date.now() - left;
     save("senpai-left", null);
     if (!key || away < 0 || away >= AWAY_MS) return shut();
@@ -135,14 +136,21 @@ const lock = (() => {
   }
 
   async function read(url) {
-    for (;;) {
-      if (isShut()) await new Promise(go => readers.push(go));
-      const sent = key;
-      const answer = await fetch(url, {cache: "no-store", headers: header()});
-      if (answer.status === 401) location.reload();
-      if (answer.status !== 423) return answer;
-      if (sent === key) shut();
-    }
+    if (isShut()) return (await readWhenOpen(url)).clone();
+    const sent = key;
+    const answer = await fetch(url, {cache: "no-store", headers: header()});
+    if (answer.status === 401) location.reload();
+    if (answer.status !== 423) return answer;
+    if (sent === key) shut();
+    return read(url);
+  }
+
+  function readWhenOpen(url) {
+    if (!waiting.has(url)) waiting.set(url, new Promise(go => readers.push(go)).then(() => {
+      waiting.delete(url);
+      return read(url);
+    }));
+    return waiting.get(url);
   }
 
   button.addEventListener("click", () => unlock(false));

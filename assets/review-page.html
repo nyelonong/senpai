@@ -753,7 +753,7 @@ __HTML_GUIDE_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
-const boot = JSON.parse(document.getElementById("boot").textContent) ?? {url: location.pathname};
+const boot = JSON.parse(document.getElementById("boot").textContent) ?? {url: location.pathname.replace(/\/?$/, "/")};
 const el = (id) => document.getElementById(id);
 
 // markdown-it renders the inside of a block; the block boundaries and their
