@@ -2054,7 +2054,7 @@ const foldsIn = nodes => plain(all(nodes, node => node.className === 'fold').map
 const calmWork = () => {
   const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
   const task = (id, group, more) => shopTask(id, group, {updated: ago(120), ...more});
-  return {id: 'shop', title: 'Shop', state: 'active', over: false, goal: 'A buyer can pay by card', tasks: [
+  return {id: 'shop', title: 'Shop', state: 'active', since: null, over: false, goal: 'A buyer can pay by card', tasks: [
     task(1, 'you', {name: 'Checkout page for buyers: card, transfer and cash on delivery', note: 'Pick the price. Then tell the printer; today'}),
     task(2, 'blocked', {note: 'The bank is closed'}),
     task(3, 'doing', {next: 'Paint the cups'}),
@@ -2126,7 +2126,7 @@ function statePage(works, answers, more = {}) {
     write(text, at = 0) { const node = inBox(node => node.tag === 'textarea')[at]; node.value = text; node.listeners.input(); }};
 }
 
-const inShop = more => ({works: [calmWork(), {...calmWork(), id: 'gifts', title: 'Gifts', state: 'parked', note: 'Holiday'}, {...calmWork(), id: 'stock', title: 'Stock'}], agents: [], items: [], ...more});
+const inShop = more => ({works: [calmWork(), {...calmWork(), id: 'gifts', title: 'Gifts', state: 'parked', since: 40, note: 'Holiday'}, {...calmWork(), id: 'stock', title: 'Stock'}], agents: [], items: [], ...more});
 
 test('the page promises that senpai tells an agent to stop only when it can', () => {
   const agent = more => ({state: 'working', agent: 'Pi', project: 'shop', minutes: 1, work: {id: 'shop'}, task: {id: 3, name: 'Send mail'}, told: null, can_be_told: false, ...more});
@@ -2161,7 +2161,7 @@ test('a park needs a reason, and a page that got no answer keeps the words', asy
   page.context.stateBox('shop', 'parked').turnTo('parked');
   assert.equal(page.inBox(node => node.tag === 'textarea')[0].value, ' the\tbank ');
   await page.press('Park');
-  const body = {work: 'shop', from: 'active', to: 'parked', note: 'Waits for somebody: the bank', answers: []};
+  const body = {work: 'shop', from: 'active', since: null, to: 'parked', note: 'Waits for somebody: the bank', answers: []};
   assert.deepEqual(page.sent, [body, body]);
   assert.deepEqual([page.boxes.length, page.said, page.drafts.size], [0, ['Shop is parked.'], 0]);
 });
@@ -2243,7 +2243,7 @@ test('a full limit shows the active works, and parks one to resume the other', a
   await page.press('Park Stock');
   await page.press('Other work first');
   await page.press('Park and resume');
-  assert.deepEqual(page.sent, [{work: 'gifts', from: 'parked', to: 'active', first: {work: 'stock', note: 'Other work first'}}]);
+  assert.deepEqual(page.sent, [{work: 'gifts', from: 'parked', since: 40, to: 'active', first: {work: 'stock', since: null, note: 'Other work first'}}]);
   assert.deepEqual([page.boxes.length, page.said], [0, ['Stock is parked, Gifts is active.']]);
 });
 
@@ -3094,7 +3094,7 @@ test('typed words stay while the questions change around them', () => {
 });
 
 test('a question goes out once, also after a double click and a lost reply', async () => {
-  const {context, ui, take, posts, replies, said, state} = talkPage();
+  const {context, ui, take, posts, replies, said, state, cards, press, settle} = talkPage();
   take(talkOf([]));
   context.openComposer(shopLine(2));
   assert.equal(ui['composer-ask'].hidden, false);
@@ -3118,6 +3118,14 @@ test('a question goes out once, also after a double click and a lost reply', asy
   assert.notEqual(posts[2][1].id, posts[1][1].id);
   assert.equal(said(), 'This agent takes no questions.');
   assert.equal(ui['composer-text'].value, 'Why two?');
+  replies.push(new Error('lost'), {status: 200}, {status: 200});
+  await context.askFromComposer();
+  take(talkOf([asked(1, 'waits')]));
+  await press(cards()[0], 'Take it back');
+  await settle();
+  await context.askFromComposer();
+  assert.equal(posts[4][0], '/review/api/take-back');
+  assert.notEqual(posts[5][1].id, posts[3][1].id, 'senpai refuses the id of a question that was taken back');
 });
 
 test('an agent that cannot answer gets no Ask button', () => {

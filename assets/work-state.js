@@ -135,8 +135,8 @@ function stateForm(work, to, host, swap = null, notice = "") {
   const send = button(label, async () => {
     isSending = true;
     show("");
-    const body = swap ? {work: swap.work.id, from: swap.work.state, to: "active", first: {work: work.id, note: reason()}}
-      : {work: work.id, from: work.state, to, note: reason(), answers: questions.map((question, i) => [question, lineOf(fields[i])])};
+    const body = swap ? {work: swap.work.id, from: swap.work.state, since: swap.work.since, to: "active", first: {work: work.id, since: work.since, note: reason()}}
+      : {work: work.id, from: work.state, since: work.since, to, note: reason(), answers: questions.map((question, i) => [question, lineOf(fields[i])])};
     const answer = await changeState(body);
     isSending = false;
     if (!answer.problem) {
@@ -236,7 +236,7 @@ async function resume(work, node) {
   const box = () => stateBox(work.id, "resume");
   if (works.max_active && active.length >= works.max_active) return limitStep(work, works.max_active, active, box());
   node.disabled = true;
-  const answer = await changeState({work: work.id, from: work.state, to: "active"});
+  const answer = await changeState({work: work.id, from: work.state, since: work.since, to: "active"});
   node.disabled = false;
   if (answer.limit) {
     await refresh();

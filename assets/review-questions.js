@@ -157,6 +157,7 @@ async function takeBack(thread) {
   talk.isSending = true;
   const isGone = await postQuestion("take-back", {number: openTurn(thread).number});
   talk.isSending = false;
+  if (isGone) talk.unsure = null;
   return isGone;
 }
 

@@ -387,6 +387,8 @@ fn a_question_that_was_taken_back_gets_no_answer() {
     open.asked("Why two?");
     assert_eq!(open.post("take-back", json!({"number": 1})).status, 200);
     assert_eq!(open.questions()["questions"], json!([]));
+    let late = open.send("Why two?", "Why two?");
+    assert_eq!(late.status, 409, "{}", late.text());
     let waits = spawn(&mut talk.answer(&["--question", "1", "--text", "One for each hand."]));
     open.listens();
     assert_eq!(open.questions()["questions"], json!([]));

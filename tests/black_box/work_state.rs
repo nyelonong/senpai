@@ -12,6 +12,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_full_limit_parks_one_and_resumes_the_other_or_changes_nothing", a_full_limit_parks_one_and_resumes_the_other_or_changes_nothing),
     ("changes_at_once_never_pass_the_limit", changes_at_once_never_pass_the_limit),
     ("a_work_that_changed_in_the_meantime_is_not_overwritten", a_work_that_changed_in_the_meantime_is_not_overwritten),
+    ("a_late_copy_of_a_change_does_not_act_again", a_late_copy_of_a_change_does_not_act_again),
     ("a_change_that_is_not_understood_changes_nothing", a_change_that_is_not_understood_changes_nothing),
     ("the_page_learns_that_a_change_was_not_saved", the_page_learns_that_a_change_was_not_saved),
     ("the_page_gets_the_rules_of_the_config_and_the_closing_answers", the_page_gets_the_rules_of_the_config_and_the_closing_answers),
@@ -241,11 +242,44 @@ fn a_work_that_changed_in_the_meantime_is_not_overwritten() {
     assert!(page.refused(json!({"work": ID, "from": "parked", "to": "active"}), 409)["error"].as_str().unwrap().contains("closed now"));
 }
 
+fn a_late_copy_of_a_change_does_not_act_again() {
+    let page = Page::new();
+    let desk = page.desk();
+    desk.ok(&["work", "new", "Shop"]);
+    let since = |id: &str| {
+        let works = page.service.get("/api/works", Some(&page.key)).json()["works"].clone();
+        works.as_array().unwrap().iter().find(|work| work["id"] == json!(id)).expect("the work")["since"].clone()
+    };
+    let with_since = |mut body: Value, since: Value| { body["since"] = since; body };
+    assert_eq!(since(ID), Value::Null);
+
+    let first_park = with_since(park(ID), since(ID));
+    page.ok(first_park.clone());
+    let resume = with_since(json!({"work": ID, "from": "parked", "to": "active"}), since(ID));
+    page.ok(resume.clone());
+    let refused = page.refused(first_park, 409);
+    assert_eq!(refused["reason"], json!("moved"));
+
+    let second_park = with_since(park(ID), since(ID));
+    desk.ok(&["work", "log", "The bank called"]);
+    page.ok(second_park);
+    page.refused(resume, 409);
+
+    let swap = json!({"work": ID, "from": "parked", "since": since(ID), "to": "active", "first": {"work": "shop", "since": since("shop"), "note": "Other work first"}});
+    page.ok(swap.clone());
+    page.ok(with_since(park(ID), since(ID)));
+    page.ok(json!({"work": "shop", "from": "parked", "since": since("shop"), "to": "active"}));
+    page.refused(swap.clone(), 409);
+    let mut late_first = swap;
+    late_first["since"] = since(ID);
+    page.refused(late_first, 409);
+}
+
 fn a_change_that_is_not_understood_changes_nothing() {
     let page = Page::new();
     page.refused(json!([]), 400);
     let bad = [
-        ("work", json!("../shop")), ("work", json!(7)), ("to", json!("deleted")), ("note", json!("  ")), ("note", json!("two\nlines")),
+        ("work", json!("../shop")), ("work", json!(7)), ("to", json!("deleted")), ("note", json!("  ")), ("note", json!("two\nlines")), ("since", json!("now")),
         ("note", json!("long ".repeat(50))), ("answers", json!([["What still runs?"]])), ("from", Value::Null),
         ("first", json!({"work": "shop", "note": "Other work first"})),
     ];

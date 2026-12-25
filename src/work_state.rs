@@ -256,8 +256,10 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
 }
 
 const LOG_END_BYTES: u64 = 64 * 1024;
+const CHANGES: [&str; 4] = ["Parked: ", "Closed as ", "Resumed; ", "Reopened; "];
 
-fn last_entry(work: &Work, text: &str, most_bytes: u64) -> Option<(u64, Value)> {
+/// The last entry of a change of the state that is wanted.
+fn last_entry(work: &Work, is_wanted: impl Fn(&str) -> bool, most_bytes: u64) -> Option<(u64, Value)> {
     let mut log = File::open(work.log_path()).ok()?;
     let start = log.metadata().ok()?.len().saturating_sub(most_bytes);
     log.seek(SeekFrom::Start(start)).ok()?;
@@ -266,8 +268,9 @@ fn last_entry(work: &Work, text: &str, most_bytes: u64) -> Option<(u64, Value)> 
     let mut line_end = end.len();
     for line in end.rsplit(|byte| *byte == b'\n') {
         let line_start = line_end - line.len();
-        let entry = std::str::from_utf8(line).ok().and_then(|line| json::loads_str(line).ok());
-        if let Some(entry) = entry.filter(|entry| entry.get("text").and_then(Value::as_pystr).is_some_and(|found| found.display() == text)) {
+        let line = std::str::from_utf8(line).ok().filter(|line| CHANGES.iter().any(|start| line.contains(start)));
+        let entry = line.and_then(|line| json::loads_str(line).ok());
+        if let Some(entry) = entry.filter(|entry| entry.get("text").and_then(Value::as_pystr).is_some_and(|text| is_wanted(&text.display()))) {
             return Some((start + line_start as u64, entry));
         }
         line_end = line_start.saturating_sub(1);
@@ -283,8 +286,15 @@ pub(crate) fn stop_key(work: &Work) -> Option<String> {
         "parked" => parked(&note),
         _ => closed_as(&outcome, work.text("note").as_deref()),
     };
-    let place = last_entry(work, &text, u64::MAX).map(|(place, _)| place.to_string()).unwrap_or_default();
+    let place = last_entry(work, |found| found == text, u64::MAX).map(|(place, _)| place.to_string()).unwrap_or_default();
     Some([work.id.clone(), work.state(), outcome, note, place].join("\n"))
+}
+
+/// Another one after each change of the state, so that a late copy of a request
+/// does not change it again.
+pub(crate) fn since(work: &Work) -> Option<i128> {
+    let is_change = |text: &str| CHANGES.iter().any(|start| text.starts_with(start));
+    last_entry(work, is_change, LOG_END_BYTES).map(|(place, _)| place.into())
 }
 
 /// The page asks for them every 3 seconds, so this reads only the end of a long log.
@@ -293,7 +303,7 @@ pub(crate) fn closing_answers(work: &Work) -> Option<Value> {
         return None;
     }
     let closing = closed_as(&work.text("outcome").unwrap_or_default(), work.text("note").as_deref());
-    last_entry(work, &closing, LOG_END_BYTES)?.1.get("answers").cloned()
+    last_entry(work, |found| found == closing, LOG_END_BYTES)?.1.get("answers").cloned()
 }
 
 pub(crate) type PageRefusal = (u16, Object);
@@ -302,6 +312,8 @@ struct Asked {
     id: String,
     /// The state that the person saw.
     from: String,
+    /// What `since` was for the person. A page from an earlier senpai does not send it.
+    since: Option<Option<i128>>,
     change: Change,
     questions: Option<Vec<String>>,
 }
@@ -315,6 +327,11 @@ impl Asked {
             let id = text(value, "work").ok_or("name the work")?;
             check_work_id(&id)?;
             Ok::<_, String>(id)
+        };
+        let since = |value: &Value| match value.get("since") {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some(None)),
+            Some(since) => since.as_int().map(|since| Some(Some(since))).ok_or("since must be a number of the list"),
         };
         let reason = |value: &Value| one_line("reason", &text(value, "note").unwrap_or_default());
         let pairs = sent.get("answers").and_then(Value::as_array).into_iter().flatten().map(|pair| match pair.as_array().map(|pair| pair.as_slice()) {
@@ -335,10 +352,10 @@ impl Asked {
             if to != "active" {
                 return Err("only a work that starts again needs another one parked first".into());
             }
-            asked.push(Self { id: id(first)?, from: "active".into(), change: Change::Park { reason: reason(first)? }, questions: None });
+            asked.push(Self { id: id(first)?, from: "active".into(), since: since(first)?, change: Change::Park { reason: reason(first)? }, questions: None });
         }
         let from = text(&sent, "from").ok_or("name the state that the work has now")?;
-        asked.push(Self { id: id(&sent)?, from, change, questions: ["done", "dropped"].contains(&to.as_str()).then_some(questions) });
+        asked.push(Self { id: id(&sent)?, from, since: since(&sent)?, change, questions: ["done", "dropped"].contains(&to.as_str()).then_some(questions) });
         Ok(asked)
     }
 }
@@ -348,10 +365,10 @@ pub(crate) fn change_from_page(body: &[u8]) -> Result<(), PageRefusal> {
     let failure = |error| Refused::Cannot(error).for_page();
     let store = Store::open_existing().map_err(failure)?.ok_or_else(|| (409, says("This work is not there any more.")))?;
     let mut works = Vec::new();
-    for Asked { id, from, change, questions } in asked {
+    for Asked { id, from, since: seen, change, questions } in asked {
         let work = store.work(&id).map_err(failure)?;
         let now = work.state();
-        if now != from {
+        if now != from || seen.is_some_and(|seen| seen != since(&work)) {
             return Err((409, says(&format!("{} changed in the meantime and is {now} now, so nothing is changed.", work.title)).with("reason", "moved")));
         }
         if let Some(questions) = questions {

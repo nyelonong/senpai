@@ -45,6 +45,7 @@ impl Question {
 #[derive(Default)]
 struct State {
     questions: Vec<Question>,
+    taken_back: Vec<PyStr>,
     asked: i128,
     /// The `senpai answer` that waits now. One that is replaced can never get a question.
     listener: Option<u64>,
@@ -183,6 +184,9 @@ impl Talk {
         if let Some(known) = state.questions.iter().find(|question| question.id == id) {
             return Ok(Object::new().with("number", Value::Int(known.number)));
         }
+        if state.taken_back.contains(&id) {
+            return refuse(409, "You took this question back. Ask it again to send it.");
+        }
         if state.end.is_some() {
             return refuse(409, "This review is over, so the question was not sent.");
         }
@@ -212,7 +216,8 @@ impl Talk {
         if state.questions.iter().any(|question| question.number == number && !question.is_open()) {
             return refuse(409, "The agent answered this question already.");
         }
-        state.questions.retain(|question| question.number != number);
+        let gone: Vec<Question> = state.questions.extract_if(.., |question| question.number == number).collect();
+        state.taken_back.extend(gone.into_iter().map(|question| question.id));
         self.change(&mut state);
         Ok(Object::new())
     }
