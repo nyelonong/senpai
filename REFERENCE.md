@@ -683,13 +683,11 @@ folders:
   folder, it looks in the outer one. The full path from that folder comes first. Else, when more
   notes have the name, it takes one below the folder of the document that you read, then any other,
   each time the one with the shortest path.
-- `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF, WebP or SVG, up to
-  10 MB. `![[cup.png|300]]` makes it 300 pixels wide. An image loads when you scroll near it. One from the
+- `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF or WebP, up to
+  10 MB. A drawing (SVG) shows its name with **(drawing, not shown)**. `![[cup.png|300]]` makes an image
+  300 pixels wide. An image loads when you scroll near it. One from the
   internet is not loaded: you see its address as a link. When the connection fails, the
-  image says **(not loaded)** and has a **Try again** button. An SVG can
-  freeze the page, so only a simple one shows: up to 10,000 shapes, texts, gradients, arrows, clips and
-  parts drawn again, as Graphviz, Matplotlib and PlantUML write them. One with a filter, mask, pattern,
-  photo, animation or web page (Mermaid and draw.io write one) says **(too complex to show)**.
+  image says **(not loaded)** and has a **Try again** button.
 - The text of a document shows before a slow answer about its links. senpai looks up 2,000 links in
   one document, and each one after that says **(too many links)**.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
@@ -713,7 +711,7 @@ folders:
   1 MB, or an image that a document can show. An address outside the folders gives the same answer as a missing file.
 - senpai reads the kind of an image from its content. The page asks for it with your key in
   a header, so the key is in no address, log or history.
-- A phone that you added reads the same documents and images. A document or an SVG with text that looks like a key is not
+- A phone that you added reads the same documents and images. A document with text that looks like a key is not
   sent to it, and the page says so.
 - There is no index and nothing runs in the background. A search reads the files when you search.
   The list is read when you open it, and again

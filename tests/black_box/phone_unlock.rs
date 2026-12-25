@@ -161,8 +161,8 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     let mut phones = Phones::new();
     let desk = &phones.service.desk;
     let notes = desk.tmp.path().join("notes");
-    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n\n![[cups.svg]]\n");
-    write(&notes.join("cups.svg"), "<svg><title>Blue shelf</title></svg>");
+    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n\n![[cups.png]]\n");
+    std::fs::write(notes.join("cups.png"), b"\x89PNG\r\n\x1a\nBlue shelf").unwrap();
     desk.configure(&format!("folders: [\"{}\"]\n", notes.display()));
     phones.service.stop();
     phones.service.start();
@@ -179,8 +179,8 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     assert_eq!(items["items"].as_array().unwrap().len(), 1);
     let search = "/api/search?q=cups";
     assert!(phones.get(&phone.cookie, search).text().contains("Blue shelf"));
-    let image = format!("/api/images{}/cups.svg", notes.display());
-    let links = format!("/api/links{}/shelf.md?note=cups.svg", notes.display());
+    let image = format!("/api/images{}/cups.png", notes.display());
+    let links = format!("/api/links{}/shelf.md?note=cups.png", notes.display());
     assert!(phones.get(&phone.cookie, &image).text().contains("Blue shelf") && phones.get(&phone.cookie, &links).text().contains("\"isImage\":true"));
     assert!(phones.get(&phone.cookie, "/api/works/build-with-ai/1").text().contains("By card"));
 

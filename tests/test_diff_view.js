@@ -2805,9 +2805,9 @@ function foldersPage({sources, stopped = [], unread = [], documents = 3, phones 
 const cellsIn = nodes => plain(all(nodes, node => node.tag === 'tr').slice(1).map(row => row.children.map(cell => textOf(cell))));
 
 test('no two scripts of a page declare the same name', () => {
-  for (const [name, count] of [['work.html', 8], ['review-page.html', 3]]) {
+  for (const [name, count] of [['work.html', 7], ['review-page.html', 3]]) {
     const page = pageOf(name);
-    const scripts = {'send.js': 'SEND', 'lock.js': 'LOCK_SCRIPT', 'rail.js': 'RAIL', 'find.js': 'FIND', 'folders.js': 'FOLDERS', 'svg.js': 'SVG', 'links.js': 'LINKS', 'work-state.js': 'STATE'};
+    const scripts = {'send.js': 'SEND', 'lock.js': 'LOCK_SCRIPT', 'rail.js': 'RAIL', 'find.js': 'FIND', 'folders.js': 'FOLDERS', 'links.js': 'LINKS', 'work-state.js': 'STATE'};
     const parts = Object.keys(scripts).filter(part => page.includes('\n__SENPAI_' + scripts[part] + '__'));
     assert.equal(parts.length, count);
     const names = [...parts.map(pageOf), page].flatMap(script => [...script.matchAll(/^(?:(?:async )?function|const|let) (\w+)/gm)].map(([, name]) => name));
@@ -2968,7 +2968,7 @@ function linksPage(text, files = {}) {
     decoded: text => { try { return decodeURIComponent(text); } catch { return text; } }, folder: path => path.split('/').pop(), el: node,
     link: (className, href, ...children) => ({...node('a', className, ...children), href}), outside: anchor => ({...anchor, target: '_blank', rel: 'noopener noreferrer'}),
     scrollBackToSought() {}, ask: async address => { lines.push(address); return {status: files.status || 200, body: JSON.stringify({paths: files.paths || {}, notes: files.notes || {}})}; }});
-  vm.runInContext(page.match(/const documentAddress = .*\n/)[0] + page.match(/const isMarkdown = .*\n/)[0] + page.match(/function splitProperties\([\s\S]*?\n\}/)[0] + pageOf('svg.js') + pageOf('links.js'), context);
+  vm.runInContext(page.match(/const documentAddress = .*\n/)[0] + page.match(/const isMarkdown = .*\n/)[0] + page.match(/function splitProperties\([\s\S]*?\n\}/)[0] + pageOf('links.js'), context);
   const start = (isWanted = () => true) => context.readLinks('/home/ada/a b.md', {text, path: '/home/ada/a b.md'}, isWanted);
   const read = async isWanted => { const reading = start(isWanted); await reading.done; return reading; };
   return {asked: lines, context, start, read};
@@ -3029,6 +3029,9 @@ test('an image outside is not shown, and one that cannot be shown says why with 
   assert.deepEqual(plain(said('a.png', 'note')), ['a.png', 'larger than 10 MB']);
   assert.deepEqual(plain(said('pics/b%20c.png', 'path')), ['b c.png', 'not found']);
   assert.deepEqual(plain(said(undefined, 'path')), ['A cup', 'not shown']);
+  assert.deepEqual(plain(said('pics/map%20b.SVG', 'path')), ['A cup', 'drawing, not shown']);
+  const wiki = name => { const {dataset, children} = context.placeWiki({isShown: true, target: 'pics/map.svg', heading: '', name}, env); return [...children, dataset.why]; };
+  assert.deepEqual(plain(['The till', '', '300'].map(wiki)), [['The till', 'drawing, not shown'], ['map.svg', 'drawing, not shown'], ['map.svg', 'drawing, not shown']]);
 });
 
 test('a link finds its heading by the name of GitHub or by its text', async () => {
@@ -3109,66 +3112,6 @@ test('a note is found when the disk spells its name in another way', async () =>
     const {env} = await read();
     assert.equal(context.placeLink({path: text, heading: ''}, 'note', env, ['text']).href, '#/documents/n/cafe.md');
   }
-});
-
-function elementsOf(svg) {
-  const elements = [], open = [];
-  const text = raw => raw.replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)));
-  for (const [, closing, tag, inside, isEmpty, after] of ('<svg>' + svg + '</svg>').matchAll(/<(\/?)([\w:]+)((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>([^<]*)/g)) {
-    if (closing) { open.pop(); continue; }
-    const attributes = [...inside.matchAll(/([\w:-]+)="([^"]*)"/g)].map(([, name, value]) => ({localName: name.split(':').pop(), value: text(value)}));
-    const element = {localName: tag.split(':').pop(), id: attributes.find(({localName}) => localName === 'id')?.value || '', attributes, parentNode: open.at(-1), textContent: after, childNodes: [{nodeType: 3, data: after}]};
-    elements.push(element);
-    if (!isEmpty) open.push(element);
-  }
-  return elements;
-}
-
-test('only an SVG that is known to be cheap is drawn', () => {
-  const {context} = linksPage('');
-  const isPlain = svg => context.isPlainSvg(elementsOf(svg));
-  const cup = '<g id="cup"><path/><path/></g>', clip = '<clipPath id="c"><rect/></clipPath>', marker = '<marker id="m"><path/></marker>', stops = count => '<linearGradient id="g">' + '<stop/>'.repeat(count) + '</linearGradient>';
-  for (const [name, svg] of Object.entries({
-    'shapes and text': '<g transform="translate(4 4) rotate(9)"><rect fill="#123456" stroke="rgb(1, 2, 3)"/><a href="https://shop.example"><text>Cups (big)</text></a></g>',
-    'one part, many times': cup + '<use href="#cup"/><use xlink:href="#cup"/>'.repeat(200),
-    'gradients': '<linearGradient id="a" href="#b"/><linearGradient id="b"><stop/></linearGradient><g id="cup"><path fill="url(#a)"/></g><use href="#cup"/>',
-    'arrows and a clip': marker + clip + '<g clip-path="url(#c)"><path marker-end="url(#m)"/><path style="marker-start:url(&#x22;#m&#x22;)"/></g>',
-    'a plain style sheet': '<style>*{stroke-linejoin: round; stroke-linecap: butt} .a, .b-2{fill:#123}</style><path class="a"/>',
-    'the look of other tools': '<svg version="1.1" contentStyleType="text/css" style="width:9px;height:9px;background:#FFF;enable-background:new 0 0 9 9;"><text font-family="Times,serif" style="font: 10px &#x27;Cups&#x27;, sans-serif; text-anchor: start"/></svg>',
-    'a size on paper': '<g width="9in"><rect width="9in"/></g>',
-    'dashes on a full background': '<rect width="100%" height="1e2%" stroke-dasharray="4px 2px"/><stop offset="50%"/>',
-    'dashes': '<path stroke-dasharray="5, 2" d="M0 0C600 0 0 400 600 300"/>'.repeat(2000),
-    'the notes of an editor': '<g data-cell="url(#x" aria-label="var(--a)" content="&#x3c;graph\\"><path/></g>',
-  })) assert.equal(isPlain(svg), true, name);
-  for (const [name, svg] of Object.entries({
-    'a use of a use': cup + '<g id="two"><use href="#cup"/><use href="#cup"/></g><use href="#two"/>',
-    'itself': '<g id="a"><use href="#a"/></g>',
-    'a clip in a part': clip + '<g id="cup"><path clip-path="url(#c)"/></g><use href="#cup"/>',
-    'arrows from around the part': marker + '<g marker-end="url(#m)"><g id="cup"><path/></g></g><use href="#cup"/>',
-    'a pattern': '<pattern id="p"><rect/></pattern><rect fill="url(#p)"/>',
-    'a mask': '<mask id="m"><rect/></mask>', 'a filter': '<filter id="f"/>', 'a page inside': '<foreignObject/>', 'an animation': '<rect><animate/></rect>', 'a script': '<script/>',
-    'an unusual space in a name': '<g id="a\u00a0"/><use href="#a\u00a0"/>',
-    'an escape in a name': '<g id="a"/><use href="#%61"/>',
-    'a line end in a name': '<g id="ab"/><use href="#a&#xa;b"/>',
-    'an address without an end': clip + '<g clip-path="url(#c"/>',
-    'another file': '<rect fill="url(b.svg#c)"/>',
-    'an escape in a style': clip + '<rect clip-path="\\75rl(#c)"/>',
-    'a variable': '<g style="--a: red"/>', 'its use': '<g fill="var(--a)"/>', 'an inherited clip': '<g style="clip-path:inherit"/>',
-    'arrows on each point': marker + '<path marker-mid="url(#m)"/>', 'the same in a style': marker + '<path style="marker:url(#m)"/>',
-    'an address in a style sheet': '<style>rect{fill:url(#p)}</style>', 'another style sheet': '<style>@import "data:text/css,a"</style>', 'rules in rules': '<style>g{& &{fill:red}}</style>', 'a style sheet in parts': '<style>a{}<x/></style>',
-    'an SVG inside': '<image href="data:image/svg+xml;base64,AA"/>', 'a photo': '<image href="data:image/png;base64,AA"/>',
-    'many names for a style': '<style>.a{fill:red}</style><rect class="' + 'a '.repeat(200) + '"/>', 'a long list of fonts': '<g font-family="' + 'Cups,'.repeat(100) + '"/>', 'shadows': '<g style="text-shadow:1px 1px red"/>', 'all styles at once': '<style>*{all:initial}</style>', 'an attribute that is not known': '<g filter="url(#f)"/>', 'a blend': '<g style="mix-blend-mode:hue"/>', 'a style that is not known': '<g style="will-change:transform"/>',
-    'copies of many shapes': '<g id="cup">' + '<path/>'.repeat(400) + '</g>' + '<use href="#cup"/>'.repeat(700),
-    'copies of a long line': '<path id="cup" d="' + 'M9 9'.repeat(5000) + '"/>' + '<use href="#cup"/>'.repeat(300),
-    'copies of a long text': '<text id="cup">' + 'cup '.repeat(5000) + '</text>' + '<use href="#cup"/>'.repeat(300),
-    'more shapes than a page can draw': '<rect/>'.repeat(10001),
-    'a long text': '<text>' + 'cup '.repeat(60000) + '</text>', 'a place for each letter': '<text dx="' + '1 '.repeat(120000) + '">cup</text>',
-    'many fonts': Array.from({length: 21}, (_, i) => `<text font-family="Cups ${i}"/>`).join(''), 'many names for a font': '<text font-family="a,b,c,d,e,f,g"/>', 'long lists of names for a style': '<style>' + ('.x,'.repeat(100) + '.x{fill:red}').repeat(50) + '</style>' + '<path/>'.repeat(5000),
-    'long gradients': stops(2000) + '<rect fill="url(#g)"/>'.repeat(6000),
-    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'many tiny dashes': ('<path stroke-dasharray="' + '.001 '.repeat(39) + '" d="M0 0H600"/>').repeat(300), 'dashes as wide as a letter': '<path font-size=".001" stroke-dasharray="1em"/>', 'dashes on lines in inches': '<circle r="200in" stroke-dasharray="1"/>', 'dashes on lines as wide as letters': '<circle r="100em" stroke-dasharray="1"/>', 'dashes on lines wider than the picture': '<rect width="9000%" stroke-dasharray="1"/>', 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
-    'a very long style sheet': '<style>' + '.x,'.repeat(9e5) + '.x{fill:red}</style>',
-    'many rules': '<style>' + '*{fill:red}'.repeat(5000) + '</style>' + '<path/>'.repeat(5000),
-  })) assert.equal(isPlain(svg), false, name);
 });
 
 test('the link back names what Back opens', () => {

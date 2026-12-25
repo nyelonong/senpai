@@ -5,7 +5,7 @@ const NOT_FOUND = "not found";
 const NOT_A_DOCUMENT = "not a document";
 const TOO_LARGE = "larger than 10 MB";
 const TOO_MANY = "too many links";
-const WHY_NO_IMAGE = {403: "only on your computer", 413: TOO_LARGE};
+const NOT_SHOWN = "drawing, not shown";
 
 const WIKILINK = /(!?)\[\[([^[\]\n]+)\]\]/y;
 
@@ -218,9 +218,14 @@ function placeImage({outside: address, path}, kind, env, name, width = 0) {
 function imageAt(path, kind, env, name, width) {
   const file = path ? env.found[kind].get(path) : {why: "not shown"};
   const shownName = name || folder(decoded(path || "Image")), fileName = path ? folder(decoded(path)) : shownName;
+  if (/\.svg$/i.test(fileName)) return lostPicture(NOT_SHOWN, shownName);
   if (!file) return el("span", "picture", fileName);
   if (file.isImage && !file.isLarge) return pictureBox(file, shownName, width);
-  const node = lost(file.isLarge ? TOO_LARGE : file.why || NOT_FOUND, fileName);
+  return lostPicture(file.isLarge ? TOO_LARGE : file.why || NOT_FOUND, fileName);
+}
+
+function lostPicture(why, name) {
+  const node = lost(why, name);
   node.classList.add("picture");
   return node;
 }
@@ -260,14 +265,13 @@ const pictures = new WeakMap();
 let nearPicture = null;
 
 function pictureBox(file, name, wanted) {
-  const {path, width, height} = file;
+  const {width, height} = file;
   const box = el("span", "picture waits");
   if (width) {
     box.style.width = (wanted || width) + "px";
     box.style.aspectRatio = width + "/" + height;
   }
-  // An SVG can have a shape without a size, and is then as wide as nothing.
-  pictures.set(box, {file, name, wanted, width: wanted || (/\.svg$/i.test(path) ? width : 0)});
+  pictures.set(box, {file, name, wanted});
   nearPicture ||= new IntersectionObserver(seen => {
     for (const {isIntersecting, target} of seen) {
       if (!isIntersecting) continue;
@@ -286,11 +290,11 @@ const dataAddress = blob => new Promise((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
-async function showPicture(box, {file, name, wanted, width}) {
+async function showPicture(box, {file, name, wanted}) {
   const {path} = file;
   const image = el("img");
   image.alt = name;
-  if (width) image.width = width;
+  if (wanted) image.width = wanted;
   const say = why => {
     box.className = "picture";
     box.removeAttribute("style");
@@ -299,11 +303,8 @@ async function showPicture(box, {file, name, wanted, width}) {
   let address;
   try {
     const answer = await readData(BASE + "api/images" + pathAddress(path));
-    if (!answer.ok) return say(WHY_NO_IMAGE[answer.status] || "cannot be shown");
-    const blob = await answer.blob();
-    const drawing = blob.type === SVG ? readSvg(await blob.text()) : {blob};
-    if (drawing.why) return say(drawing.why);
-    address = await dataAddress(drawing.blob);
+    if (!answer.ok) return say(answer.status === 413 ? TOO_LARGE : "cannot be shown");
+    address = await dataAddress(await answer.blob());
   } catch {
     say("not loaded");
     return box.append(" ", button("Try again", () => box.replaceWith(pictureBox(file, name, wanted))));
