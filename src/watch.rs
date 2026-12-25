@@ -68,7 +68,8 @@ impl Watch {
         };
         // SAFETY: as above.
         let added = unsafe { libc::kevent(events.as_raw_fd(), &end, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
-        let process_ended = added < 0 && is_no_process(&io::Error::last_os_error());
+        // launchd starts no senpai that waits, but it adopts one whose parent ended first.
+        let process_ended = process == 1 || added < 0 && is_no_process(&io::Error::last_os_error());
         Ok(Self { events, process_ended, _folders: held })
     }
 
@@ -169,6 +170,7 @@ mod tests {
         child.wait().unwrap();
         assert!(Watch::new(&[&folder], child.id() as libc::pid_t).unwrap().process_ended());
         assert!(!Watch::new(&[&folder], std::process::id() as libc::pid_t).unwrap().process_ended());
+        assert_eq!(Watch::new(&[&folder], 1).unwrap().process_ended(), cfg!(target_os = "macos"));
     }
 
     #[test]
