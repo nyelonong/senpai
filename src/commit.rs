@@ -12,7 +12,7 @@ use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
 use crate::reviewer::{interrupted, SignalGuard};
-use crate::snapshot::{collect_snapshot, absolute_path, commit_parents, is_reviewed, raw_changes, FileSnapshot, RepositorySnapshot, Snapshot};
+use crate::snapshot::{absolute_path, collect_snapshot, commit_parents, is_reviewed, raw_changes, refuse_nothing, FileSnapshot, RepositorySnapshot, Snapshot};
 use crate::tree::{self, line, IndexCopy, Reviewed};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
@@ -87,7 +87,6 @@ struct Done<'a> {
 
 enum Ended {
     Committed { id: String, problem: Option<String> },
-    NothingToCommit,
     Refused { approval_is_gone: bool, reason: String },
 }
 
@@ -153,9 +152,6 @@ impl<'a> Prepared<'a> {
             for (path, commit) in commits {
                 tree::point_submodule(git, &self.root, path, commit)?;
             }
-        }
-        if !self.snapshot.is_merge() && raw_changes(git, &self.root, &[&self.snapshot.baseline, &plan.tree])?.is_empty() {
-            return Ok(Ended::NothingToCommit);
         }
         let hooks = HookFolder::create(git, &self.root, &plan)?;
         let mut args = git::args(&["commit", "--quiet", "-m"]);
@@ -270,6 +266,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         repository.check_staged(git)?;
         repository.planned()?;
     }
+    refuse_nothing(&snapshot.repositories)?;
     let run = os::uuid4_hex();
     let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
     let mut commits: Vec<Done> = Vec::new();
@@ -294,7 +291,6 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
                 commits.push(Done { repository, id });
                 failure = problem;
             }
-            Ok(Ended::NothingToCommit) => {}
             Ok(Ended::Refused { approval_is_gone: true, reason }) if commits.is_empty() => return refuse(reason),
             Ok(Ended::Refused { reason, .. }) => failure = Some(reason),
             Err(error) => failure = Some(error.message()),

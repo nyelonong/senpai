@@ -2,7 +2,7 @@
 //! files into an index in the same way, so the approval can name the tree that
 //! the commit must have.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -10,13 +10,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::{os_error, Error, Result};
-use crate::git::{self, Git, GitWith};
+use crate::git::{self, Git, GitWith, PATHS_PER_CALL};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::encode_path;
-use crate::snapshot::{is_reviewed, raw_changes, EntryKind, StatusEntry, Unstaged};
+use crate::snapshot::{is_reviewed, non_zero, raw_changes, refuse_conflicts, EntryKind, StatusEntry, Unstaged};
 
-const PATHS_PER_CALL: usize = 500;
 const INDEX_WAIT: Duration = Duration::from_secs(2);
 
 pub fn line(output: &[u8]) -> String {
@@ -241,7 +240,9 @@ impl PlannedTree {
         ]);
         let git = GitWith(variables);
         let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
-        let others: Vec<Vec<u8>> = raw_changes(&git, root, &["--cached", baseline])?
+        let staged = raw_changes(&git, root, &["--cached", baseline])?;
+        refuse_conflicts(&staged)?;
+        let others: Vec<Vec<u8>> = staged
             .iter()
             .filter(|change| !is_reviewed(change, sides()))
             .map(|change| encode_path(&change.path))
@@ -262,7 +263,51 @@ impl PlannedTree {
         call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;
         let id = write_ids(&git, root)?;
         let changes = raw_changes(&git, root, &[baseline, &id])?.into_iter().map(|change| (change.path.clone(), change)).collect();
-        Ok(PlannedTree { id, changes, git, not_stored, _folder: folder })
+        let planned = PlannedTree { id, changes, git, not_stored, _folder: folder };
+        match planned.other_than_shown(root, entries)? {
+            None => Ok(planned),
+            Some(path) => Err(Error::Result(format!(
+                "Git would not commit {path} as the page shows it. If the file changed just now, review again; else stage it with `git add` and review again"
+            ))),
+        }
+    }
+
+    /// A row and the tree can only differ when a file changed in between or Git did not
+    /// know a path that it got, which it does not report.
+    fn other_than_shown(&self, root: &[u8], entries: &[StatusEntry]) -> Result<Option<String>> {
+        let mut rows: HashMap<&PyStr, (bool, bool)> = HashMap::new();
+        for entry in entries.iter().filter(|entry| !entry.path.as_wtf8().ends_with(b"/")) {
+            let row = rows.entry(&entry.path).or_default();
+            row.0 |= non_zero(&entry.mode_head) && matches!(entry.kind, EntryKind::Tracked);
+            row.1 |= !entry.is_deleted();
+        }
+        for old in entries.iter().filter(|entry| entry.kind == EntryKind::Rename).filter_map(|entry| entry.original_path.as_ref()) {
+            rows.entry(old).or_insert((true, false));
+        }
+        let is_stored = |path: &PyStr, was_there: bool| self.changes.get(path).map_or(was_there, |change| !change.is_deleted());
+        rows.retain(|path, (was_there, is_shown)| is_stored(path, *was_there) != *is_shown);
+        // `git status` gives a file of `git add -N` a mode in the last commit that it never had.
+        let doubtful = rows.keys().map(|path| encode_path(path)).collect::<Result<Vec<_>>>()?;
+        let mut stored: HashSet<PyStr> = HashSet::new();
+        for paths in doubtful.chunks(PATHS_PER_CALL) {
+            let mut args = git::args(&["--literal-pathspecs", "ls-tree", "-r", "--full-tree", "--name-only", "-z", &self.id, "--"]);
+            args.extend(paths.iter().map(|path| os::os_string(path.clone())));
+            stored.extend(self.git.run(root, &args, &[0])?.split(|&byte| byte == 0).map(PyStr::decode_surrogateescape));
+        }
+        if let Some((path, _)) = rows.iter().find(|(path, (_, is_shown))| stored.contains(path) != *is_shown) {
+            return Ok(Some(path.display()));
+        }
+        let taken = entries.iter().filter(|entry| entry.unstaged != Unstaged::No && !self.not_stored.contains(&entry.path));
+        let taken = taken.map(|entry| encode_path(&entry.path)).collect::<Result<Vec<_>>>()?;
+        for paths in taken.chunks(PATHS_PER_CALL) {
+            let mut args = git::args(&["--literal-pathspecs", "diff-files", "--name-only", "-z", "--ignore-submodules=dirty", "--"]);
+            args.extend(paths.iter().map(|path| os::os_string(path.clone())));
+            let left = self.git.run(root, &args, &[0])?;
+            if let Some(path) = left.split(|&byte| byte == 0).find(|path| !path.is_empty()) {
+                return Ok(Some(PyStr::decode_surrogateescape(path).display()));
+            }
+        }
+        Ok(None)
     }
 
     /// Stores a new file and returns its content, or None when Git stores it differently this time.

@@ -352,9 +352,14 @@ they were. `verify` and `consume` remain for range and pull request reviews.
   the index alone. So a file that a sparse checkout leaves out stays in the commit as it is in the index. When Git
   hides a change, as for a file with the `skip-worktree` or `assume-unchanged` flag, that change is not on the page and
   not in the commit.
-- **Conflicts.** `preflight` and `review` refuse a file with merge conflicts: resolve it, run `git add` for it, then review.
-- **Nothing to store.** When Git would store what the last commit has already, `commit` makes no commit there
-  and uses up the approval. `commits` in the result lists only the commits that exist.
+- **Each row is in the commit.** `preflight` and `review` compare the rows with the tree that Git will store. When they
+  do not agree, no page opens and the message names the file.
+- **Accents.** A Mac and Linux can spell the same accent as one letter or as two. senpai keeps the name as Git tracks it, and
+  on a Mac `--paths` and `--staged` find it in both spellings.
+- **Conflicts.** `preflight` and `review` refuse a repository with merge conflicts, also outside `--paths`: resolve the
+  file, run `git add` for it, then review.
+- **Nothing to store.** When a repository has changed files and Git would store what the last commit has already,
+  `preflight` and `review` say so and no page opens. `commits` in the result is empty only when the page listed no file.
 - **A submodule beside its repository.** Name the submodule first. The repository then gets the commit that
   senpai just made from the approved files of the submodule. With the repository first, `commit` stops with an
   error before it commits anything.

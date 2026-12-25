@@ -6,6 +6,7 @@
 //! Paths are kept as Python strings so they sort and hash as they did in the
 //! Python client.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -29,6 +30,7 @@ pub enum EntryKind {
     Untracked,
     Tracked,
     Rename,
+    Copy,
     /// A file a range review finds absent from its baseline.
     Added,
     /// `git diff --cached --raw` gives a conflict the modes of a deletion.
@@ -54,7 +56,7 @@ pub struct StatusEntry {
 pub enum Unstaged {
     No,
     Changed,
-    /// A file, a link and a repository can take each other's place.
+    /// A file, a link and a repository can take each other's place, also after `git add -N`.
     Retyped,
     Deleted,
     Renamed,
@@ -105,6 +107,7 @@ fn head_of(baseline: &str) -> Option<String> {
 pub struct CommitPlan {
     pub tree: std::result::Result<String, String>,
     pub parents: Vec<String>,
+    pub changes_nothing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,7 +153,7 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
         staged: false,
         unstaged: match fields[1].as_wtf8() {
             [_, b'.'] => Unstaged::No,
-            [_, b'T'] => Unstaged::Retyped,
+            [_, b'T' | b'A'] => Unstaged::Retyped,
             [_, b'D'] => Unstaged::Deleted,
             [_, b'R'] => Unstaged::Renamed,
             _ => Unstaged::Changed,
@@ -186,14 +189,31 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
                 .ok_or_else(|| Error::Git("invalid porcelain v2 rename record".into()))?;
             let original = PyStr::decode_surrogateescape(records[index]);
             index += 1;
-            entries.push(entry(EntryKind::Rename, fields[9].clone(), Some(original), &fields, 3, 4, 5));
+            let kind = if fields[8].starts_with("C") { EntryKind::Copy } else { EntryKind::Rename };
+            entries.push(entry(kind, fields[9].clone(), Some(original), &fields, 3, 4, 5));
         } else if text.starts_with("u ") {
             let fields = split_fixed_fields(&text, 10)
                 .filter(|f| f.len() == 11)
                 .ok_or_else(|| Error::Git("invalid porcelain v2 unmerged record".into()))?;
-            entries.push(entry(EntryKind::Unmerged, fields[10].clone(), None, &fields, 3, 5, 6));
+            entries.push(entry(EntryKind::Tracked, fields[10].clone(), None, &fields, 3, 5, 6));
         }
     }
+    // Git gives the old name of a rename on the disk its own record when it is also staged, and
+    // that record does not say that the file is gone.
+    let moved: HashSet<PyStr> = entries.iter().filter(|entry| entry.unstaged == Unstaged::Renamed).filter_map(|entry| entry.original_path.clone()).collect();
+    for entry in entries.iter_mut().filter(|entry| entry.kind != EntryKind::Untracked && moved.contains(&entry.path)) {
+        entry.mode_worktree = PyStr::from("000000");
+        entry.unstaged = Unstaged::Deleted;
+    }
+    // A file that was renamed in the index and is gone from the disk leaves neither name.
+    let mut old_names = Vec::new();
+    for entry in entries.iter_mut().filter(|entry| entry.is_deleted() && entry.original_path.is_some()) {
+        let is_rename = entry.kind == EntryKind::Rename;
+        entry.kind = EntryKind::Tracked;
+        let path = entry.original_path.take().filter(|_| is_rename);
+        old_names.extend(path.map(|path| StatusEntry { path, unstaged: Unstaged::No, ..entry.clone() }));
+    }
+    entries.extend(old_names);
     Ok(entries)
 }
 
@@ -202,6 +222,34 @@ pub fn matches_scope(path: &PyStr, scope: &Option<Vec<PyStr>>) -> bool {
         None => true,
         Some(paths) if paths.is_empty() => true,
         Some(paths) => paths.iter().any(|s| covers(s, path)),
+    }
+}
+
+/// A scope can spell a name with composed letters and Git with separate ones, or the other way
+/// round. On macOS both are the same file.
+struct Scope {
+    paths: Option<Vec<PyStr>>,
+    composed: HashMap<PyStr, PyStr>,
+}
+
+impl Scope {
+    fn read(git: &dyn Git, root: &[u8], paths: &Option<Vec<PyStr>>, entries: &[StatusEntry]) -> Result<Scope> {
+        let mut scope = Scope { paths: paths.clone(), composed: HashMap::new() };
+        let Some(paths) = paths.as_ref().filter(|paths| !paths.iter().all(|path| path.as_wtf8().is_ascii())) else { return Ok(scope) };
+        let listed = entries.iter().flat_map(|entry| std::iter::once(&entry.path).chain(&entry.original_path));
+        let names: Vec<&PyStr> = paths.iter().chain(listed).filter(|name| !name.as_wtf8().is_ascii() && !name.as_wtf8().contains(&b'\n')).collect();
+        let composed = git::composed(git, root, &names.iter().map(|name| encode_path(name)).collect::<Result<Vec<_>>>()?)?;
+        scope.composed = names.into_iter().cloned().zip(composed.iter().map(|name| PyStr::decode_surrogateescape(name))).collect();
+        scope.paths = Some(paths.iter().map(|path| scope.name(path).clone()).collect());
+        Ok(scope)
+    }
+
+    fn name<'a>(&'a self, path: &'a PyStr) -> &'a PyStr {
+        self.composed.get(path).unwrap_or(path)
+    }
+
+    fn has(&self, path: &PyStr) -> bool {
+        matches_scope(self.name(path), &self.paths)
     }
 }
 
@@ -260,7 +308,7 @@ pub fn hash_working_path(path: &[u8]) -> Result<String> {
     Ok(hex(&digest.finalize()))
 }
 
-fn non_zero(mode: &PyStr) -> bool {
+pub fn non_zero(mode: &PyStr) -> bool {
     !mode.is_empty() && mode != "000000"
 }
 
@@ -570,7 +618,8 @@ pub fn parse_raw_diff(data: &[u8]) -> Result<Vec<StatusEntry>> {
         let (kind, original_path, path) = match fields[4][0] {
             b'R' | b'C' => {
                 let original = next()?;
-                (EntryKind::Rename, Some(original), next()?)
+                let kind = if fields[4][0] == b'C' { EntryKind::Copy } else { EntryKind::Rename };
+                (kind, Some(original), next()?)
             }
             b'A' => (EntryKind::Added, None, next()?),
             b'U' => (EntryKind::Unmerged, None, next()?),
@@ -622,20 +671,17 @@ pub fn range_entries(git: &dyn Git, repository: &Repository, range: &Range) -> R
         entries.extend(parse_porcelain_v2(&status)?.into_iter().filter(|e| e.kind == EntryKind::Untracked));
     }
     // A rename out of scope still removes a file from it, so either side counts.
-    let mut selected: Vec<StatusEntry> = entries
-        .into_iter()
-        .filter(|e| {
-            matches_scope(&e.path, &repository.paths)
-                || e.original_path.as_ref().is_some_and(|old| matches_scope(old, &repository.paths))
-        })
-        .collect();
-    selected.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(selected)
+    let scope = Scope::read(git, &root, &repository.paths, &entries)?;
+    entries.retain(|e| scope.has(&e.path) || e.original_path.as_ref().is_some_and(|old| scope.has(old)));
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
 }
 
 fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], baseline: &str) -> Result<Vec<StatusEntry>> {
     let root = repository.root_bytes()?;
-    let in_staged = |path: &PyStr| staged.iter().any(|s| covers(s, path));
+    let raw = raw_changes(git, &root, &["--cached", baseline])?;
+    let scope = Scope::read(git, &root, &Some(staged.to_vec()), &raw)?;
+    let in_staged = |path: &PyStr| scope.has(path);
     let mut entries = if repository.paths.is_some() { selected_entries(git, repository)? } else { Vec::new() };
     if let Some(entry) = entries.iter().find(|e| e.original_path.as_ref().is_some_and(in_staged)) {
         return Err(Error::Result(format!(
@@ -644,8 +690,8 @@ fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], bas
         )));
     }
     let (changes, others): (Vec<StatusEntry>, Vec<StatusEntry>) =
-        raw_changes(git, &root, &["--cached", baseline])?.into_iter().partition(|e| in_staged(&e.path));
-    if let Some(path) = staged.iter().find(|s| !changes.iter().any(|e| covers(s, &e.path))) {
+        raw.into_iter().partition(|e| in_staged(&e.path));
+    if let Some(path) = staged.iter().find(|s| !changes.iter().any(|e| covers(scope.name(s), scope.name(&e.path)))) {
         return Err(Error::Result(format!("{} has no staged changes in {}", path.display(), repository.root.display())));
     }
     refuse_conflicts(&changes)?;
@@ -662,7 +708,23 @@ fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], bas
     Ok(entries)
 }
 
-fn refuse_conflicts(entries: &[StatusEntry]) -> Result<()> {
+/// A page with files must not end in an approval that commits nothing. A submodule beside its
+/// repository gets its new commit later, so its repository has no change yet.
+pub fn refuse_nothing(snapshots: &[RepositorySnapshot]) -> Result<()> {
+    for snapshot in snapshots.iter().filter(|s| !s.is_merge() && s.plan.as_ref().is_some_and(|plan| plan.changes_nothing)) {
+        let root = encode_path(&snapshot.root)?;
+        let is_beside = |file: &FileSnapshot| absolute_path(&root, &file.path).is_ok_and(|path| snapshots.iter().any(|other| encode_path(&other.root).is_ok_and(|root| root == path)));
+        let Some(file) = snapshot.files.first().filter(|_| !snapshot.files.iter().any(is_beside)) else { continue };
+        return Err(Error::Result(format!(
+            "nothing would be committed in {}: Git stores {} as the last commit has it, or it is a repository of its own. Take that change back, or review its repository with --repo",
+            snapshot.root.display(),
+            file.path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn refuse_conflicts(entries: &[StatusEntry]) -> Result<()> {
     match entries.iter().find(|e| e.kind == EntryKind::Unmerged) {
         None => Ok(()),
         Some(entry) => Err(Error::Result(format!("{} has merge conflicts; resolve and stage it first", entry.path.display()))),
@@ -809,10 +871,9 @@ pub fn fingerprint_repository(root: &PyStr, baseline: &str, scope: &Option<Vec<P
 pub fn selected_entries(git: &dyn Git, repository: &Repository) -> Result<Vec<StatusEntry>> {
     let root = repository.root_bytes()?;
     let status = git::run(git, &root, &["status", "--porcelain=v2", "-z", "--untracked-files=all"])?;
-    let mut selected: Vec<StatusEntry> = parse_porcelain_v2(&status)?
-        .into_iter()
-        .filter(|e| matches_scope(&e.path, &repository.paths))
-        .collect();
+    let mut selected = parse_porcelain_v2(&status)?;
+    let scope = Scope::read(git, &root, &repository.paths, &selected)?;
+    selected.retain(|e| scope.has(&e.path));
     selected.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(selected)
 }
@@ -850,7 +911,6 @@ pub fn range_files(git: &dyn Git, repository: &Repository, range: &Range) -> Res
 }
 
 fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry]) -> Result<PlannedTree> {
-    refuse_conflicts(entries)?;
     let planned = PlannedTree::build(git, root, &range.baseline, entries)?;
     let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
     match planned.changes.values().find(|change| !is_reviewed(change, sides())) {
@@ -909,7 +969,8 @@ pub fn read_repository(
         None => None,
         Some(planned) => {
             let parents = commit_parents(git, &root, head_of(&range.baseline))?;
-            Some(CommitPlan { tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
+            let changes_nothing = planned.as_ref().is_ok_and(|planned| planned.changes.is_empty());
+            Some(CommitPlan { changes_nothing, tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
         }
     };
     let inner = fingerprint_repository(&repository.root, &range.baseline, &repository.paths, &files)?;

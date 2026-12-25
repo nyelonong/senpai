@@ -46,8 +46,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_revoke_finds_the_repository_by_each_of_its_names", a_revoke_finds_the_repository_by_each_of_its_names),
     ("a_merge_that_keeps_the_files_is_committed", a_merge_that_keeps_the_files_is_committed),
     ("an_approval_of_nothing_is_used_up_too", an_approval_of_nothing_is_used_up_too),
-    ("a_change_that_git_stores_as_before_needs_no_commit", a_change_that_git_stores_as_before_needs_no_commit),
-    ("a_file_that_is_gone_again_before_the_first_commit_needs_no_commit", a_file_that_is_gone_again_before_the_first_commit_needs_no_commit),
+    ("a_change_that_git_stores_as_before_keeps_the_review_closed", a_change_that_git_stores_as_before_keeps_the_review_closed),
+    ("a_file_that_is_gone_again_before_the_first_commit_keeps_the_review_closed", a_file_that_is_gone_again_before_the_first_commit_keeps_the_review_closed),
     ("a_repository_named_before_its_submodule_is_reported", a_repository_named_before_its_submodule_is_reported),
     ("a_folder_that_becomes_a_submodule_is_committed_as_one", a_folder_that_becomes_a_submodule_is_committed_as_one),
     ("a_deletion_that_the_page_shows_is_committed_though_the_file_is_still_there", a_deletion_that_the_page_shows_is_committed_though_the_file_is_still_there),
@@ -57,6 +57,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
     ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
     ("an_index_that_another_program_holds_is_left_alone", an_index_that_another_program_holds_is_left_alone),
+    ("a_name_with_separate_accents_is_committed_as_git_would", a_name_with_separate_accents_is_committed_as_git_would),
+    ("a_scope_finds_a_name_with_its_accents_spelled_either_way", a_scope_finds_a_name_with_its_accents_spelled_either_way),
+    ("a_conflict_outside_the_scope_keeps_the_review_closed", a_conflict_outside_the_scope_keeps_the_review_closed),
 ];
 
 const FAKE_GIT: &str = r#"#!/bin/bash
@@ -164,6 +167,14 @@ impl Shop {
         approve(&url);
         let run = finish(child, 30);
         assert_eq!(run.code, EXIT_OK, "{}", run.stderr);
+    }
+
+    fn keeps_closed(&self, extra: &[&str], why: &str) {
+        let mut args = vec!["review", "--criterion", "the price"];
+        args.extend(extra);
+        let result = run(self.command(&args).env(TIMEOUT_ENV, "2"));
+        assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+        assert!(result.stderr.contains(why), "{}", result.stderr);
     }
 
     fn commit(&self, at: Option<&At>) -> Run {
@@ -1037,49 +1048,29 @@ fn an_approval_of_nothing_is_used_up_too() {
     assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
 }
 
-fn a_change_that_git_stores_as_before_needs_no_commit() {
-    let taken_back = || {
-        let shop = Shop::new();
-        git(&shop.root, &["add", "price"]);
-        write(&shop.root.join("price"), "price 1\n");
-        shop
-    };
-    let shop = taken_back();
-    shop.review(&[]);
-    let result = shop.commit(None);
-    assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
-    assert_eq!(ledger(&shop.root).last().expect("an entry")["state"], json!("consumed"));
-
-    for is_first in [true, false] {
-        let shop = taken_back();
-        let beside = make_repo(shop.tmp.path(), "beside");
-        write(&beside.join("a.py"), "changed\n");
-        let mut roots = [text(&shop.root), text(&beside)];
-        if !is_first {
-            roots.reverse();
-        }
-        let mut command = senpai(["review", "--criterion", "c", "--repo", &roots[0], "--repo", &roots[1]]);
-        shop.prepare(&mut command);
-        let (child, url) = shop.open(&mut command);
-        approve(&url);
-        assert_eq!(finish(child, 30).code, EXIT_OK);
-        let result = shop.commit(None);
-        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
-        assert_eq!(git(&beside, &["show", "HEAD:a.py"]), "changed\n");
-        assert_eq!(shop.commits(), 1);
+fn a_change_that_git_stores_as_before_keeps_the_review_closed() {
+    let shop = Shop::new();
+    git(&shop.root, &["add", "price"]);
+    write(&shop.root.join("price"), "price 1\n");
+    let beside = make_repo(shop.tmp.path(), "beside");
+    write(&beside.join("a.py"), "changed\n");
+    for more in [&[][..], &["--repo", &text(&beside)]] {
+        shop.keeps_closed(more, "nothing would be committed");
     }
+    git(&shop.root, &["reset", "-q"]);
+    let inside = make_repo(&shop.root, "inside");
+    write(&inside.join("a.py"), "changed\n");
+    shop.keeps_closed(&[], "review its repository");
 }
 
-fn a_file_that_is_gone_again_before_the_first_commit_needs_no_commit() {
+fn a_file_that_is_gone_again_before_the_first_commit_keeps_the_review_closed() {
     let mut shop = Shop::new();
     shop.root = shop.tmp.path().join("new shop");
     write(&shop.root.join("price"), "price 1\n");
     git(&shop.root, &["init", "-q", "."]);
     git(&shop.root, &["add", "price"]);
     std::fs::remove_file(shop.root.join("price")).expect("remove");
-    shop.review(&[]);
-    let result = shop.commit(None);
-    assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
+    shop.keeps_closed(&[], "nothing would be committed");
 }
 
 fn a_repository_named_before_its_submodule_is_reported() {
@@ -1263,4 +1254,80 @@ fn an_index_that_another_program_holds_is_left_alone() {
     let bytes = |path: PathBuf| std::fs::read(path).expect("read an index");
     assert_eq!(bytes(shop.root.join(".git/index")), bytes(shop.tmp.path().join("index")));
     std::fs::remove_file(shop.root.join(".git/index.lock")).expect("remove the lock");
+}
+
+/// A shop from Linux, where `e` and its accent stay two letters in the names that Git tracks.
+fn shop_with_separate_accents(steps: &str) -> Shop {
+    let shop = Shop::new();
+    let steps = format!(
+        r#"git checkout -q price; mkdir $'de\314\201'; echo 1 > $'cafe\314\201'; echo 1 > $'de\314\201/in'
+git -c core.precomposeunicode=false add -A; git commit -qm accents
+{steps}"#
+    );
+    let mut bash = Command::new("bash");
+    bash.args(["-c", &steps]).current_dir(&shop.root).env("LC_ALL", "C").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        bash.env(name, "Shop").env(name.replace("NAME", "EMAIL"), "shop@example.com");
+    }
+    let result = run(&mut bash);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    shop
+}
+
+fn a_name_with_separate_accents_is_committed_as_git_would() {
+    for steps in [
+        r"rm $'cafe\314\201'",
+        r"rm $'cafe\314\201'; echo 2 > price",
+        r"mv $'de\314\201' away",
+        r"echo 2 >> $'cafe\314\201'",
+        r"echo 2 > $'the\314\201'; echo 2 > $'\303\251t\303\251'",
+    ] {
+        let (shop, plain) = (shop_with_separate_accents(steps), shop_with_separate_accents(steps));
+        git(&plain.root, &["add", "-A"]);
+        git(&plain.root, &["commit", "-q", "-m", "change"]);
+        let (child, url) = shop.open(&mut shop.command(&["review", "--criterion", "c"]));
+        let page: serde_json::Value = serde_json::from_str(&get(&format!("{url}api/review")).text()).expect("a page");
+        let rows = page["repositories"][0]["files"].as_array().expect("rows");
+        assert!(rows.iter().all(|row| row["lines"].as_array().is_some_and(|lines| !lines.is_empty())), "{steps}: {page}");
+        approve(&url);
+        assert_eq!(finish(child, 30).code, EXIT_OK);
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_OK, "{steps}: {}", result.stderr);
+        let tree = |shop: &Shop| git(&shop.root, &["ls-tree", "-r", "-z", "HEAD"]);
+        assert_eq!(tree(&shop), tree(&plain), "{steps}");
+        assert_eq!(shop.commits(), 3, "{steps}");
+    }
+}
+
+fn a_scope_finds_a_name_with_its_accents_spelled_either_way() {
+    if cfg!(not(target_os = "macos")) {
+        return;
+    }
+    for (name, scope) in [("cafe\u{301}", "caf\u{e9}"), ("cafe\u{301}", "cafe\u{301}"), ("de\u{301}/in", "d\u{e9}"), ("th\u{e9}", "the\u{301}")] {
+        let shop = shop_with_separate_accents(r"echo 2 > $'th\303\251'");
+        if !name.starts_with("th") {
+            std::fs::remove_file(shop.root.join(name)).expect("remove");
+        }
+        write(&shop.root.join("price"), "price 2\n");
+        shop.review(&["--paths", scope]);
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_OK, "{name}: {}", result.stderr);
+        let changed = git(&shop.root, &["diff", "--name-only", "-z", "HEAD~1", "HEAD"]);
+        assert_eq!(changed, format!("{name}\0"));
+    }
+}
+
+fn a_conflict_outside_the_scope_keeps_the_review_closed() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "-b", "side"]);
+    commit(&shop.root, "side");
+    git(&shop.root, &["checkout", "-q", "main"]);
+    write(&shop.root.join("price"), "price 3\n");
+    commit(&shop.root, "main");
+    let merge = Command::new("git").arg("-C").arg(&shop.root).args(["merge", "side"]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().expect("run git");
+    assert!(!merge.status.success());
+    write(&shop.root.join("cup"), "cup 1\n");
+    for scope in [&["--paths", "cup"][..], &["--paths", "price"], &[]] {
+        shop.keeps_closed(scope, "price has merge conflicts; resolve and stage it first");
+    }
 }

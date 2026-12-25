@@ -15,7 +15,7 @@ use crate::request::{DocumentRequest, Repository, ReviewRequest, PROTOCOL_VERSIO
 use crate::result::{self, ReviewResult};
 use crate::reviewer::{self, Launch, HTML_REVIEWER};
 use crate::rule::{decide, Question, Refusal, Word};
-use crate::snapshot::{collect_snapshot, Snapshot};
+use crate::snapshot::{collect_snapshot, refuse_nothing, Snapshot};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
 pub(crate) const REVIEW_TIMED_OUT: &str = "the review timed out before a human decided";
@@ -85,6 +85,7 @@ pub fn review_snapshot(git: &dyn Git, request: &ReviewRequest, launcher: &str) -
             return Err(Error::Result(format!("the review did not open, because {} cannot be committed as it is: {reason}", repository.root.display())));
         }
     }
+    refuse_nothing(&snapshot.repositories)?;
     if let Some(guide) = &request.guide {
         if launcher != HTML_REVIEWER {
             return Err(Error::Usage("guided reviews require TASK_REVIEW_REVIEWER=html".into()));

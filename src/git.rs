@@ -33,6 +33,30 @@ impl Git for GitWith {
     }
 }
 
+/// On macOS, Git composes the letters of its arguments (`e` and an accent become one letter), so
+/// it would miss a tracked file whose name is stored the other way. Only `status` keeps the
+/// setting of the person, because it lists new files as `git add` would name them, and `commit`,
+/// because its hooks see the setting.
+fn names_as_given(variables: &[(OsString, OsString)], args: &[OsString]) -> Variables {
+    if args.first().is_some_and(|command| command == "status" || command == "commit") {
+        return Vec::new();
+    }
+    let given = variables.iter().find(|(name, _)| name == CONFIG_COUNT).and_then(|(_, count)| count.to_str()?.parse().ok());
+    settings_after(given.unwrap_or_else(settings_count), &[("core.precomposeunicode", "false".into())])
+}
+
+/// The names with composed letters where Git does that, else as they are.
+pub fn composed(git: &dyn Git, root: &[u8], names: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+    let mut found = Vec::new();
+    for names in names.chunks(PATHS_PER_CALL) {
+        let mut arguments = args(&["-c", "core.precomposeunicode=true", "rev-parse", "--"]);
+        arguments.extend(names.iter().map(|name| crate::os::os_string(name.clone())));
+        let output = git.run(root, &arguments, &[0])?;
+        found.extend(output.split(|&byte| byte == b'\n').skip(1).take(names.len()).map(<[u8]>::to_vec));
+    }
+    Ok(found)
+}
+
 fn run_with(variables: &[(OsString, OsString)], root: &[u8], args: &[OsString], allowed: &[i32]) -> Result<Vec<u8>> {
     let root_display = PyStr::decode_surrogateescape(root).display();
     let output = Command::new("git")
@@ -40,6 +64,7 @@ fn run_with(variables: &[(OsString, OsString)], root: &[u8], args: &[OsString], 
         .arg(crate::os::os_path(root))
         .args(args)
         .envs(variables.iter().map(|(name, value)| (name, value)))
+        .envs(names_as_given(variables, args))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| Error::Git(format!("unable to run git in {root_display}: {}", crate::error::os_error(&e, Some(b"git")))))?;
@@ -54,9 +79,13 @@ fn run_with(variables: &[(OsString, OsString)], root: &[u8], args: &[OsString], 
 }
 
 const CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+pub const PATHS_PER_CALL: usize = 500;
 
 pub fn settings<K: AsRef<OsStr>>(settings: &[(K, OsString)]) -> Variables {
-    let before = settings_count();
+    settings_after(settings_count(), settings)
+}
+
+fn settings_after<K: AsRef<OsStr>>(before: usize, settings: &[(K, OsString)]) -> Variables {
     let mut variables: Variables = vec![(CONFIG_COUNT.into(), (before + settings.len()).to_string().into())];
     for (index, (key, value)) in settings.iter().enumerate() {
         let number = before + index;
