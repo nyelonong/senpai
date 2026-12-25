@@ -1653,7 +1653,7 @@ test('a hidden page asks by the time since the last request, and says that it is
 
 test('an item that opened by itself takes no press at first', () => {
   const nodes = [{}, {}], timers = [];
-  const context = vm.createContext({pageRoute, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, drawDiagram() {},
+  const context = vm.createContext({pageRoute, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
     setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
@@ -2009,4 +2009,55 @@ test('a disconnect leaves the page of a problem as it is, and says that it faile
   const elsewhere = disconnectPage({problem: 'No answer'}, context => { context.location.hash = '#/running'; });
   await elsewhere.press();
   assert.deepEqual(elsewhere.seen, {drawn: 0, said: ['Pocket phone may still have access. No answer']});
+});
+
+const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');
+
+test('a search waits for a pause, never runs twice at once and drops an old answer', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const asked = [], shown = [];
+  const search = searcher(words => new Promise(answer => asked.push({words, answer})), (words, answer) => shown.push([words, answer]));
+  const type = (words, ms = 0) => { search(words); t.mock.timers.tick(ms); };
+  const answer = async at => { asked[at].answer('answer ' + at); await new Promise(setImmediate); };
+
+  type('cu', 299);
+  type('cup', 299);
+  assert.equal(asked.length, 0, 'no search while the person types');
+  t.mock.timers.tick(1);
+  type('cups', 300);
+  type('cups ', 0);
+  assert.deepEqual(asked.map(({words}) => words), ['cup'], 'the next search waits for the one that runs');
+  await answer(0);
+  assert.deepEqual([asked.map(({words}) => words), shown], [['cup', 'cups'], []]);
+  await answer(1);
+  assert.deepEqual(shown, [['cups', 'answer 1']]);
+  type('cups', 300);
+  assert.equal(asked.length, 2, 'the same words are not searched again');
+
+  type('mug', 300);
+  type('mugs');
+  await answer(2);
+  assert.equal(asked.length, 3, 'a person who still types starts no search');
+  t.mock.timers.tick(300);
+  assert.equal(asked[3].words, 'mugs');
+  type('', 300);
+  await answer(3);
+  type('mugs', 300);
+  assert.deepEqual([asked.length, shown.length], [5, 1], 'a closed box drops its search and can ask again');
+});
+
+test('the words of a search are marked in any case', () => {
+  assert.deepEqual(splitAroundWords('Refund a REFUND (50%)', ['refund', '(50%)']), ['', 'Refund', ' a ', 'REFUND', ' ', '(50%)', '']);
+  assert.deepEqual(splitAroundWords('no cups', ['mug']), ['no cups']);
+  assert.deepEqual(splitAroundWords('cups', []), ['cups']);
+});
+
+test('a search says what it did not show', () => {
+  const found = (hits, total, unsearched = 0) => ({hits: Array(hits).fill({}), total, unsearched});
+  assert.deepEqual(hitsNote(found(0, 0), false), ['No document has these words.']);
+  assert.deepEqual(hitsNote(found(4, 4), true), []);
+  assert.deepEqual(hitsNote(found(50, 80), false), []);
+  assert.deepEqual(hitsNote(found(50, 80), true), ['These are the first 50 of 80. Add a word to find the others.']);
+  assert.deepEqual(hitsNote(found(0, 0, 1)), ['No document has these words.', '1 document is larger than 1 MB or only in iCloud, so its text was not searched.']);
+  assert.match(hitsNote(found(1, 1, 3))[0], /^3 documents are .* their text/);
 });

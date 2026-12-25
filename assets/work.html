@@ -64,6 +64,11 @@ textarea::placeholder,#jump input::placeholder{color:var(--faint)}
 #jump{top:16vh;margin:0 auto;width:min(560px,calc(100vw - 24px));max-height:70vh;padding:14px}
 #jump input{width:100%;border:0;outline:0;background:none;color:var(--fg);font:18px/1.4 var(--font);padding:6px 10px 12px}
 #jump .none{padding:4px 10px 12px}
+#jump h2{margin:10px 12px 4px;color:var(--faint);font-size:13px;font-weight:500}
+#jump .all{background:none;color:var(--accent);padding:6px 12px}
+:root{--warn-bg:#fff4d6;--warn-fg:#7a5600}
+@media (prefers-color-scheme: dark){:root{--warn-bg:#3a2f12;--warn-fg:#f1cf7c}}
+mark{background:var(--warn-bg);color:var(--warn-fg);border-radius:4px}
 #toast{position:fixed;z-index:9;bottom:calc(86px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:11px 18px;border-radius:20px;font-weight:600;width:max-content;max-width:90vw}
 .tabs{display:none}
 a{color:var(--accent)}
@@ -252,6 +257,7 @@ __SENPAI_MENU__
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
 __SENPAI_RAIL__
+__SENPAI_FIND__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
@@ -1123,6 +1129,7 @@ addEventListener("message", event => {
       drawing.isDrawn = true;
       heights.set(drawing.source, Math.min(height, 1600));
       frame.style.height = heights.get(drawing.source) + "px";
+      scrollBackToSought();
     }
   }
 });
@@ -1507,6 +1514,7 @@ function showDetail(open, answer, {hash, listBody, moved}) {
   }
   retellAgesWithoutRedraw();
   finish(moved, isNew);
+  showSought(open, app);
 }
 
 function retellAgesWithoutRedraw() {
@@ -1552,10 +1560,14 @@ function draw(host, parts, isNew = false) {
   if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
 }
 
+let searched = null;
+const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (text, answer) => searched?.(text, answer));
+
 function openJump() {
   if (document.getElementById("jump")) return;
+  const hasDocuments = Boolean(document.querySelector(".rail>[data-place=documents]"));
   const words = el("input");
-  words.placeholder = "Work, task, review or words in a sketch";
+  words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");
   words.setAttribute("aria-label", "Jump to");
   const hits = el("div");
   const box = el("dialog", "", words, hits);
@@ -1564,19 +1576,34 @@ function openJump() {
   let found = [];
   let on = 0;
   let asked = 0;
+  let result = null;
+  let isAll = false;
   const show = () => {
-    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]"))) : [];
+    const things = (works ? jumpHits(works, words.value, found, hasDocuments) : []).map(hit => listRow({href: hit.to, title: hit.title, sub: hit.sub}));
+    const text = words.value.trim();
+    const docs = hasDocuments && [...text].length >= SEARCH_CHARS ? documentPart(text, result, isAll, () => {
+      isAll = true;
+      show();
+      hits.querySelectorAll("[data-document]")[HITS_FIRST]?.focus({preventScroll: true});
+    }) : null;
+    const rows = [...things, ...(docs ? docs.rows : [])];
     on = Math.max(0, Math.min(on, rows.length - 1));
-    hits.replaceChildren(...rows.map((hit, i) => {
-      const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});
-      if (i === on) node.setAttribute("aria-current", "true");
-      node.addEventListener("click", () => box.close());
-      return node;
-    }), ...(rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
+    rows[on]?.setAttribute("aria-current", "true");
+    for (const node of rows) node.addEventListener("click", () => box.close());
+    for (const node of docs ? docs.rows : []) node.dataset.document = "";
+    hits.replaceChildren(...(docs && things.length ? [el("h2", "", "Works and tasks")] : []), ...things,
+      ...(docs ? [docs.title, ...docs.rows, ...docs.after] : rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
+  };
+  searched = (text, answer) => {
+    const data = answer ? JSON.parse(answer.body) : {error: "The senpai service did not answer."};
+    result = {words: text, data};
+    show();
   };
   words.addEventListener("input", () => {
     on = 0;
     found = [];
+    isAll = false;
+    if (hasDocuments) search([...words.value.trim()].length >= SEARCH_CHARS ? words.value : "");
     show();
     clearTimeout(asked);
     const text = words.value.trim();
@@ -1593,12 +1620,16 @@ function openJump() {
     if (step) {
       event.preventDefault();
       on += step;
+      words.focus();
       show();
     }
     if (event.key === "Enter" && event.target === words) hits.querySelector("[aria-current]")?.click();
   });
   box.addEventListener("click", event => { if (event.target === box) box.close(); });
-  box.addEventListener("close", () => box.remove());
+  box.addEventListener("close", () => {
+    search("");
+    box.remove();
+  });
   document.body.append(box);
   box.showModal();
   words.focus();
@@ -1618,6 +1649,8 @@ document.addEventListener("keydown", event => {
 });
 
 history.scrollRestoration = "manual";
+for (const type of ["pointerdown", "wheel", "touchstart"]) detail.addEventListener(type, stopScrollingBack, {passive: true});
+document.addEventListener("keydown", stopScrollingBack);
 list.addEventListener("scroll", () => { if (list.dataset.place) scrolls.set(list.dataset.place, list.scrollTop); }, {passive: true});
 detail.addEventListener("scroll", () => { if (shown.pick) scrolls.set(shown.pick, detail.scrollTop); }, {passive: true});
 isWide.addEventListener("change", () => refresh());

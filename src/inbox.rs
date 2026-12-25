@@ -1683,6 +1683,10 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
         (tiny_http::Method::Get, ["api", "documents"]) => work_page::reply_text(request, documents::list(visitor)),
         (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
+        (tiny_http::Method::Get, ["api", "search"]) => {
+            let words = html::query_value(&html::split_target(request.url()).1, "q").unwrap_or_default();
+            work_page::reply_text(request, documents::search(&words, visitor));
+        }
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
                 service.close_page();

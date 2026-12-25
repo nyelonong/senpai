@@ -35,6 +35,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("without_folders_there_are_no_documents", without_folders_there_are_no_documents),
     ("a_document_opens_only_from_a_listed_folder", a_document_opens_only_from_a_listed_folder),
     ("a_config_that_cannot_be_read_opens_no_document", a_config_that_cannot_be_read_opens_no_document),
+    ("a_search_ranks_the_title_before_a_heading_before_the_text", a_search_ranks_the_title_before_a_heading_before_the_text),
+    ("a_search_reads_only_what_a_document_opens", a_search_reads_only_what_a_document_opens),
 ];
 
 struct Page {
@@ -696,6 +698,82 @@ fn a_config_that_cannot_be_read_opens_no_document() {
     assert_eq!(shelf.open("notes/ideas/names.md").status, 500);
     assert!(get(&shelf.page.url).text().contains("data-place=\"documents\""), "the page of the documents shows the error");
     assert_eq!(shelf.page.works()["works"].as_array().unwrap().len(), 1);
+}
+
+fn search(shelf: &Shelf, words: &str) -> Value {
+    let answer = shelf.page.get(&format!("api/search?q={words}"));
+    assert_eq!(answer.status, 200, "{words}: {}", answer.text());
+    answer.json()
+}
+
+fn names(found: &Value) -> Vec<&str> {
+    found["hits"].as_array().unwrap().iter().map(|hit| hit["name"].as_str().unwrap()).collect()
+}
+
+fn a_search_ranks_the_title_before_a_heading_before_the_text() {
+    let shelf = Shelf::new();
+    let top = shelf.top();
+    for (time, name, text) in [
+        (9000, "flow.md", "# Flow\n\nThe **status** of a ReFund comes only from the `bank`, never from the shop, so a late answer changes nothing at all.\n"),
+        (8000, "shell.md", "# Shell\n\n```sh\n# refund\n```\n"),
+        (7000, "steps.md", "# Payments\n\nA refund starts here.\n\n## Refund steps\n"),
+        (2000, "rules.md", "# Refund rules\n\nFrom the bank.\n"),
+        (3000, "refund-log.md", "# Money back\n"),
+        (6000, "cafe.md", "# Menu\n\nUne Crème brûlée.\n"),
+    ] {
+        write(&top.join("notes").join(name), text);
+        change_time(&top.join("notes").join(name), time);
+    }
+    change_time(&top.join("code/shop/docs/refund.md"), 1000);
+
+    let found = search(&shelf, "REFUND");
+    assert_eq!(names(&found), ["refund-log.md", "rules.md", "docs/refund.md", "steps.md", "flow.md", "shell.md"], "{found}");
+    assert_eq!((&found["total"], &found["unsearched"], &found["problems"]), (&json!(6), &json!(0), &json!([])), "{found}");
+    let hit = |at: usize| found["hits"][at].clone();
+    assert_eq!(hit(1), json!({"path": top.join("notes/rules.md"), "folder": "notes", "name": "rules.md", "title": "Refund rules", "changed": 2000, "text": null}));
+    assert_eq!(hit(3)["text"], json!("Refund steps"));
+    assert_eq!(hit(4)["text"], json!("The status of a ReFund comes only from the bank, never from the shop, so a late answer…"));
+    assert_eq!((&hit(2)["folder"], &hit(2)["title"]), (&json!("shop"), &json!(null)), "the file name counts without a title");
+
+    let both = search(&shelf, "bank%20refund");
+    assert_eq!(names(&both), ["flow.md", "rules.md"], "each word must be in the document, and one that only the text has ranks it there: {both}");
+    assert_eq!(both["hits"][1]["text"], json!("From the bank."), "the piece shows the word that the title does not have");
+    assert_eq!(names(&search(&shelf, "CR%C3%88ME%20br%C3%BBl%C3%A9e")), ["cafe.md"]);
+    for words in ["r", "%20r%20", "", "nothing%20like%20this"] {
+        assert_eq!(search(&shelf, words)["total"], json!(0), "{words}");
+    }
+    write(&top.join("notes/long-line.md"), &format!("{} needle {}\n", "cup ".repeat(60), "pot ".repeat(60)));
+    let piece = search(&shelf, "needle")["hits"][0]["text"].as_str().unwrap().to_string();
+    assert!(piece.starts_with("…cup ") && piece.contains(" needle pot ") && piece.ends_with('…') && piece.chars().count() <= 100, "{piece}");
+
+    for at in 0..55 {
+        write(&top.join(format!("notes/many/{at}.md")), "Sell mugs.\n");
+    }
+    let many = search(&shelf, "mugs");
+    assert_eq!((names(&many).len(), &many["total"]), (50, &json!(55)));
+}
+
+fn a_search_reads_only_what_a_document_opens() {
+    use std::os::unix::fs::symlink;
+    let shelf = Shelf::new();
+    let top = shelf.top();
+    for name in ["outside/secret.md", "code/shop/README.md", "notes/.trash/old.md", "notes/build/a.md", "notes/stock.txt", "notes/.hidden.md", "code/shop/.wt/docs/a.md"] {
+        write(&top.join(name), "# Zebra\n");
+    }
+    symlink(top.join("outside/secret.md"), top.join("notes/link.md")).unwrap();
+    symlink(top.join("outside"), top.join("notes/linked")).unwrap();
+    write(&top.join("notes/zebra-long.md"), &"a line of zebras\n".repeat(80_000));
+    let found = search(&shelf, "zebra");
+    assert_eq!((&found["hits"], &found["unsearched"]), (&json!([]), &json!(1)), "{found}");
+    assert_eq!(get(&format!("{}/wrong/api/search?q=zebra", shelf.page.host())).status, 404);
+    assert_eq!(post(&format!("{}api/search?q=zebra", shelf.page.base()), &json!({})).status, 404);
+
+    shelf.page.desk.configure(&format!("folders: [\"{0}/gone\", \"{0}/notes\"]\n", top.display()));
+    assert!(search(&shelf, "names")["problems"][0].as_str().unwrap().contains("/gone"));
+    shelf.page.desk.configure("folders: notes\n");
+    assert_eq!(shelf.page.get("api/search?q=zebra").status, 500);
+    shelf.page.desk.configure("");
+    assert_eq!(shelf.page.get("api/search?q=zebra").status, 404);
 }
 
 fn waiting_questions_are_counted() {
