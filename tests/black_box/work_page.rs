@@ -30,6 +30,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_hidden_page_without_a_notification_gets_a_tab", a_hidden_page_without_a_notification_gets_a_tab),
     ("words_in_a_sketch_are_found", words_in_a_sketch_are_found),
     ("documents_come_from_the_folders_of_the_config", documents_come_from_the_folders_of_the_config),
+    #[cfg(target_os = "macos")]
+    ("a_folder_named_through_the_data_volume_shows_its_documents", a_folder_named_through_the_data_volume_shows_its_documents),
     ("without_folders_there_are_no_documents", without_folders_there_are_no_documents),
     ("a_document_opens_only_from_a_listed_folder", a_document_opens_only_from_a_listed_folder),
     ("a_config_that_cannot_be_read_opens_no_document", a_config_that_cannot_be_read_opens_no_document),
@@ -576,6 +578,20 @@ impl Shelf {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn a_folder_named_through_the_data_volume_shows_its_documents() {
+    let shelf = Shelf::new();
+    let top = std::fs::canonicalize(shelf.top()).unwrap();
+    let on_volume = format!("/System/Volumes/Data{}", top.display());
+    if !Path::new(&on_volume).exists() {
+        return;
+    }
+    shelf.page.desk.configure(&format!("folders: [\"{on_volume}/notes\", \"{on_volume}/code/**/docs\"]\n"));
+    let list = shelf.list();
+    assert_eq!((list["documents"].as_array().unwrap().len(), &list["problems"]), (3, &json!([])), "{list}");
+    assert_eq!(shelf.open("notes/ideas/names.md").status, 200);
+}
+
 fn change_time(path: &Path, seconds: u64) {
     let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
     std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
@@ -585,7 +601,7 @@ fn documents_come_from_the_folders_of_the_config() {
     use std::os::unix::fs::symlink;
     let shelf = Shelf::new();
     let top = shelf.top();
-    for name in ["notes/.trash/old.md", "notes/stock.txt", "code/node_modules/x/docs/a.md", "code/shop/.wt/docs/a.md", "code/shop/docs/build/a.md", "code/shop/README.md", "outside/secret.md"] {
+    for name in ["notes/.trash/old.md", "notes/stock.txt", "code/node_modules/x/docs/a.md", "code/shop/vendor/x/docs/a.md", "notes/vendor/a.md", "code/shop/.wt/docs/a.md", "code/shop/docs/build/a.md", "code/shop/README.md", "outside/secret.md"] {
         write(&top.join(name), "# No\n");
     }
     write(&top.join("code/shop-fix/.git"), "gitdir: /code/shop/.git/worktrees/shop-fix\n");
@@ -620,6 +636,7 @@ fn documents_come_from_the_folders_of_the_config() {
     assert_eq!(list["documents"].as_array().unwrap().len(), 1, "a file under two folders is one document: {list}");
     let problems = list["problems"].as_array().unwrap();
     assert!(problems[0].as_str().unwrap().contains("/gone") && problems[1].as_str().unwrap().contains("code/**/dcos"), "{list}");
+    assert!(problems[1].as_str().unwrap().contains("worktrees of Git are left out"), "{list}");
 }
 
 fn without_folders_there_are_no_documents() {
@@ -658,6 +675,7 @@ fn a_document_opens_only_from_a_listed_folder() {
         assert!(refused.status == 404 && !refused.text().contains("Secret"), "{name}: {} {}", refused.status, refused.text());
     }
     assert_eq!(shelf.open("notes/long.md").status, 413);
+    shelf.page.desk.configure(&format!("folders: [\"{0}/notes/pipe.md\", \"{0}/notes\", \"{0}/code/**/docs\"]\n", top.display()));
     assert_eq!(shelf.open("notes/50%25%20off%20%C3%A9.md").json()["name"], json!("50% off é.md"));
     assert_eq!(shelf.open("notes/names.md").json()["name"], json!("ideas/names.md"), "a link inside the folder opens its file");
     shelf.list();

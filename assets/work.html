@@ -1130,16 +1130,17 @@ async function scanPrograms() {
 }
 
 const isMarkdown = name => /\.(md|markdown)$/i.test(name);
+const isStale = answer => Date.now() - answer.at >= SCAN_SECONDS * 1000;
 let read = {};
 const lookAgain = () => {
   read = {};
-  if (documents && Date.now() - documents.at > SCAN_SECONDS * 1000) wantsDocuments = true;
+  if (documents && isStale(documents)) wantsDocuments = true;
 };
 
 async function readOnce(view, path) {
-  if (read.view === view) return read.answer;
+  if (read.view === view && (read.answer.status === 200 || !isStale(read))) return read.answer;
   const answer = await ask(path);
-  if (answer.status !== 401 && answer.status !== 503) read = {view, answer};
+  if (answer.status !== 401 && answer.status !== 503) read = {view, answer, at: Date.now()};
   return answer;
 }
 
@@ -1209,6 +1210,7 @@ async function load(hash, isOld) {
   if (isScan) needsScan = false;
   if (moved) read = {};
   if (here.place !== "documents") wantsDocuments = true;
+  if (documents?.error && isStale(documents)) wantsDocuments = true;
   const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
   const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null]);
   if (isOld()) {
@@ -1247,16 +1249,22 @@ async function load(hash, isOld) {
   const answer = await detailOf(open);
   if (isOld()) return;
   showDetail(open, answer, {hash, listBody, moved});
-  if (isListOpened) await readDocuments(isOld);
+  if (isListOpened) readDocuments();
 }
 
-async function readDocuments(isOld) {
-  const {status, body} = await ask("documents");
-  if (isOld()) return;
-  const answer = JSON.parse(body);
+let isReadingDocuments = false;
+
+async function readDocuments() {
+  if (isReadingDocuments) return;
+  isReadingDocuments = true;
+  const answer = await ask("documents").catch(() => null);
+  isReadingDocuments = false;
+  if (route().place !== "documents") return;
+  if (!answer) return showNotice(stopped);
+  const data = JSON.parse(answer.body);
   const isFirstList = !documents;
   wantsDocuments = false;
-  documents = {at: Date.now(), list: answer, error: status === 200 ? "" : answer.error};
+  documents = {at: Date.now(), list: data, error: answer.status === 200 ? "" : data.error};
   await refresh();
   if (isFirstList && route().document) reveal(list.querySelector("[aria-current]"));
 }

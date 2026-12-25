@@ -515,7 +515,8 @@ it opens in a new tab.
 - Of a sketch longer than 60 lines, the page shows the diagrams first and folds the
   text.
 - An attached Markdown file up to 1 MB opens on the page like a sketch, with its tables and diagrams.
-  The page reads it when you open it and when you come back to the tab, not every 3 seconds.
+  The page reads it when you open it and when you come back to the tab, not every 3 seconds. While
+  the page shows an error in its place, it asks again every 30 seconds.
 - Each attached file has an address that stays the same while the page has one, such as
   `http://senpai.localhost:7367/#shop-checkout/1/plan.md`: the id of the work, the number of the
   task and the name of the file.
@@ -546,14 +547,17 @@ folders:
   you sign in. At an address with a token, the link works until the service stops.
 - `**` can stand once in a path, with a folder name after it. `folders` is only for the global config,
   and an older senpai refuses a config that has it.
-- senpai leaves out links to other places, names that start with a dot, `node_modules`, `worktrees`,
-  linked worktrees of Git, and `target`, `build`, `dist`, `DerivedData`, `Pods`, `__pycache__` and `venv`.
+- senpai leaves out links to other places, names that start with a dot, `node_modules`, `vendor`,
+  `worktrees`, linked worktrees of Git, and `target`, `build`, `dist`, `DerivedData`, `Pods`, `__pycache__` and `venv`.
+- On macOS, the list shows the file name of a document that is only in iCloud, because reading its
+  title would download it. Opening the document downloads it.
 - The check is on the file that senpai opened: only a regular Markdown file in a listed folder, up to
   1 MB. An address outside the folders gives the same answer as a missing file.
 - A phone that you added reads the same documents. A document with text that looks like a key is not
   sent to it, and the page says so.
 - There is no index and nothing runs in the background. The list is read when you open it, and again
-  when you come back to the tab after 30 seconds. senpai remembers for 10 minutes which folders match
+  when you come back to the tab after 30 seconds. While the page shows an error for the list or a
+  document, it asks again every 30 seconds. senpai remembers for 10 minutes which folders match
   `**`, so a new one can be missing from the list for that long. Its documents open by their address at once.
 
 ### The agents that run now

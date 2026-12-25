@@ -1435,6 +1435,75 @@ test('the list of documents is read when it opens, not again and again', async (
   assert.deepEqual(await visit(narrow, '#/documents'), ['/api/documents']);
 });
 
+test('one reading of the documents serves each address that a person opens meanwhile', async () => {
+  const page = rememberShown(fakeShopPage('#/documents'));
+  let now = 1e12;
+  page.context.Date = {now: () => now};
+  const lists = [];
+  const look = async hash => {
+    page.context.location.hash = hash;
+    page.context.refresh();
+    while (page.asked.some(({address}) => address !== '/api/documents')) {
+      page.asked.splice(0).forEach(request => {
+        if (request.address === '/api/documents') lists.push(request);
+        else request.answer(request.address.includes('works') ? shopData : {text: '# A'});
+      });
+      await page.settle();
+    }
+    lists.push(...page.asked.splice(0));
+  };
+  await look('#/documents');
+  await look('#/documents/a.md');
+  now += 40000;
+  page.run('lookAgain()');
+  await look('#/documents/a.md');
+  await look('#/running');
+  await look('#/documents');
+  assert.equal(lists.length, 1);
+  assert.equal(page.run('isLoading'), false, 'the page goes on while the folders are read');
+  lists[0].answer({folders: [], documents: [], problems: ['slow']});
+  await page.settle();
+  assert.deepEqual(plain(page.run('documents.list.problems')), ['slow']);
+  await look('#/documents');
+  assert.equal(lists.length, 1);
+
+  await look('#shop');
+  await look('#/documents');
+  assert.equal(lists.length, 2);
+  lists[1].lost();
+  await page.settle();
+  assert.equal(page.context.offline.hidden, false, 'a lost answer is said');
+  await look('#/documents');
+  assert.equal(lists.length, 3, 'and asked again');
+});
+
+test('an error of a file or of the list heals while a person looks at it', async () => {
+  const page = rememberShown(fakeShopPage('#/documents/a.md'));
+  let now = 1e12, status = 500;
+  page.context.Date = {now: () => now};
+  const after = async seconds => {
+    now += seconds * 1000;
+    page.context.refresh();
+    const asked = [];
+    while (page.asked.length) {
+      page.asked.splice(0).forEach(({address, answer}) => {
+        if (address.includes('works')) return answer(shopData);
+        asked.push(address);
+        answer(status === 200 ? {documents: []} : {error: 'broken config'}, status);
+      });
+      await page.settle();
+    }
+    return asked.sort();
+  };
+  const both = ['/api/documents', '/api/documents/a.md'];
+  assert.deepEqual(await after(0), both);
+  assert.deepEqual(await after(3), []);
+  status = 200;
+  assert.deepEqual(await after(30), both);
+  assert.equal(page.run('documents.error'), '');
+  assert.deepEqual(await after(60), [], 'a good answer stays');
+});
+
 test('documents are grouped by their last change, and the oldest wait behind a button', () => {
   const page = pageOf('work.html');
   const part = name => page.match(new RegExp('(function|const) ' + name + '\\b[\\s\\S]*?\\n[}\\]];?\\n'))[0];

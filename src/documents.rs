@@ -15,7 +15,7 @@ use crate::work::{failed, Outcome};
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
-const SKIPPED: [&str; 9] = ["node_modules", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
+const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
 const TITLE_BYTES: u64 = 4096;
 const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or the config does not list its folder.";
@@ -39,7 +39,7 @@ fn home_of(folders: &[DocumentFolder], path: &Path) -> Option<PathBuf> {
         return None;
     }
     folders.iter().find_map(|folder| {
-        let base = fs::canonicalize(&folder.base).ok()?;
+        let base = real_base(folder).ok()?;
         let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
         let below: Vec<&OsStr> = folder.below.iter().collect();
         let is_clear = |dirs: &[&OsStr]| !dirs.iter().any(|name| is_skipped(name));
@@ -63,6 +63,25 @@ fn path_of(file: &fs::File) -> Option<PathBuf> {
 fn path_of(file: &fs::File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+/// macOS has two real paths for one folder, such as `/Users` and
+/// `/System/Volumes/Data/Users`, and an open file names only one of them.
+fn real_base(folder: &DocumentFolder) -> std::io::Result<PathBuf> {
+    let base = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(&folder.base)?;
+    path_of(&base).ok_or_else(Error::last_os_error)
+}
+
+#[cfg(target_os = "macos")]
+fn is_only_in_cloud(about: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    about.st_flags() & SF_DATALESS != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_only_in_cloud(_: &fs::Metadata) -> bool {
+    false
 }
 
 /// A part of the checked `path` can become a link before it is opened, so the
@@ -123,7 +142,7 @@ fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> 
 }
 
 fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
-    let base = fs::canonicalize(&folder.base).map_err(|e| failed("read", &folder.base, &e))?;
+    let base = real_base(folder).map_err(|e| failed("read", &folder.base, &e))?;
     let Some(first) = folder.below.iter().next() else { return Ok(vec![base]) };
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
@@ -139,7 +158,7 @@ fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
     });
     searched.map_err(|e| failed("read", &base, &e))?;
     if homes.is_empty() {
-        return Err(format!("no folder matches {}/**/{}", folder.base.display(), folder.below.display()));
+        return Err(format!("no folder matches {}/**/{}; linked worktrees of Git are left out", folder.base.display(), folder.below.display()));
     }
     homes.sort();
     found.push((folder.clone(), Instant::now(), homes.clone()));
@@ -170,7 +189,10 @@ fn title_in(start: &str) -> Option<String> {
 fn look_at(path: PathBuf, home: &Path, visitor: Visitor) -> Option<Document> {
     let (file, about) = open_real(&path)?;
     let mut start = Vec::new();
-    file.take(TITLE_BYTES).read_to_end(&mut start).ok()?;
+    // The first read of a file that is only in iCloud downloads all of it.
+    if !is_only_in_cloud(&about) {
+        file.take(TITLE_BYTES).read_to_end(&mut start).ok()?;
+    }
     let title = title_in(&String::from_utf8_lossy(&start)).filter(|title| visitor == Visitor::Computer || !keys::has_key(title));
     Some(Document { path, home: home.to_path_buf(), title, changed: seconds_since_1970(&about).unwrap_or(0) })
 }
