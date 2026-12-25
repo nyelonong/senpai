@@ -82,7 +82,7 @@ impl Desk {
         write(&self.tmp.path().join("config.yaml"), text);
     }
 
-    fn work(&self, id: &str) -> Value {
+    pub fn work(&self, id: &str) -> Value {
         let list = self.ok(&["work", "list", "--json"]);
         list["works"].as_array().unwrap().iter().find(|w| w["id"] == json!(id)).unwrap_or_else(|| panic!("work {id}: {list}")).clone()
     }
@@ -93,7 +93,7 @@ impl Desk {
         done.json()
     }
 
-    fn refused(&self, args: &[&str], reason: &str) {
+    pub fn refused(&self, args: &[&str], reason: &str) {
         let before = self.snapshot();
         let done = run(&mut self.command(args));
         assert_eq!(done.code, EXIT_ERROR, "{args:?}: {done:?}");
@@ -102,7 +102,7 @@ impl Desk {
         assert_eq!(self.snapshot(), before, "{args:?} changed the history");
     }
 
-    fn snapshot(&self) -> (String, String) {
+    pub fn snapshot(&self) -> (String, String) {
         (git(&self.root(), &["rev-list", "--count", "HEAD"]), git(&self.root(), &["status", "--porcelain"]))
     }
 
