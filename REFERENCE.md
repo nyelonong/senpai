@@ -523,8 +523,8 @@ of a small screen:
   phone it opens from **Jump to**.
 - **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
   fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
-- **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
-  its sketch.
+- **Jump to** finds a work, a task, a review or a question by its name, a task also by the words in
+  its sketch, and [a document by the words in it](#documents).
 
 A question is answered on the page. Then the next item opens on a wide screen, and on a phone you are
 back at the list. An item that opened by itself takes no press for the first 0.7 seconds, so a double
@@ -578,6 +578,14 @@ folders:
 - The list has the last changed document first. What did not change this week is in folded groups. A
   document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
   senpai never changes a document.
+- **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
+  all the words, in any case, in its file name or text. First come those with all the words in the
+  title or file name, then those where a heading has the rest, then the others, each group with the
+  last changed first. A hit opens at the first place with the words. Jump to shows 4 hits, and up to
+  50 when you ask for all.
+- A search reads the documents that the list shows. It leaves out a document larger than 1 MB,
+  finds one that is only in iCloud by its file name alone, and says how many it did not read. On a
+  phone, a document with text that looks like a key gives no hit.
 - A document has an address that ends with its full path, such as
   `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. It also opens after
   you sign in. At an address with a token, the link works until the service stops.
@@ -591,7 +599,8 @@ folders:
   1 MB. An address outside the folders gives the same answer as a missing file.
 - A phone that you added reads the same documents. A document with text that looks like a key is not
   sent to it, and the page says so.
-- There is no index and nothing runs in the background. The list is read when you open it, and again
+- There is no index and nothing runs in the background. A search reads the files when you search.
+  The list is read when you open it, and again
   when you come back to the tab after 30 seconds. While the page shows an error for the list or a
   document, it asks again every 30 seconds. senpai remembers for 10 minutes which folders match
   `**`, so a new one can be missing from the list for that long. Its documents open by their address at once.
