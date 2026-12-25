@@ -60,7 +60,9 @@ A plain `git commit` still passes, unless you set `guard.require_review: true` i
 Measured on a Mac with an Apple M5 and 24 GB, macOS 27.2, with the files already in the disk cache.
 
 A [model of the approval rule](proofs/README.md) was checked: within its bounds, no order of events
-ends in a commit of content that was not approved. This proves the model, not the Rust code.
+ends in a commit of content that was not approved. That is about the model. Of the Rust code, the
+function that allows or refuses a commit is [proven too](proofs/README.md#what-is-proven-about-the-code),
+for commits with at most 3 parents. The rest is tested.
 
 ## 詳しく More
 
