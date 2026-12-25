@@ -37,6 +37,7 @@ const lock = (() => {
       document.title = "senpai";
       box.showModal();
     }
+    if (!isShut()) leftAt = 0;
     if (!isShut() && box.open) {
       document.title = hiddenTitle;
       box.close();
@@ -135,6 +136,8 @@ const lock = (() => {
     if (answer?.status === 423 && sent === key) shut();
   }
 
+  const opened = () => new Promise(go => isShut() ? readers.push(go) : go());
+
   async function read(url, limit) {
     if (isShut()) return (await readWhenOpen(url, limit)).clone();
     const sent = key;
@@ -147,7 +150,7 @@ const lock = (() => {
   }
 
   function readWhenOpen(url, limit) {
-    if (!waiting.has(url)) waiting.set(url, new Promise(go => readers.push(go)).then(() => {
+    if (!waiting.has(url)) waiting.set(url, opened().then(() => {
       waiting.delete(url);
       return read(url, limit);
     }));
@@ -163,5 +166,5 @@ const lock = (() => {
   setInterval(report, REPORT_MS);
   if (document.hidden) change("covered");
   else comeBack();
-  return {isShut, shut, header, read};
+  return {isShut, shut, header, read, opened};
 })();

@@ -1209,7 +1209,7 @@ function phoneLock({saved = {}, answers = () => ({status: 200, json: async () =>
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
   const see = async hidden => { document.hidden = hidden; fire('visibilitychange'); await settle(); };
   const count = url => calls.filter(call => call.url === url).length;
-  return {lock: context.lock, NotSent: context.NotSent, document, nodes, calls, timers, clock, store, root, settle, see, count, focus: () => { focused = true; fire('focus'); return settle(); }};
+  return {lock: context.lock, NotSent: context.NotSent, document, nodes, calls, timers, clock, store, root, settle, see, count, fire, focus: () => { focused = true; fire('focus'); return settle(); }};
 }
 
 test('a phone asks when it opens, and the page waits for the answer', async () => {
@@ -1241,6 +1241,36 @@ test('a phone is not asked again within 5 minutes, and is after them', async () 
   phone.clock.now -= 60000;
   await phone.see(false);
   assert.equal(phone.count('/phone/unlock'), 3, 'a clock that was set back gives no more time');
+});
+
+test('a page that just opened stays open when the browser reports the return twice', async () => {
+  const phone = phoneLock();
+  await phone.settle();
+  await phone.see(true);
+  phone.clock.now += 6 * 60000;
+  await phone.see(false);
+  assert.equal(phone.count('/phone/unlock'), 2);
+  phone.fire('pageshow', {persisted: true});
+  await phone.settle();
+  assert.deepEqual([phone.lock.isShut(), phone.count('/phone/unlock')], [false, 2]);
+});
+
+test('a message that comes behind the lock waits for it, and then has its full time', async () => {
+  let confirm;
+  const phone = phoneLock({sign: () => new Promise(done => { confirm = done; })});
+  const shown = [], timers = [];
+  const page = pageOf('work.html');
+  const context = vm.createContext({isLocked: () => phone.lock.isShut(), lock: phone.lock, setTimeout: (_, wait) => timers.push(wait),
+    el: (_, __, text) => ({text, setAttribute() {}}), document: {getElementById: () => null, body: {append: node => shown.push(node.text)}}});
+  vm.runInContext(page.slice(page.indexOf('function toast(')).match(/^[\s\S]*?\n\}/)[0], context);
+  context.toast('Approved.');
+  await phone.settle();
+  assert.deepEqual([shown, timers], [[], []]);
+  confirm('proof');
+  await phone.settle();
+  assert.deepEqual([shown, timers], [['Approved.'], [2600]]);
+  context.toast('Path copied.');
+  assert.deepEqual(shown, ['Approved.', 'Path copied.'], 'an open page says it at once');
 });
 
 test('a phone that cannot store anything is asked again after 5 minutes too', async () => {

@@ -656,6 +656,7 @@ function fileInside(file) {
 }
 
 function toast(text) {
+  if (isLocked()) return void lock.opened().then(() => toast(text));
   document.getElementById("toast")?.remove();
   const node = el("div", "", text);
   node.id = "toast";

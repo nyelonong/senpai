@@ -1558,15 +1558,16 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             _ => {}
         }
     }
-    let key = address::header(&request, UNLOCKED_HEADER).unwrap_or_default();
-    if !service.lock().phone_keys.is_open(phone.id(), key, Moment::now()) {
+    if !is_unlocked(service, phone, &request) {
         return html::fail(request, 423, LOCKED);
     }
     service.visits.note(&request, phone);
     if !is_get {
         return act_from_phone(service, request, &path, &parts);
     }
-    let Some(request) = serve_outcome(service, request, &parts) else { return };
+    if let [token, "api", "outcome"] = parts[..] {
+        return serve_outcome_to_phone(service, request, token);
+    }
     if let Some(session) = service.session(first) {
         return html::handle(&session, request, true, visitor);
     }
@@ -1580,6 +1581,22 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         return service.visits.serve_list(request, Some(phone.id()));
     }
     serve_pages(service, request, parts, "/", visitor);
+}
+
+fn is_unlocked(service: &Service, phone: &phone::Phone, request: &tiny_http::Request) -> bool {
+    let key = address::header(request, UNLOCKED_HEADER).unwrap_or_default();
+    service.lock().phone_keys.is_open(phone.id(), key, Moment::now())
+}
+
+/// The outcome can take 30 seconds, and the phone can lose its access meanwhile.
+fn serve_outcome_to_phone(service: &Service, request: tiny_http::Request, token: &str) {
+    let outcome = service.outcomes.wait(token);
+    let phones = phone::Phones::for_request(&request);
+    match phones.as_ref().and_then(|phones| phones.signed_in(&request)) {
+        None => html::fail(request, 401, phone::NOT_ADDED),
+        Some(phone) if !is_unlocked(service, phone, &request) => html::fail(request, 423, LOCKED),
+        Some(_) => html::respond_json(request, outcome),
+    }
 }
 
 fn serve_challenge(service: &Service, request: tiny_http::Request, phone: &phone::Phone) {

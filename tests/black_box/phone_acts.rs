@@ -13,6 +13,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_signature_works_once_and_only_for_its_phone", a_signature_works_once_and_only_for_its_phone),
     ("a_removed_phone_cannot_act", a_removed_phone_cannot_act),
     ("a_phone_removed_while_it_sends_cannot_act", a_phone_removed_while_it_sends_cannot_act),
+    ("a_phone_removed_while_it_waits_for_the_outcome_gets_none", a_phone_removed_while_it_waits_for_the_outcome_gets_none),
     ("a_phone_removed_while_it_adds_face_id_gets_none", a_phone_removed_while_it_adds_face_id_gets_none),
     ("an_approval_of_a_changed_document_does_not_count", an_approval_of_a_changed_document_does_not_count),
     ("face_id_is_added_only_with_a_code", face_id_is_added_only_with_a_code),
@@ -259,6 +260,20 @@ fn a_phone_removed_while_it_sends_cannot_act() {
     assert_eq!(answer.status, 401, "{}", answer.text());
     still_waits(&mut review);
     stop(review);
+}
+
+fn a_phone_removed_while_it_waits_for_the_outcome_gets_none() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "lost", 7);
+    let (review, path, _) = waiting_review(&phones);
+    let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie)];
+    let answer = phones.call_slowly(&headers, "GET", &format!("{path}api/outcome"), "", || {
+        remove_during_the_request(&phones, "lost");
+        let computer = &phones.service;
+        assert_eq!(computer.call("POST", &computer.host(), &format!("{path}api/doc-decision"), None, &[], APPROVE).status, 204);
+    });
+    assert_eq!(answer.status, 401, "{}", answer.text());
+    assert_eq!(finish(review, 15).code, EXIT_OK);
 }
 
 fn a_phone_removed_while_it_adds_face_id_gets_none() {
