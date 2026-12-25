@@ -820,10 +820,6 @@ fn a_wrong_agent_check_is_refused() {
     assert!(!git_common_dir(&checked.case.root).join(RECORD).exists());
 }
 
-// ---------------------------------------------------------------------------
-// RequestValidationTests
-// ---------------------------------------------------------------------------
-
 fn a_request_that_breaks_a_rule_is_rejected() {
     let case = Case::new();
     let root = case.root_str();

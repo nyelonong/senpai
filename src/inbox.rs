@@ -661,10 +661,6 @@ fn open_rex_page(block: &str, url: &str) -> std::result::Result<Shown, String> {
     Ok(shown)
 }
 
-/// Shows a new item where `surface` says. `page` is the web page to show:
-/// the review page, or the inbox for a question. Anything that fails falls
-/// back to the browser when it is allowed. Returns the pane to close once the
-/// item is done.
 fn present(surface: Surface, browser: bool, page: &str, inbox: &str, producer: &str) -> Option<Shown> {
     let (place, opened) = match surface {
         Surface::Rex(block) => ("Rex", block.ok_or("REX_BLOCK is not set".into()).and_then(|block| open_rex_page(&block, page))),

@@ -340,7 +340,6 @@ impl Case {
         (process, inbox, item)
     }
 
-    /// One request on the inbox socket.
     fn call(&self, message: Value) -> Value {
         socket_call(&self.home, message)
     }
@@ -1341,8 +1340,6 @@ fn question_usage_errors() {
     }
     assert!(!case.home.exists(), "usage errors start no service");
 }
-
-// -- panes in Rex and Tern ---------------------------------------------------
 
 fn explicit_rex_block_opens_document_review_without_rex_env() {
     let mut case = Case::new();
