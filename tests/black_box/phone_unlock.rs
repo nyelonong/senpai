@@ -189,14 +189,14 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/api/search", "/api/task-answer", "/inbox/api/task-answer"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/task-answer", "/inbox/api/task-answer"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();
     found.dedup();
     let starts = ["".to_string(), "/inbox".into(), format!("/{review_token}"), format!("/{file_token}"), "/no-such-token".into()];
     let mut all: Vec<String> = starts.iter().flat_map(|start| found.iter().map(move |path| format!("{start}{path}"))).collect();
-    all.extend([file.clone(), "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), format!("{path}api/closing?page=1"), "/new-page/of/tomorrow".into()]);
+    all.extend([file.clone(), "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), format!("{path}api/closing?page=1"), format!("{path}api/outcome"), "/new-page/of/tomorrow".into()]);
 
     let titles = ["Blue shelf", "By card", "Sell cups", "Build with AI", "cups.html\"", "approve the plan", key.as_str()];
     let mut refused = 0;

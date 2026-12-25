@@ -922,6 +922,105 @@ test('a decision ends the review in the other tabs', () => {
   assert.equal(kept.size, 0);
 });
 
+async function decide(decision, {hasMenu = true, post = {ok: true}, outcome = null, comments = [], clipboard = [], readyFor = null} = {}) {
+  const node = () => ({textContent: '', hidden: true, value: ''});
+  const ui = Object.fromEntries(['review-comment', 'overlay', 'overlay-title', 'overlay-more', 'overlay-comments', 'overlay-copy'].map(id => [id, node()]));
+  const kept = new Map(), said = [], calls = [];
+  const context = {el: id => ui[id], state: {threads: comments, submitted: false}, boot: {url: '/one/', decisionUrl: 'api/decision'}, PHONE: false, OUTCOME_MS: 1000, navigator: {clipboard: {writeText: async text => { if (!clipboard) throw new Error('blocked'); clipboard.push(text); }}}, getSelection: () => ({selectAllChildren: node => calls.push(node)}), AbortSignal,
+    NotSent: class NotSent extends Error {}, rail: hasMenu, dropDraft() {}, say: text => said.push(text), postAction: async () => post,
+    sessionStorage: {setItem: (key, value) => kept.set(key, value)}, window: {close: () => calls.push('close')}, location: {replace: to => calls.push(to)},
+    fetch: async url => {
+      calls.push(url);
+      if (readyFor) readyFor(ui, kept);
+      if (outcome instanceof Error) throw outcome;
+      return {ok: outcome !== null, json: async () => outcome};
+    }};
+  vm.createContext(context);
+  const words = pageSource.slice(pageSource.indexOf('const DECISION_WORDS = {'), pageSource.indexOf('async function followDecision'));
+  vm.runInContext(words + ['showOverlay', 'leave', 'keepComments', 'threadLocation'].map(pageFunction).concat(['askOutcome', 'followDecision', 'sendDecision'].map(name => 'async ' + pageFunction(name))).join('\n'), context);
+  await context.sendDecision(decision);
+  return {title: ui['overlay-title'].textContent, more: ui['overlay-more'].textContent, isShown: !ui.overlay.hidden, toast: kept.get('senpai-said'), calls, said, ui};
+}
+
+test('the page says Approved only when the client has recorded it', async () => {
+  let before = '';
+  const good = await decide('approve', {outcome: {state: 'recorded'}, readyFor: (ui, kept) => { before = ui['overlay-title'].textContent + kept.size; }});
+  assert.equal(before, 'Approval sent0');
+  assert.equal(good.toast, 'Approved.');
+  assert.deepEqual(good.calls, ['/one/api/outcome', 'close', '/']);
+  const alone = await decide('approve', {outcome: {state: 'recorded'}, hasMenu: false});
+  assert.match(alone.title, /^Approved\./);
+  assert.deepEqual(alone.calls, ['/one/api/outcome', 'close']);
+});
+
+test('a refused approval stays on the page with its reason', async () => {
+  const page = await decide('approve', {outcome: {state: 'refused', reason: 'The code changed while the review was open.'}});
+  assert.equal(page.title, 'Not approved');
+  assert.match(page.more, /^The code changed while the review was open\. .*new review/);
+  assert.ok(page.isShown && !page.toast);
+  assert.deepEqual(page.calls, ['/one/api/outcome']);
+});
+
+test('an approval without an answer is not called approved', async () => {
+  for (const outcome of [{state: 'unknown'}, {}, null, new Error('gone')]) {
+    const page = await decide('approve', {outcome});
+    assert.equal(page.title, 'Approval sent, not confirmed');
+    assert.match(page.more, /Ask your agent/);
+    assert.ok(page.isShown && !page.toast);
+    assert.deepEqual(page.calls, ['/one/api/outcome']);
+  }
+});
+
+test('a cancelled review and a refused decision need no second answer', async () => {
+  assert.deepEqual((({toast, calls}) => [toast, calls])(await decide('cancelled')), ['Review cancelled.', ['close', '/']]);
+  const refused = await decide('approve', {post: {ok: false, status: 409, statusText: '', json: async () => ({error: 'too late'})}});
+  assert.deepEqual([refused.said, refused.calls, refused.isShown], [['too late'], [], false]);
+});
+
+const twoComments = [
+  {text: 'Sell mugs instead', target: {scope: 'line', path: 'cart.txt', side: 'new', start_line: 2, end_line: 3}},
+  {text: 'Too many plates', target: {scope: 'review'}},
+];
+const copied = 'cart.txt:2-3 (new)\nSell mugs instead\n\nwhole review\nToo many plates';
+
+test('the page says Changes requested only when the client has recorded it', async () => {
+  let before = '';
+  const good = await decide('request-changes', {outcome: {state: 'recorded'}, comments: twoComments, readyFor: (ui, kept) => { before = ui['overlay-title'].textContent + kept.size; }});
+  assert.equal(before, 'Request sent0');
+  assert.equal(good.toast, 'Changes requested.');
+  assert.deepEqual(good.calls, ['/one/api/outcome', 'close', '/']);
+  assert.ok(good.ui['overlay-comments'].hidden && good.ui['overlay-copy'].hidden);
+});
+
+test('a request that failed or got no answer keeps the comments to copy', async () => {
+  const refused = {state: 'refused', reason: 'The approval ledger could not be written.'};
+  for (const [outcome, title, more] of [[refused, 'Request failed', /^The approval ledger could not be written\. /], [{state: 'unknown'}, 'Request sent, not confirmed', /cannot tell/], [new Error('gone'), 'Request sent, not confirmed', /cannot tell/]]) {
+    const clipboard = [];
+    const page = await decide('request-changes', {outcome, comments: twoComments, clipboard});
+    assert.equal(page.title, title);
+    assert.match(page.more, more);
+    assert.ok(page.isShown && !page.toast);
+    assert.deepEqual(page.calls, ['/one/api/outcome']);
+    assert.ok(!page.ui['overlay-comments'].hidden && !page.ui['overlay-copy'].hidden);
+    assert.equal(page.ui['overlay-comments'].textContent, copied);
+    await page.ui['overlay-copy'].onclick();
+    assert.deepEqual([clipboard, page.ui['overlay-copy'].textContent], [[copied], 'Copied']);
+  }
+  const blocked = await decide('request-changes', {outcome: refused, comments: twoComments, clipboard: null});
+  await blocked.ui['overlay-copy'].onclick();
+  assert.match(blocked.ui['overlay-copy'].textContent, /^Not copied\./);
+  assert.equal(blocked.calls.at(-1), blocked.ui['overlay-comments']);
+});
+
+test('a phone asks for the outcome with its key, and waits for it behind the lock', async () => {
+  const asked = [];
+  const context = vm.createContext({PHONE: true, OUTCOME_MS: 1000, boot: {url: '/one/'}, AbortSignal, fetch: async () => ({ok: false, status: 423}),
+    lock: {read: async (url, limit) => { asked.push([url, limit]); return {ok: true, json: async () => ({state: 'recorded'})}; }}});
+  vm.runInContext('async ' + pageFunction('askOutcome'), context);
+  assert.deepEqual(plain(await context.askOutcome()), {state: 'recorded'});
+  assert.deepEqual(asked, [['/one/api/outcome', 1000]]);
+});
+
 test('without the menu a draft stays in its tab', () => {
   const kept = new Map();
   const {context, calls} = draftPage(kept, {hasMenu: false});
@@ -1088,7 +1187,7 @@ test('a phone says that Face ID is maybe on when no answer comes back', async ()
   assert.equal(nodes['turn-on'].textContent, 'Open senpai');
 });
 
-function phoneLock({saved = {}, answers = () => ({status: 200, json: async () => ({key: 'fresh'})}), focused = true, sign = async () => 'proof', isStorageFull = false} = {}) {
+function phoneLock({saved = {}, answers = () => ({status: 200, json: async () => ({key: 'fresh'})}), focused = true, sign = async () => 'proof', isStorageFull = false, limits = []} = {}) {
   const nodes = {}, listeners = {}, timers = [], calls = [], store = new Map(Object.entries(saved));
   const clock = {now: 1800000000000};
   const listen = (name, run) => { (listeners[name] ||= []).push(run); };
@@ -1096,7 +1195,7 @@ function phoneLock({saved = {}, answers = () => ({status: 200, json: async () =>
   const root = {shut: true, toggleAttribute: (_, on) => { root.shut = on; }};
   const document = {title: 'Fix the shop', hidden: false, hasFocus: () => focused, documentElement: root, addEventListener: listen,
     getElementById: id => nodes[id] ??= Object.assign(fakeNode(id, '', []), {classList: {toggle: (name, on) => { nodes[id][name] = on; }}})};
-  const context = vm.createContext({document, URL, Promise, Date: {now: () => clock.now}, addEventListener: listen,
+  const context = vm.createContext({document, URL, Promise, AbortSignal: {timeout: limit => { limits.push(limit); }}, Date: {now: () => clock.now}, addEventListener: listen,
     setInterval: (run, every) => timers.push({run, every}), location: {hash: '#shop/1', reload: () => calls.push({url: 'reload'})},
     sessionStorage: {getItem: name => store.get(name) ?? null, setItem: (name, value) => { if (isStorageFull) throw new Error('full'); store.set(name, String(value)); }, removeItem: name => store.delete(name)},
     sign, NotSent: class NotSent extends Error { constructor(message, status) { super(message); this.status = status; } },
@@ -1168,6 +1267,18 @@ test('a locked page asks once for what many readers wait for', async () => {
   assert.deepEqual([phone.count('api/works'), phone.count('api/phones')], [1, 1]);
   await phone.lock.read('api/works');
   assert.equal(phone.count('api/works'), 2, 'an open page asks each time');
+});
+
+test('the time limit of a read starts when the lock opens', async () => {
+  let confirm;
+  const limits = [];
+  const phone = phoneLock({sign: () => new Promise(done => { confirm = done; }), limits});
+  const reading = phone.lock.read('/one/api/outcome', 1000);
+  await phone.settle();
+  assert.deepEqual(limits, []);
+  confirm('proof');
+  await reading;
+  assert.deepEqual(limits, [1000]);
 });
 
 test('only a page in front reports, and reading long does not lock it', async () => {

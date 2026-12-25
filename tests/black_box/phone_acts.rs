@@ -278,6 +278,9 @@ fn an_approval_of_a_changed_document_does_not_count() {
     assert_eq!(phones.get(&phone.cookie, &format!("{path}api/doc")).status, 200);
     write(&phones.service.desk.tmp.path().join("plan.md"), "# Plan\n\nSell the shop.\n");
     assert_eq!(phone.act(&phones, &format!("{path}api/doc-decision"), APPROVE).status, 204);
+    let answer = phones.get(&phone.cookie, &format!("{path}api/outcome"));
+    assert_eq!(answer.json(), json!({"state": "refused", "reason": "The document changed while the review was open."}));
+    assert_eq!(phones.get("", &format!("{path}api/outcome")).status, 401);
     let done = finish(review, 15);
     assert_ne!(done.code, EXIT_OK, "{done:?}");
 }

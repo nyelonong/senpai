@@ -135,20 +135,21 @@ const lock = (() => {
     if (answer?.status === 423 && sent === key) shut();
   }
 
-  async function read(url) {
-    if (isShut()) return (await readWhenOpen(url)).clone();
+  async function read(url, limit) {
+    if (isShut()) return (await readWhenOpen(url, limit)).clone();
     const sent = key;
-    const answer = await fetch(url, {cache: "no-store", headers: header()});
+    const signal = limit ? AbortSignal.timeout(limit) : null;
+    const answer = await fetch(url, {cache: "no-store", headers: header(), signal});
     if (answer.status === 401) location.reload();
     if (answer.status !== 423) return answer;
     if (sent === key) shut();
-    return read(url);
+    return read(url, limit);
   }
 
-  function readWhenOpen(url) {
+  function readWhenOpen(url, limit) {
     if (!waiting.has(url)) waiting.set(url, new Promise(go => readers.push(go)).then(() => {
       waiting.delete(url);
-      return read(url);
+      return read(url, limit);
     }));
     return waiting.get(url);
   }

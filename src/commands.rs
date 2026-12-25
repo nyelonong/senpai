@@ -17,6 +17,13 @@ use crate::reviewer::{self, Launch, HTML_REVIEWER};
 use crate::snapshot::{collect_snapshot, Snapshot};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
+pub(crate) const REVIEW_TIMED_OUT: &str = "the review timed out before a human decided";
+pub(crate) const DOCUMENT_TIMED_OUT: &str = "the document review timed out before a human decided";
+pub(crate) const CODE_CHANGED: &str =
+    "the reviewed repository state changed while the human was deciding; run the review again for the current state";
+pub(crate) const DOCUMENT_CHANGED: &str =
+    "the document changed while the human was deciding; run the review again for the current text";
+
 pub fn emit(payload: &Value) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{}", json::dumps(payload, json::SORTED))
@@ -35,11 +42,7 @@ pub struct ProcessLauncher<'a> {
 
 impl Launcher for ProcessLauncher<'_> {
     fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>> {
-        let timed_out = if flag == "--review-doc" {
-            "the document review timed out before a human decided"
-        } else {
-            "the review timed out before a human decided"
-        };
+        let timed_out = if flag == "--review-doc" { DOCUMENT_TIMED_OUT } else { REVIEW_TIMED_OUT };
         let url_file = recovery.as_ref().map(|r| r.url_file());
         let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir, rex_block: self.rex_block };
         match recovery {
@@ -115,7 +118,7 @@ pub fn command_review(
     timeout: Option<u64>,
     mut recovery: Option<&mut Recovery>,
     screenshot_dir: Option<&str>,
-) -> Result<i32> {
+) -> Result<ReviewResult> {
     let _signals = reviewer::SignalGuard::install(&[libc::SIGINT]);
     let paths = ledger::ledger_paths(git, &request.repositories)?;
     // Revoke any prior approval first: nothing counts as approved until this
@@ -131,7 +134,7 @@ pub fn command_review(
             &request.repositories,
         ),
     )?;
-    let outcome = (|| -> Result<i32> {
+    let outcome = (|| -> Result<ReviewResult> {
         let snapshot = review_snapshot(git, request, launcher_name)?;
         interrupted_check()?;
         if let Some(recovery) = recovery.as_deref() {
@@ -143,11 +146,7 @@ pub fn command_review(
         if result.decision == APPROVING_DECISION {
             let recaptured = collect_snapshot(git, &request.repositories)?;
             if recaptured.fingerprint != snapshot.fingerprint {
-                return Err(Error::Result(
-                    "the reviewed repository state changed while the human was deciding; \
-                     run the review again for the current state"
-                        .into(),
-                ));
+                return Err(Error::Result(CODE_CHANGED.into()));
             }
         }
         let mut entry = Entry::new(
@@ -159,14 +158,13 @@ pub fn command_review(
         );
         entry.annotations = Value::Array(result.annotations.clone());
         ledger::append_ledger(&paths, &entry)?;
-        let code = if result.decision == APPROVING_DECISION { EXIT_OK } else { EXIT_NOT_APPROVED };
         if let Some(recovery) = recovery.as_deref() {
-            recovery.finish(&result, code)?;
+            recovery.finish(&result, result.exit_code())?;
         }
         interrupted_check()?;
         emit(&result.to_value())?;
         interrupted_check()?;
-        Ok(code)
+        Ok(result)
     })();
     if let Err(error) = &outcome {
         let mut entry = Entry::new("error", Value::str("error"), Value::str(""), Value::from(&request.criterion), &request.repositories);
@@ -324,7 +322,7 @@ pub fn command_review_doc(
     launcher: &mut dyn Launcher,
     timeout: Option<u64>,
     mut recovery: Option<&mut Recovery>,
-) -> Result<i32> {
+) -> Result<ReviewResult> {
     let _signals = reviewer::SignalGuard::install(&[libc::SIGINT]);
     let path = request.path_bytes()?;
     let ledger_file = vec![ledger::document_ledger_path(git, &path)?];
@@ -338,7 +336,7 @@ pub fn command_review_doc(
             request,
         ),
     )?;
-    let outcome = (|| -> Result<i32> {
+    let outcome = (|| -> Result<ReviewResult> {
         let before = ledger::document_fingerprint(&path, &request.criterion)?;
         interrupted_check()?;
         if let Some(recovery) = recovery.as_deref() {
@@ -352,9 +350,7 @@ pub fn command_review_doc(
         }
         result::validate_decision_semantics(&result)?;
         if result.decision == APPROVING_DECISION && ledger::document_fingerprint(&path, &request.criterion)? != before {
-            return Err(Error::Result(
-                "the document changed while the human was deciding; run the review again for the current text".into(),
-            ));
+            return Err(Error::Result(DOCUMENT_CHANGED.into()));
         }
         let mut entry = document_entry(
             ledger::decision_state(&result.decision),
@@ -364,14 +360,13 @@ pub fn command_review_doc(
         );
         entry.annotations = Value::Array(result.annotations.clone());
         ledger::append_ledger(&ledger_file, &entry)?;
-        let code = if result.decision == APPROVING_DECISION { EXIT_OK } else { EXIT_NOT_APPROVED };
         if let Some(recovery) = recovery.as_deref() {
-            recovery.finish(&result, code)?;
+            recovery.finish(&result, result.exit_code())?;
         }
         interrupted_check()?;
         emit(&result.to_value())?;
         interrupted_check()?;
-        Ok(code)
+        Ok(result)
     })();
     if let Err(error) = &outcome {
         let mut entry = document_entry("error", Value::str("error"), Value::str(""), request);

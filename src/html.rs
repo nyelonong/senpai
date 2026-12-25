@@ -31,6 +31,8 @@ use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Rang
 
 pub const PRODUCER: &str = "html_review.py";
 const HOST: &str = "127.0.0.1";
+pub(crate) const NOT_WAITING: &str =
+    "This review is no longer waiting, so this decision does not count. It was decided already, or the command that asked for it ended.";
 const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
 const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 const LIFETIME_ENV: &str = "HTML_REVIEW_LIFETIME";
@@ -897,7 +899,7 @@ impl Session {
         if accepted {
             Ok(())
         } else {
-            Err("this review is no longer waiting for a decision".into())
+            Err(NOT_WAITING.into())
         }
     }
 
@@ -1005,7 +1007,8 @@ impl Session {
         while state.result.is_none() {
             state = self.decided.wait(state).expect("session state");
         }
-        state.result.take().expect("decided")
+        // The session keeps its decision, so a late one is refused.
+        state.result.clone().expect("decided")
     }
 }
 
@@ -1174,7 +1177,7 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
             if open {
                 respond(request, 204, Vec::new(), "");
             } else {
-                fail(request, 409, "this review is no longer waiting for a decision");
+                fail(request, 409, NOT_WAITING);
             }
         }),
         Err(DecisionError(message)) => fail(request, 400, &message),
@@ -1493,6 +1496,17 @@ pub fn main(argv: &[PyStr]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_that_gave_its_decision_away_takes_no_other() {
+        let payload = Value::Object(Object::new().with("repositories", Value::Array(vec![])));
+        let prepared = Prepared { title: "t".into(), places: vec![], review_id: "r1".into(), document: None, payload, mode: "diff", screenshots: None };
+        let session = Session::new(&prepared, "token".into(), None);
+        let approve = json::loads_str(r#"{"decision":"approve","annotations":[]}"#).unwrap();
+        assert_eq!(session.decide_value(&approve), Ok(()));
+        assert_eq!(session.wait().decision, "approve");
+        assert_eq!(session.decide_value(&approve), Err(NOT_WAITING.into()));
+    }
 
     #[test]
     fn patches_number_both_sides() {
