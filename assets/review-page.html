@@ -71,10 +71,6 @@ textarea,input{
 textarea::placeholder,input::placeholder{color:var(--faint)}
 ul{list-style:none; margin:0; padding:0}
 h2{font-size:14px; font-weight:650; margin:0}
-kbd{
-  font:11px/1.6 var(--mono); border:1px solid var(--line); border-bottom-width:2px;
-  border-radius:4px; padding:0 5px; margin-left:6px; color:var(--muted); background:var(--bg);
-}
 
 /* ---------------------------------------------------------------- header */
 /* The body cannot scroll, so without a limit a long brief pushes the decision
@@ -456,26 +452,17 @@ footer .actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justi
 /* -------------------------------------------------------- dialog/overlay */
 #backdrop{position:fixed; inset:0; background:var(--scrim); display:flex; align-items:center;
   justify-content:center; z-index:30; padding:24px}
-#dialog,#help .card{
+#dialog{
   background:var(--surface); border-radius:18px; padding:22px;
   max-width:520px; width:100%; box-shadow:var(--shadow);
 }
-#dialog h2,#help h2{color:var(--fg); font-size:17px; text-transform:none; letter-spacing:0; font-weight:650}
+#dialog h2{color:var(--fg); font-size:17px; text-transform:none; letter-spacing:0; font-weight:650}
 #dialog .body{margin:8px 0 16px; color:var(--muted); white-space:pre-wrap; line-height:1.55}
 #dialog .acts{display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap}
 #overlay{
   position:fixed; inset:0; background:var(--bg); z-index:40; display:flex;
   flex-direction:column; gap:14px; align-items:center; justify-content:center; font-size:20px; font-weight:650; color:var(--fg); padding:24px; text-align:center;
 }
-#help{
-  position:fixed; inset:0; background:var(--scrim); z-index:35; display:flex;
-  align-items:center; justify-content:center; padding:24px;
-}
-#help .card{max-width:560px; max-height:100%; overflow:auto}
-#help h2{margin-bottom:12px}
-#help table{border-collapse:collapse; font-size:13.5px}
-#help td{padding:5px 0; vertical-align:top} #help td:first-child{width:120px; white-space:nowrap}
-#help kbd{margin:0}
 
 /* ---------------------------------------------------------- document mode */
 /* A specification renders as blocks, not as numbered lines: a heading looks
@@ -632,7 +619,7 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .guide-walk button{flex:1}
   .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
-[data-phone] :is(#help-open,#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
+[data-phone] :is(#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
 </style>
@@ -652,7 +639,6 @@ __SENPAI_MENU__
         <span class="chip del" id="chip-del"></span>
         <span class="chip warn" id="chip-comments" hidden></span>
       </div>
-      <button id="help-open" class="tiny ghost" >Shortcuts</button>
     </div>
   </div>
   <details id="agent-checked" hidden><summary id="agent-checked-names"></summary></details>
@@ -753,24 +739,6 @@ __SENPAI_MENU__
     <div class="acts" id="dialog-acts"></div>
   </div>
 </div>
-<div id="help" hidden>
-  <div class="card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-    <h2>Shortcuts</h2>
-    <table>
-      <tr><td><kbd>J</kbd> <kbd>K</kbd></td><td>Next / previous file</td></tr>
-      <tr><td><kbd>N</kbd></td><td>Jump to the next comment</td></tr>
-      <tr><td><kbd>Tab</kbd></td><td>Focus the code pane for line selection</td></tr>
-      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Select the previous / next source line in the focused code pane</td></tr>
-      <tr><td><kbd>Shift ↑</kbd> <kbd>Shift ↓</kbd></td><td>Extend / shrink a continuous same-side range</td></tr>
-      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Choose Before / After when that source side exists</td></tr>
-      <tr><td><kbd>Enter</kbd></td><td>Write a comment on the selected lines</td></tr>
-      <tr id="help-guide" hidden><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next part of the guide, outside the code pane</td></tr>
-      <tr><td><kbd>/</kbd></td><td>Filter files</td></tr>
-      <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
-      <tr><td><kbd>Esc</kbd></td><td>Close a box, or clear the selection</td></tr>
-    </table>
-  </div>
-</div>
 <div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
@@ -820,7 +788,6 @@ const state = {
   dragging: false,
   threads: [],
   nextThreadId: 1,
-  armed: false,
   blocks: [],
   selection: null,
   painted: [],
@@ -1461,7 +1428,7 @@ function trackChanges() {
 }
 
 function stepChange(step) {
-  if (boot.mode === "document" || state.submitted || state.dialog || !el("help").hidden) return;
+  if (boot.mode === "document" || state.submitted || state.dialog) return;
   trackFile();
   const current = state.currentChange;
   const index = current < 0 ? 0 : step > 0 && !changeElement(state.changeStops[current]) ? current : current + step;
@@ -1718,7 +1685,7 @@ function setWrapLines(wrap) {
 }
 
 function onDiffKey(event) {
-  if (boot.mode === "document" || isSectionView() || state.submitted || state.dialog || !el("help").hidden || !el("composer").hidden ||
+  if (boot.mode === "document" || isSectionView() || state.submitted || state.dialog || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey ||
       !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   event.preventDefault();
@@ -1748,7 +1715,6 @@ function onDiffKey(event) {
   if (!current) return;
   state.selection = {fileIndex, ...current};
   state.dragging = false;
-  state.armed = true;
   paintSelection();
   const target = selectionTarget();
   if (target) {
@@ -1761,7 +1727,7 @@ function onDiffKey(event) {
 function onSelectionEnter(event) {
   if (event.key !== "Enter" || !state.selection) return false;
   if (boot.mode === "document" && event.target.closest?.(".doc-table-scroll")) return false;
-  if (boot.mode !== "document" && (state.submitted || state.dialog || !el("help").hidden || !el("composer").hidden ||
+  if (boot.mode !== "document" && (state.submitted || state.dialog || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey)) return false;
   event.preventDefault();
   showComposer();
@@ -3070,12 +3036,6 @@ document.addEventListener("mouseup", () => { state.dragging = false; });
 window.addEventListener("blur", () => { state.dragging = false; });
 window.addEventListener("message", onDiagramMessage);
 
-// Arming: the diff arms the keyboard layer, any button parks it again.
-el("diff").addEventListener("mousedown", () => { state.armed = true; });
-document.addEventListener("click", (event) => {
-  if (event.target.closest("button")) state.armed = false;
-});
-
 const rail = document.querySelector(".rail");
 if (rail) {
   document.querySelectorAll(".rail>a").forEach((node) => node.prepend(icon(node.dataset.place)));
@@ -3135,8 +3095,6 @@ el("wrap-lines").addEventListener("click", () => setWrapLines(!state.wrapLines))
 el("previous-change").addEventListener("click", () => stepChange(-1));
 el("next-change").addEventListener("click", () => stepChange(1));
 el("next-thread").addEventListener("click", () => cycleThread(1));
-el("help-open").addEventListener("click", () => { el("help").hidden = false; });
-el("help").addEventListener("click", () => { el("help").hidden = true; });
 
 function cycleThread(step) {
   if (!state.threads.length) { say("No comments yet.", ""); return; }
@@ -3144,22 +3102,6 @@ function cycleThread(step) {
   const thread = state.threads[state.threadCursor];
   jumpToThread(thread);
   say("Comment " + (state.threadCursor + 1) + " of " + state.threads.length + ": " + threadLocation(thread.target));
-}
-
-function stepFile(step) {
-  if (isSectionView()) return;
-  const shown = visibleFiles();
-  if (!shown.length) return;
-  const anchors = shown.map((file) => state.files.indexOf(file));
-  trackFile();
-  const current = anchors.indexOf(state.currentFile);
-  const next = current === -1 ? 0 : (current + step + shown.length) % shown.length;
-  const index = anchors[next];
-  state.expanded.add(index);
-  renderDiff();
-  const box = el("diff").querySelector('.file[data-file="' + index + '"]');
-  if (box) box.scrollIntoView({block: "start"});
-  renderFiles();
 }
 
 el("discard").addEventListener("click", () => {
@@ -3196,7 +3138,6 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape") {
     state.dragging = false;
-    if (!el("help").hidden) { el("help").hidden = true; return; }
     if (!el("composer").hidden) { hideComposer(); return; }
     if (state.selection) { state.selection = null; paintSelection(); return; }
   }
@@ -3205,23 +3146,7 @@ document.addEventListener("keydown", (event) => {
     location.assign("/#/jump");
     return;
   }
-  if (typing) return;
-  if (onSelectionEnter(event)) return;
-  if (event.key === "?") { event.preventDefault(); el("help").hidden = !el("help").hidden; return; }
-  // Decisions are clicks only: modified keys belong to the browser (copy, select all, reload).
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  const isInCode = event.target === el("diff") && !isSectionView();
-  if (isLinked() && !event.defaultPrevented && !isInCode && el("help").hidden && el("composer").hidden && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
-    event.preventDefault();
-    stepGuide(event.key === "ArrowRight" ? 1 : -1);
-    return;
-  }
-  if (event.target.tagName === "BUTTON" || !el("help").hidden) return;
-  if (event.key === "/") { event.preventDefault(); el("file-filter").focus(); return; }
-  if (!state.armed) return;
-  const nav = {n: () => cycleThread(1), j: () => stepFile(1), k: () => stepFile(-1)};
-  const action = nav[event.key.toLowerCase()];
-  if (action) { event.preventDefault(); action(); }
+  if (!typing) onSelectionEnter(event);
 });
 
 window.addEventListener("beforeunload", (event) => {

@@ -146,7 +146,6 @@ function openLinkedGuide() {
   el("tab-diff").before(...tabs);
   el("tab-diff").hidden = true;
   el("tab-guided").textContent = sections.length + 1 + ". All code";
-  el("help-guide").hidden = false;
   document.body.classList.add("linked");
   state.reviewView = "section-0";
 }
