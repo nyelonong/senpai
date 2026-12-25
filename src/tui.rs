@@ -1205,7 +1205,7 @@ fn run(app: &mut App, terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> std:
     let mut last = Instant::now();
     while !app.done {
         terminal.draw(|frame| app.draw(frame))?;
-        if event::poll(Duration::from_millis(200))? {
+        if event::poll(REFRESH.saturating_sub(last.elapsed()))? {
             app.on_event(event::read()?, &mut inbox);
         }
         if last.elapsed() >= REFRESH {

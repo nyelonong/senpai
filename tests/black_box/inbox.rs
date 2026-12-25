@@ -37,6 +37,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("inbox_json_lists_waiting_reviews_without_starting_a_service", inbox_json_lists_waiting_reviews_without_starting_a_service),
     ("decision_after_the_review_ended_is_refused", decision_after_the_review_ended_is_refused),
     ("home_owned_by_another_user_is_refused", home_owned_by_another_user_is_refused),
+    ("waiting_for_a_person_leaves_the_processor_alone", waiting_for_a_person_leaves_the_processor_alone),
+    ("a_reviewer_whose_client_died_before_it_started_ends", a_reviewer_whose_client_died_before_it_started_ends),
     ("interrupted_client_withdraws_its_review", interrupted_client_withdraws_its_review),
     ("killed_client_withdraws_its_review", killed_client_withdraws_its_review),
     ("socket_path_too_long_fails_closed", socket_path_too_long_fails_closed),
@@ -47,6 +49,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("service_files_are_private", service_files_are_private),
     ("stale_socket_is_replaced", stale_socket_is_replaced),
     ("idle_service_exits", idle_service_exits),
+    ("a_service_lives_long_enough_for_the_client_that_started_it", a_service_lives_long_enough_for_the_client_that_started_it),
     ("service_from_another_build_restarts_when_idle", service_from_another_build_restarts_when_idle),
     (
         "service_from_another_build_with_pending_items_is_kept",
@@ -810,6 +813,85 @@ fn killed_service_fails_the_review_closed() {
     assert_eq!(case.inbox()["pending"], 0, "a new service starts over the stale socket");
 }
 
+// -- waiting -----------------------------------------------------------------
+
+/// A thread that sleeps has none, however busy the machine is, so this does
+/// not depend on the load as CPU time does. Linux counts only the voluntary ones.
+#[cfg(target_os = "macos")]
+fn context_switches(pid: i32) -> i64 {
+    // SAFETY: proc_taskinfo is plain data, and the call writes at most `size` bytes to it.
+    unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+        let got = libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut info as *mut libc::proc_taskinfo).cast(), size);
+        assert_eq!(got, size, "process {pid} has ended");
+        i64::from(info.pti_csw)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn context_switches(pid: i32) -> i64 {
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap_or_else(|e| panic!("process {pid} has ended: {e}"));
+    let status = threads.filter_map(|thread| std::fs::read_to_string(thread.ok()?.path().join("status")).ok());
+    let count = |text: String| text.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")?.trim().parse::<i64>().ok());
+    status.filter_map(count).sum()
+}
+
+fn children(pid: i32) -> Vec<i32> {
+    let found = run(Command::new("pgrep").args(["-P", &pid.to_string()]));
+    found.stdout.split_whitespace().filter_map(|pid| pid.parse().ok()).collect()
+}
+
+fn waiting_for_a_person_leaves_the_processor_alone() {
+    const SECONDS: i64 = 5;
+    const MOST: i64 = 3 * SECONDS;
+    let mut case = Case::new();
+    case.set(INBOX_ENV, "0");
+    let (mut alone, _) = case.review(&case.repo("one"));
+    case.set(INBOX_ENV, "1");
+    let (mut queued, _) = case.review(&case.repo("two"));
+    let mut asking = case.start(&["ask", "--question", "Open on Sunday?"], None);
+    let inbox = case.inbox_url();
+    wait_for(10.0, "the review and the question", || (case.items(&inbox).len() == 2).then_some(()));
+
+    let log = read(&case.home.join("serve.log"));
+    let service = log.split("(pid ").nth(1).and_then(|rest| rest.split(')').next()?.parse().ok()).expect("the service pid");
+    let mut waiting = vec![("the service", service), ("the question", asking.pid())];
+    for (client, reviewer, process) in
+        [("the client", "the reviewer", &mut alone), ("the inbox client", "the inbox reviewer", &mut queued)]
+    {
+        waiting.push((client, process.pid()));
+        let started = children(process.pid());
+        assert_eq!(started.len(), 1, "{client} has one reviewer");
+        waiting.push((reviewer, started[0]));
+    }
+    sleep(1.0);
+    let before: Vec<i64> = waiting.iter().map(|(_, pid)| context_switches(*pid)).collect();
+    sleep(SECONDS as f64);
+    let woken: Vec<_> = waiting.iter().zip(before).map(|((name, pid), before)| (*name, context_switches(*pid) - before)).collect();
+    assert!(woken.iter().all(|(_, count)| *count <= MOST), "more than {MOST} times in {SECONDS} s: {woken:?}");
+}
+
+fn a_reviewer_whose_client_died_before_it_started_ends() {
+    let mut case = Case::new();
+    let mut gone = Command::new("true").spawn().expect("start a process");
+    gone.wait().expect("reap it");
+    case.set("SENPAI_CLIENT_PID", gone.id().to_string());
+    let plan = case.temp().join("plan.md");
+    write(&plan, "# Plan\n");
+    let request = json!({"version": "1", "review_id": "doc-1", "criterion": "clear", "kind": "document", "path": plan}).to_string();
+    let review = |inbox: &str| {
+        let mut command = case.command(&binary(), &["html-review", "--review-doc", &request]);
+        run_with(command.env(INBOX_ENV, inbox), None, 20)
+    };
+    let alone = review("0");
+    assert_eq!((alone.code, alone.json()["decision"].as_str()), (EXIT_OK, Some("cancelled")), "{}", alone.stderr);
+    let queued = review("1");
+    assert_eq!((queued.code, queued.stdout.as_str()), (EXIT_ERROR, ""), "{}", queued.stderr);
+    let inbox = case.inbox_url();
+    wait_for(10.0, "the review to be withdrawn", || case.items(&inbox).is_empty().then_some(()));
+}
+
 // -- the service -------------------------------------------------------------
 
 fn concurrent_starts_share_one_service() {
@@ -844,6 +926,12 @@ fn idle_service_exits() {
     case.inbox();
     let socket = case.home.join("senpai.sock");
     wait_for(10.0, "the idle service to exit", || (!socket.exists()).then_some(()));
+}
+
+fn a_service_lives_long_enough_for_the_client_that_started_it() {
+    let mut case = Case::new();
+    case.set(SERVE_IDLE_ENV, "0.001");
+    case.inbox();
 }
 
 /// `shutil.copy2`: the binary with its permissions and modification time.
