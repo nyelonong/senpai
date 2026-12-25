@@ -18,7 +18,7 @@ const LOGOS: &str = include_str!("../assets/logos.json");
 const FIND: &str = include_str!("../assets/find.js");
 const FOLDERS: &str = include_str!("../assets/folders.js");
 const FOLDERS_LOOK: &str = include_str!("../assets/folders.css");
-const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
 const UNKNOWN_KIND: &str = "application/octet-stream";
 /// Agents write these files. The sandbox gives each an origin of its own, and
@@ -275,7 +275,7 @@ fn approval_time(root: &Path, sketch: &Path, text: &[u8]) -> Outcome<Option<Valu
     Ok(entry.get("ts").filter(|_| approved).cloned())
 }
 
-const KEY_STAYS: &str = "This file has text that looks like a key or a token, so senpai does not send it to a phone. Read it on your computer.";
+pub(crate) const KEY_STAYS: &str = "This file has text that looks like a key or a token, so senpai does not send it to a phone. Read it on your computer.";
 
 fn hides_key(text: &str, visitor: html::Visitor) -> bool {
     visitor != html::Visitor::Computer && keys::has_key(text)

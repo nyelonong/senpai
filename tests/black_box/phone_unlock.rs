@@ -161,7 +161,8 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     let mut phones = Phones::new();
     let desk = &phones.service.desk;
     let notes = desk.tmp.path().join("notes");
-    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n");
+    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n\n![[cups.svg]]\n");
+    write(&notes.join("cups.svg"), "<svg><title>Blue shelf</title></svg>");
     desk.configure(&format!("folders: [\"{}\"]\n", notes.display()));
     phones.service.stop();
     phones.service.start();
@@ -178,6 +179,9 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     assert_eq!(items["items"].as_array().unwrap().len(), 1);
     let search = "/api/search?q=cups";
     assert!(phones.get(&phone.cookie, search).text().contains("Blue shelf"));
+    let image = format!("/api/images{}/cups.svg", notes.display());
+    let links = format!("/api/links{}/shelf.md?note=cups.svg", notes.display());
+    assert!(phones.get(&phone.cookie, &image).text().contains("Blue shelf") && phones.get(&phone.cookie, &links).text().contains("\"isImage\":true"));
     assert!(phones.get(&phone.cookie, "/api/works/build-with-ai/1").text().contains("By card"));
 
     let names = |variable: &str| match variable {
@@ -191,16 +195,16 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/links/cups", "/api/images/cups", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();
     found.dedup();
     let starts = ["".to_string(), "/inbox".into(), format!("/{review_token}"), format!("/{file_token}"), "/no-such-token".into()];
     let mut all: Vec<String> = starts.iter().flat_map(|start| found.iter().map(move |path| format!("{start}{path}"))).collect();
-    all.extend([file.clone(), "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), format!("{path}api/closing?page=1"), format!("{path}api/outcome"), "/new-page/of/tomorrow".into()]);
+    all.extend([file.clone(), "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), image, links, format!("{path}api/closing?page=1"), format!("{path}api/outcome"), "/new-page/of/tomorrow".into()]);
 
-    let titles = ["Blue shelf", "By card", "Sell cups", "Build with AI", "cups.html\"", "approve the plan", key.as_str()];
+    let titles = ["Blue shelf", "By card", "Sell cups", "Build with AI", "cups.html\"", "\"isImage\":true", "approve the plan", key.as_str()];
     let mut refused = 0;
     for method in ["GET", "POST", "HEAD", "PUT", "DELETE"] {
         for path in &all {

@@ -12,6 +12,7 @@ use super::{covers, covers_all_of, from_home, is_home_of, is_linked_worktree, is
 use crate::config::DocumentFolder;
 use crate::json::{Object, Value};
 use crate::work::{failed, Outcome};
+use crate::work_page::is_markdown;
 
 pub(super) const DOCS: &str = "docs";
 const MAX_DOCUMENTS: usize = 5000;
@@ -107,7 +108,7 @@ fn part_of(listed: &[Listed], folder: &Path) -> Option<String> {
 pub(super) fn inside(at: String) -> Outcome<Object> {
     answer_in(ANSWER_TIME, move || {
         let folder = place(&at)?;
-        let seen = look_in(&folder, Some(Instant::now() + LOOK_TIME)).map_err(|e| why(&folder, &e))?;
+        let seen = look_in(&folder, Some(Instant::now() + LOOK_TIME), is_markdown).map_err(|e| why(&folder, &e))?;
         let listed = folders::read().listed;
         let is_covered = cover_of(&listed, &folder).is_some();
         let mut names: Vec<&str> = seen.folders.iter().filter(|name| !is_skipped(name)).filter_map(|name| name.to_str()).collect();
@@ -188,7 +189,7 @@ fn count_in(folder: &Path, with_docs: bool) -> Outcome<Count> {
     let mut homes: Vec<PathBuf> = Vec::new();
     let walked = walk(folder, Some(Instant::now() + LOOK_TIME), |inner, seen| {
         let below = inner.strip_prefix(folder).unwrap_or(inner);
-        count.add(below, &seen.documents);
+        count.add(below, &seen.files);
         if with_docs && is_home_of(docs, inner, seen) {
             homes.push(inner.to_path_buf());
         }
