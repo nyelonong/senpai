@@ -85,7 +85,7 @@ fn says(text: &str) -> Object {
 }
 
 pub(crate) fn closed_text(id: &str) -> String {
-    format!("the work {id} is closed; `senpai work resume {id}` makes it active again")
+    format!("the work {id} is closed. Do not reopen it yourself; when the user wants it back, `senpai work resume {id}` makes it active again")
 }
 
 pub(crate) type Keys<'a> = Vec<(&'a str, Option<&'a str>)>;

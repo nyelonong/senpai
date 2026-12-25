@@ -2320,6 +2320,22 @@ function statePage(works, answers, more = {}) {
 
 const inShop = more => ({works: [calmWork(), {...calmWork(), id: 'gifts', title: 'Gifts', state: 'parked', note: 'Holiday'}, {...calmWork(), id: 'stock', title: 'Stock'}], agents: [], items: [], ...more});
 
+test('the page promises that senpai tells an agent to stop only when it can', () => {
+  const agent = more => ({state: 'working', agent: 'Pi', project: 'shop', minutes: 1, work: {id: 'shop'}, task: {id: 3, name: 'Send mail'}, told: null, can_be_told: false, ...more});
+  const inBox = agents => {
+    const page = statePage(inShop({agents}), []);
+    page.context.stateBox('shop', 'parked').turnTo('parked');
+    return plain(page.inBox(node => node.tag === 'li').map(textOf)).filter(text => text.startsWith('Pi'));
+  };
+  assert.deepEqual(inBox([agent(), agent({can_be_told: true}), agent({state: 'done'}), agent({minutes: 3000})]),
+    ['Pi works on itTell it to stop', 'Pi works on itsenpai tells it to stop', 'Pi has it openTell it to stop']);
+  const parked = {...calmWork(), state: 'parked', note: 'Holiday'};
+  const parts = listPage().workList(parked, [agent({told: true, can_be_told: true}), agent({told: false, can_be_told: true}), agent({told: false}), agent({minutes: 3000})]);
+  assert.equal(titlesIn(parts)[0], 'An agent still has it open');
+  assert.deepEqual(rowsIn(parts).slice(0, 3).map(row => row.sub), ['Told to stop · shop · Pi', 'Not told yet · shop · Pi', 'Tell it to stop · shop · Pi'].map(text => 'P' + text));
+  assert.ok(foldsIn(parts).includes('Agents quiet for a day or more 1'));
+});
+
 test('a park needs a reason, and a page that got no answer keeps the words', async () => {
   const problem = 'The senpai service did not answer, so this is maybe not done.';
   const page = statePage(inShop(), [{problem}, {}]);

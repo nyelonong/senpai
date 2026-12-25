@@ -495,7 +495,9 @@ function worksList(data) {
 
 function workList(work, agents) {
   const back = link("back", "#/works", "‹ Works");
-  const asking = section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
+  const isStopped = !work.error && work.state !== "active";
+  const asking = isStopped ? section("An agent still has it open", openAgents(agents, work).map(agent => toldRow(agent, work)))
+    : section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
   if (work.error) return [back, el("div", "head", heading(work.id), el("p", "red", work.error)), asking, folds(...agentFolds(agents, "#"))];
   const done = work.tasks.filter(isDone);
   const names = work.tasks.map(task => task.name);
@@ -509,7 +511,7 @@ function workList(work, agents) {
     back,
     el("div", "head", about(work), stateText(work) ? el("p", "", stateText(work)) : null,
       el("div", "sum", bar(work.tasks), el("span", "", done.length + " of " + work.tasks.length + " done")), nextAct(work)),
-    asking, ...open, folds(...closed, fold("done", "Done", rows(done)), ...agentFolds(agents, "#")),
+    asking, ...open, folds(...closed, fold("done", "Done", rows(done)), ...agentFolds(isStopped ? agents.filter(agent => agent.minutes >= QUIET_MINUTES) : agents, "#")),
   ];
 }
 
