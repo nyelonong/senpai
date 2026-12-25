@@ -605,6 +605,17 @@ folders:
 - The list has the last changed document first. What did not change this week is in folded groups. A
   document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
   senpai never changes a document.
+- A link to another listed document opens it on the page, also at a heading, and Back returns to the
+  place where you were. A link to an address outside opens in a new tab. A link that leads nowhere
+  stays text with **(not found)**, and one to another kind of file, such as code or HTML, with **(not a document)**.
+- `[[Note]]`, `[[Note|text]]`, `[[Note#Heading]]` and `[[folder/Note]]` open the note that Obsidian
+  opens. senpai looks in the listed folder that has the document. When that is inside another listed
+  folder, it looks in the outer one. The full path from that folder comes first. Else, when more
+  notes have the name, it takes one below the folder of the document that you read, then any other,
+  each time the one with the shortest path.
+- `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF, WebP or SVG, up to
+  10 MB. `![[cup.png|300]]` makes it 300 pixels wide. An image loads when you scroll near it. One from the
+  internet is not loaded: you see its address as a link.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
   all the words, in any case, in its file name or text. First come those with all the words in the
   title or file name, then those where a heading has the rest, then the others, each group with the
@@ -623,8 +634,10 @@ folders:
 - On macOS, the list shows the file name of a document that is only in iCloud, because reading its
   title would download it. Opening the document downloads it.
 - The check is on the file that senpai opened: only a regular Markdown file in a listed folder, up to
-  1 MB. An address outside the folders gives the same answer as a missing file.
-- A phone that you added reads the same documents. A document with text that looks like a key is not
+  1 MB, or an image that a document can show. An address outside the folders gives the same answer as a missing file.
+- senpai reads the kind of an image from its content. The page asks for it with your key in
+  a header, so the key is in no address, log or history.
+- A phone that you added reads the same documents and images. A document or an SVG with text that looks like a key is not
   sent to it, and the page says so.
 - There is no index and nothing runs in the background. A search reads the files when you search.
   The list is read when you open it, and again
