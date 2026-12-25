@@ -14,6 +14,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_work_that_changed_in_the_meantime_is_not_overwritten", a_work_that_changed_in_the_meantime_is_not_overwritten),
     ("a_change_that_is_not_understood_changes_nothing", a_change_that_is_not_understood_changes_nothing),
     ("the_page_learns_that_a_change_was_not_saved", the_page_learns_that_a_change_was_not_saved),
+    ("the_page_gets_the_rules_of_the_config_and_the_closing_answers", the_page_gets_the_rules_of_the_config_and_the_closing_answers),
     ("only_a_signed_in_browser_at_the_fixed_address_changes_a_work", only_a_signed_in_browser_at_the_fixed_address_changes_a_work),
     ("a_phone_changes_a_work_with_face_id_each_time", a_phone_changes_a_work_with_face_id_each_time),
 ];
@@ -259,6 +260,27 @@ fn the_page_learns_that_a_change_was_not_saved() {
     let damaged = page.send(&park(ID));
     assert!(damaged.status == 500 && damaged.text().contains("work.yaml"), "{}", damaged.text());
     assert!(!desk.file("log.jsonl").exists());
+}
+
+fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
+    let page = Page::new();
+    let desk = page.desk();
+    let data = || page.service.get("/api/works", Some(&page.key)).json();
+    assert!(data().get("max_active").is_none() && data().get("close_questions").is_none());
+    desk.configure("work:\n  max_active: 3\n  close_questions:\n    - What still runs?\n");
+    assert_eq!((&data()["max_active"], &data()["close_questions"]), (&json!(3), &json!(["What still runs?"])));
+    assert_eq!(data()["works"][0]["closing"], Value::Null);
+    let answers = json!([{"question": "What still runs?", "answer": "The mail"}]);
+    desk.ok(&["work", "close", ID, "--outcome", "done", "--answer", "The mail"]);
+    assert_eq!(data()["works"][0]["closing"], answers);
+    desk.ok(&["work", "log", &"A long note. ".repeat(4000)]);
+    assert_eq!(data()["works"][0]["closing"], answers);
+    desk.ok(&["work", "log", &"A long note. ".repeat(4000)]);
+    assert_eq!(data()["works"][0]["closing"], Value::Null, "too far back in the log");
+    desk.ok(&["work", "resume", ID]);
+    assert_eq!(data()["works"][0]["closing"], Value::Null);
+    desk.configure("work:\n  max_active: none\n");
+    assert_eq!(data()["works"][0]["state"], json!("active"), "a damaged config hides no work");
 }
 
 fn only_a_signed_in_browser_at_the_fixed_address_changes_a_work() {

@@ -2286,6 +2286,7 @@ test('each state of a work has the buttons that can change it, only where the se
   assert.deepEqual(names({...doneWork, goal: null, over: true}), ['Park', 'Finish', 'Drop'], 'without a goal it is finished already');
   assert.deepEqual(names({...calmWork(), state: 'parked', note: 'Holiday'}), ['Finish', 'Drop', 'Resume']);
   assert.deepEqual(names(closed), ['Reopen']);
+  assert.match(textOf(page.workList(closed, [])[1]), /What still runs\?Nothing/);
   for (const work of [calmWork(), doneWork, closed, {...calmWork(), state: 'parked'}]) assert.equal(buttonsIn(elsewhere.workList(work, [])).length, 0);
   assert.deepEqual(['parked', 'closed'].map(state => page.stateText({state, outcome: 'done', note: 'x'})), ['Parked: x', 'Finished: x']);
   assert.equal(page.stateText({state: 'closed', outcome: 'dropped', note: 'Too large'}), 'Dropped: Too large');
@@ -2371,6 +2372,70 @@ test('a work with open tasks or an unread answer cannot finish, and says the way
   await page.press('Park it');
   assert.equal(page.title(), 'Park Shop?', 'a park is never held by an answer');
   assert.deepEqual(page.sent, []);
+});
+
+test('a finish asks the closing questions, and a task that opens meanwhile stops it with the reason', async () => {
+  const data = inShop({close_questions: ['What still runs?']});
+  data.works[0].tasks = [shopTask(1, 'done')];
+  const page = statePage(data, [{problem: 'x', reason: 'open'}], {meanwhile: data => { data.works[0].tasks.push(shopTask(2, 'todo')); }});
+  page.context.stateBox('shop', 'done').turnTo('done');
+  assert.equal(page.named('Finish').disabled, true);
+  page.write('Nothing');
+  await page.press('Finish');
+  assert.deepEqual(page.sent[0].answers, [['What still runs?', 'Nothing']]);
+  assert.equal(page.title(), 'Shop is not finished yet');
+  assert.match(page.text(), /A task opened in the meantime, so nothing is changed\./);
+  assert.deepEqual(page.said, []);
+});
+
+test('a work that another one parked or closed meanwhile is not said to be done', async () => {
+  const page = statePage(inShop(), [{problem: 'Shop changed in the meantime and is closed now, so nothing is changed.', reason: 'moved'}],
+    {meanwhile: data => { data.works[0].state = 'closed'; }});
+  page.context.stateBox('shop', 'parked').turnTo('parked');
+  await page.press('Now and then');
+  await page.press('Park');
+  assert.deepEqual([page.boxes.length, page.said], [0, ['Shop changed in the meantime and is closed now, so nothing is changed.']]);
+});
+
+test('a full limit shows the active works, and parks one to resume the other', async () => {
+  const data = inShop({max_active: 2});
+  const page = statePage(data, [{}]);
+  await page.context.resume(data.works[1], {});
+  assert.equal(page.title(), '2 works are active, and that is your limit');
+  assert.deepEqual(page.sent, []);
+  await page.press('Park Stock');
+  assert.equal(page.title(), 'Park Stock, and resume Gifts?');
+  await page.press('Back');
+  await page.press('Park Stock');
+  await page.press('Other work first');
+  await page.press('Park and resume');
+  assert.deepEqual(page.sent, [{work: 'gifts', from: 'parked', to: 'active', first: {work: 'stock', note: 'Other work first'}}]);
+  assert.deepEqual([page.boxes.length, page.said], [0, ['Stock is parked, Gifts is active.']]);
+});
+
+test('a limit that only the service knows opens the same list, also when more than one is too many', async () => {
+  const data = inShop();
+  const page = statePage(data, [{problem: 'x', limit: 1, active: ['shop', 'stock']}, {}]);
+  await page.context.resume(data.works[1], {});
+  assert.equal(page.title(), '2 works are active, and your limit is 1');
+  assert.match(page.text(), /To resume Gifts, park 2 of them first\./);
+  await page.press('Park Shop');
+  await page.press('Now and then');
+  await page.press('Park');
+  assert.equal(page.sent[1].to, 'parked', 'one park alone makes no room, so it resumes nothing');
+});
+
+test('a phone that locked meanwhile shows no box over its lock', async () => {
+  const opened = [];
+  let isLocked = true;
+  const data = inShop();
+  const page = statePage(data, [{problem: 'x', limit: 2, active: ['shop', 'stock']}], {context: {PHONE: true, isLocked: () => isLocked, lock: {opened: () => new Promise(go => opened.push(go))}}});
+  await page.context.resume(data.works[1], {});
+  assert.equal(page.boxes.length, 0);
+  isLocked = false;
+  opened.forEach(go => go());
+  await new Promise(setImmediate);
+  assert.equal(page.title(), '2 works are active, and that is your limit');
 });
 
 test('a file on a phone opens inside senpai, where the lock covers it', () => {

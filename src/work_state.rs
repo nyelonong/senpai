@@ -1,6 +1,7 @@
 //! How the state of a work changes. The commands and the page follow the same rules here.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use crate::diag;
@@ -9,6 +10,8 @@ use crate::os::{self, Staged};
 use crate::pystr::PyStr;
 use crate::question::Question;
 use crate::work::{check_work_id, one_line, work_rules, NoRoom, Outcome, Store, Work, OPEN_STATUSES};
+
+const CLOSED_AS: &str = "Closed as ";
 
 pub(crate) enum Change {
     Park { reason: String },
@@ -136,7 +139,7 @@ fn plan<'a>(store: &Store, work: &'a Work, change: &Change, parked_before: &[&st
             return Err(Refused::UnreadAnswer(task));
         }
         let answers = answered(&work_rules()?.close_questions, answers)?;
-        let mut entry = entry(format!("Closed as {outcome}{}", with_reason(note)));
+        let mut entry = entry(format!("{CLOSED_AS}{outcome}{}", with_reason(note)));
         if !answers.is_empty() {
             entry.insert("answers", Value::Array(answers));
         }
@@ -247,6 +250,28 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
     }
     let names: Vec<String> = planned.iter().map(|change| format!("work {}", change.work.id)).collect();
     Ok(Saved { not_in_history: store.record(&names.join(" and ")).err() })
+}
+
+const LOG_END_BYTES: u64 = 64 * 1024;
+
+/// The answers to the closing questions, from the last entry of the log that closed the work. The page asks for
+/// them every 3 seconds, so this reads only the end of a long log.
+pub(crate) fn closing_answers(work: &Work) -> Option<Value> {
+    if work.state() != "closed" {
+        return None;
+    }
+    let mut log = File::open(work.log_path()).ok()?;
+    let start = log.metadata().ok()?.len().saturating_sub(LOG_END_BYTES);
+    log.seek(SeekFrom::Start(start)).ok()?;
+    let mut end = Vec::new();
+    log.read_to_end(&mut end).ok()?;
+    let end = String::from_utf8_lossy(&end);
+    let closed = |line: &str| {
+        let entry = json::loads_str(line).ok()?;
+        let text = entry.get("text")?.as_pystr()?.display();
+        text.starts_with(CLOSED_AS).then_some(entry)
+    };
+    end.lines().rev().find_map(closed)?.get("answers").cloned()
 }
 
 pub(crate) type PageRefusal = (u16, Object);
