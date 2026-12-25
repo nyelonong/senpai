@@ -558,7 +558,7 @@ module approval {
     nondet f = oneOf(FILES)
     any { filesChange(f), indexChanges(f), otherCommit(f) },
     otherFileIsStaged,
-    nondet id = oneOf(0.to(CHANGES + 1))  // commits have the ids 0, 1, 2 and so on
+    nondet id = oneOf(s.commits.map(d => d.id))
     commitIsUndone(id),
     mergeStarts, phoneIsRemoved, revoke,
     serviceStops,

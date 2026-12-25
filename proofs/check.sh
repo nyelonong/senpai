@@ -9,6 +9,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 QUINT="npx -y @informalsystems/quint@0.35.1"
 WORKERS=4
+MEGABYTES=4096  # for a checker with all its children; limit.py stops it above that
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 long= only=
@@ -16,6 +17,18 @@ for word in "$@"; do if [ "$word" = --long ]; then long=1; else only=$word; fi; 
 if ! java -version > /dev/null 2>&1; then
   for path in $(nix build --no-link --print-out-paths nixpkgs#jdk); do [ -x "$path/bin/java" ] && PATH="$path/bin:$PATH"; done
 fi
+
+# quint gives TLC 8 GB. This java stands before the real one and gives 3.
+REAL_JAVA=$(command -v java) || { echo "no java"; exit 2; }
+mkdir "$WORK/bin"
+cat > "$WORK/bin/java" <<JAVA
+#!/bin/bash
+args=()
+for arg in "\$@"; do case "\$arg" in -Xmx*) ;; *) args+=("\$arg") ;; esac; done
+exec "$REAL_JAVA" -Xmx3g "\${args[@]}"
+JAVA
+chmod +x "$WORK/bin/java"
+PATH="$WORK/bin:$PATH"
 
 $QUINT typecheck "$HERE/approval.qnt" || exit 2
 
@@ -31,7 +44,7 @@ without() { local out= word; for word in $ALL; do [[ " $1 " == *" $word "* ]] ||
 
 # run EXPECTED NAME PROPERTIES FIXES REMOVED HAPPENS QUIET CHANGES FILES REVIEWS COMMANDS
 run() {
-  local expected=$1 name=$2 folder="$WORK/run" kind=--invariant found counts steps
+  local expected=$1 name=$2 folder="$WORK/run" kind=--invariant found counts steps memory
   [[ "$name" == *"$only"* ]] || return 0
   rm -rf "$folder"; mkdir "$folder"; cp "$HERE/approval.qnt" "$folder/"; cd "$folder" || exit 2
   echo "{\"workers\": $WORKERS}" > tlc.json
@@ -44,12 +57,13 @@ module main {
 }
 MODULE
   [ "$3" = commitFollows ] && kind=--temporal
-  $QUINT verify main.qnt --backend tlc --tlc-config tlc.json $kind "$(tr ' ' , <<< "$3")" > out 2>&1
+  "$HERE/limit.py" $MEGABYTES $QUINT verify main.qnt --backend tlc --tlc-config tlc.json $kind "$(tr ' ' , <<< "$3")" > out 2>&1
   if grep -q "^\[ok\]" out; then found=holds
   elif grep -q "^\[violation\]" out; then found=fails
   else found=broken; fi
+  memory=$(sed -n 's/^limit.py: at most \(.*\) MB$/\1/p' out)
   counts=$(sed -nE 's/^[0-9,]+ states generated, ([0-9,]+) distinct states found, 0 states left.*/\1/p' out | tail -1)
-  printf '%-6s %-52s %-6s %12s states\n' "$([ $found = "$expected" ] && echo ok || echo WRONG)" "$name" "$found" "${counts:-?}"
+  printf '%-6s %-52s %-6s %10s states %5s MB\n' "$([ $found = "$expected" ] && echo ok || echo WRONG)" "$name" "$found" "${counts:-?}" "${memory:-?}"
   [ $found = "$expected" ] || { bad=$((bad + 1)); tail -5 out; }
   if [ $found = fails ]; then
     steps=$(sed -nE 's/^State [0-9]+: <main_approval_([A-Za-z0-9_]+(\([^)]*\))?).*/\1/p' out | tr '\n' ' ')
