@@ -30,7 +30,7 @@ jobs:
       - run: git config --global user.email ci@example.invalid && git config --global user.name ci
       - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo test --release
-      - run: node --test tests/test_diff_view.js
+      - run: node --test tests/test_diff_view.js tests/test_pi_extension.ts
 
   build:
     needs: test

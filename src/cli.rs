@@ -135,10 +135,11 @@ pub fn subcommands() -> Vec<Subcommand> {
 pub const PROG: &str = "senpai";
 const DESCRIPTION: &str =
     "Keep the tasks of your work, and get a verifiable human approval of a plan or a diff.";
-const SERVICE_COMMANDS: [(&str, &str); 13] = [
+const SERVICE_COMMANDS: [(&str, &str); 14] = [
     ("work", "create, list, park or close a piece of work, and write to its log"),
     ("task", "add, change or list the tasks of a work, with sketches and files"),
     ("session", "remember which task an agent session works on"),
+    ("guard", "ask before the commands that a folder lists; for the hooks of an agent"),
     ("lint", "check new Go code, new comments and the instruction files"),
     ("open", "open the page with your work and its tasks"),
     ("address", "give the page one address that you can bookmark"),

@@ -6,6 +6,7 @@
 
 mod address;
 mod agent_checks;
+mod agent_hooks;
 mod agents;
 mod answer;
 mod cli;
@@ -20,11 +21,13 @@ mod error;
 mod family;
 mod git;
 mod github;
+mod guard;
 mod guide;
 mod html;
 mod inbox;
 mod install;
 mod json;
+mod json_edit;
 mod keys;
 mod ledger;
 mod lint;
@@ -97,6 +100,7 @@ fn main() -> ExitCode {
         Some("work") => Some(work::work_main),
         Some("task") => Some(work::task_main),
         Some("session") => Some(session::main),
+        Some("guard") => Some(guard::main),
         Some("lint") => Some(lint::main),
         _ => None,
     };

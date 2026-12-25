@@ -144,7 +144,12 @@ Before the user clears the session or moves to a new one:
 `senpai session hook` and `senpai session report` are for the settings of an agent. Do not run
 them yourself. The page lists each running agent whose settings call `report`, with its project,
 its task and whether it needs the user; the task is the one that `senpai session set` recorded.
-REFERENCE.md of senpai has the settings. They change how the user's agents run, so ask first.
+`senpai install --agents` puts them, and the guard below, into those settings. It changes how the
+user's agents run, so run it only when the user asks for it.
+
+`senpai guard` asks the user before a command that `ask_before` lists in a `.workbench.yaml`. When it asks,
+wait for the answer. Do not write the command in another form to pass it, and do not change the
+list. When it says that it cannot read a file, tell the user which one.
 
 **Running** on the same page shows the user which programs, containers and simulators run, and which
 look forgotten. The user can stop one there. A mark is no permission for you to stop it: ask

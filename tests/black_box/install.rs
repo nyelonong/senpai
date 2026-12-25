@@ -12,6 +12,15 @@ pub const TESTS: &[(&str, fn())] = &[
     ("install_remove_cleans_hooks_and_skills_even_with_corrupt_project_config", install_remove_cleans_hooks_and_skills_even_with_corrupt_project_config),
     ("install_help_and_usage_errors", install_help_and_usage_errors),
     ("install_built_in_skill_missing_and_invalid_roots_and_symlinks", install_built_in_skill_missing_and_invalid_roots_and_symlinks),
+    ("the_hooks_of_the_agents_are_installed_only_when_asked", the_hooks_of_the_agents_are_installed_only_when_asked),
+    ("installed_hooks_replace_older_ones_of_senpai_and_leave_the_rest", installed_hooks_replace_older_ones_of_senpai_and_leave_the_rest),
+    ("a_changed_hook_is_stale_and_removal_leaves_only_the_others", a_changed_hook_is_stale_and_removal_leaves_only_the_others),
+    ("a_command_that_does_more_than_the_guard_is_not_ours", a_command_that_does_more_than_the_guard_is_not_ours),
+    ("a_settings_file_that_cannot_be_edited_changes_nothing", a_settings_file_that_cannot_be_edited_changes_nothing),
+    ("linked_settings_and_agents_that_are_not_there", linked_settings_and_agents_that_are_not_there),
+    ("the_pi_extension_is_that_of_the_binary", the_pi_extension_is_that_of_the_binary),
+    ("the_guard_hook_asks_when_senpai_does_not_answer", the_guard_hook_asks_when_senpai_does_not_answer),
+    ("options_of_the_agent_hooks_are_checked", options_of_the_agent_hooks_are_checked),
 ];
 
 fn s(path: &Path) -> String {
@@ -378,4 +387,315 @@ fn install_built_in_skill_missing_and_invalid_roots_and_symlinks() {
     assert_eq!(sym_gate.json()["hooks"]["state"], json!("foreign"));
     assert!(std::fs::symlink_metadata(xdg_git.join("senpai-gate.inc")).unwrap().file_type().is_symlink());
     assert_eq!(read(&target_gate), "# Managed by senpai install. Do not edit by hand.\n");
+}
+
+const REPORT: &str = "session report claude";
+
+struct AgentHome {
+    dir: TempDir,
+    config: PathBuf,
+}
+
+impl AgentHome {
+    fn new() -> Self {
+        let dir = TempDir::new();
+        let config = dir.path().join("global.yaml");
+        write(&config, "trusted_roots: []\n");
+        let home = Self { dir, config };
+        write(&home.claude(), &format!(r#"{{
+  "model": "x",
+  "ratio": 1.50,
+  "hooks": {{
+    "PreToolUse": [
+      {{"matcher": "Bash", "hooks": [{{"type": "command", "command": "proxy hook claude"}}]}},
+      {{
+        "matcher": "AskUserQuestion|ExitPlanMode",
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "{program} {REPORT}",
+            "timeout": 5
+          }}
+        ]
+      }},
+      {{
+        "matcher": "Bash",
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "/opt/bin/othertool guard"
+          }}
+        ]
+      }},
+      {{"matcher": "Bash", "hooks": [{{"type": "command", "command": "~/old/senpai guard claude"}}]}}
+    ],
+    "SessionStart": [
+      {{"hooks": [{{"type": "command", "command": "/bin/sh -c 'mine é 2>/dev/null || true'"}}, {{"type": "command", "command": "senpai session hook claude"}}]}},
+      {{"hooks": [{{"type": "command", "command": "senpai lint docs --hook"}}]}}
+    ]
+  }},
+  "theme": "dark"
+}}
+"#, program = binary().display()));
+        write(&home.home().join(".claude-work/settings.json"), "{\"model\":\"y\"}");
+        std::fs::create_dir_all(home.home().join(".claude-empty")).unwrap();
+        write(&home.agy(), r#"{
+  "othertool": {
+    "enabled": true,
+    "PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "/opt/bin/othertool hook agy", "timeout": 15}]}],
+    "PreInvocation": [{"type": "command", "command": "/opt/bin/othertool hook agy", "timeout": 15}]
+  },
+  "mine": {"Stop": [{"type": "command", "command": "say done"}]}
+}
+"#);
+        let extensions = home.home().join(".pi/agent/extensions");
+        std::fs::create_dir_all(extensions.join("other")).unwrap();
+        std::os::unix::fs::symlink("/opt/othertool/pi", extensions.join("othertool")).unwrap();
+        home
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn claude(&self) -> PathBuf {
+        self.home().join(".claude/settings.json")
+    }
+
+    fn agy(&self) -> PathBuf {
+        self.home().join(".gemini/config/hooks.json")
+    }
+
+    fn install(&self, args: &[&str]) -> Run {
+        run_install(args, &self.home(), &self.config, None)
+    }
+
+    fn states(run: &Run) -> Vec<String> {
+        run.json()["agents"].as_array().unwrap_or_else(|| panic!("{run:?}")).iter().map(|place| format!("{} {}", place["agent"].as_str().unwrap(), place["state"].as_str().unwrap())).collect()
+    }
+}
+
+fn commands(path: &Path) -> Vec<String> {
+    fn collect(event: &str, value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| collect(event, item, found)),
+            Value::Object(object) => {
+                found.extend(object.get("command").and_then(Value::as_str).map(|command| format!("{event}: {command}")));
+                object.iter().for_each(|(key, value)| collect(if key == "hooks" { event } else { key }, value, found));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    collect("", &serde_json::from_str(&read(path)).unwrap(), &mut found);
+    found
+}
+
+fn the_hooks_of_the_agents_are_installed_only_when_asked() {
+    let home = AgentHome::new();
+    let files = [home.claude(), home.home().join(".claude-work/settings.json"), home.agy()];
+    let before = files.each_ref().map(|path| read(path));
+    for args in [&[][..], &["--check"], &["--remove"]] {
+        let run = home.install(args);
+        assert!(run.json().get("agents").is_none(), "{run:?}");
+    }
+    let check = home.install(&["--check", "--agents"]);
+    assert_eq!((check.code, AgentHome::states(&check)), (EXIT_NOT_APPROVED, vec!["claude stale".into(), "claude missing".into(), "agy missing".into(), "pi missing".into()]));
+    assert_eq!(files.each_ref().map(|path| read(path)), before);
+    assert!(!home.home().join(".pi/agent/extensions/senpai").exists());
+}
+
+fn installed_hooks_replace_older_ones_of_senpai_and_leave_the_rest() {
+    let home = AgentHome::new();
+    let program = binary().display().to_string();
+    std::fs::set_permissions(home.claude(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let before: Value = serde_json::from_str(&read(&home.agy())).unwrap();
+    let run = home.install(&["--agents"]);
+    assert_eq!((run.code, AgentHome::states(&run)), (EXIT_OK, vec!["claude installed".into(), "claude installed".into(), "agy installed".into(), "pi installed".into()]));
+
+    let text = read(&home.claude());
+    assert_eq!(std::fs::metadata(home.claude()).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(text.starts_with("{\n  \"model\": \"x\",\n  \"ratio\": 1.50,\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"proxy hook claude\"}]},\n"), "{text}");
+    assert!(text.contains("\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"/bin/sh -c 'mine é 2>/dev/null || true'\"}]},\n"), "{text}");
+    assert!(text.ends_with("\n  },\n  \"theme\": \"dark\"\n}\n"), "{text}");
+
+    let found = commands(&home.claude());
+    let of = |event: &str| found.iter().filter_map(|line| line.strip_prefix(&format!("{event}: "))).collect::<Vec<_>>();
+    let report = format!("{program} {REPORT}");
+    let guard = of("PreToolUse")[3];
+    assert_eq!(of("PreToolUse"), ["proxy hook claude", &report, "/opt/bin/othertool guard", guard]);
+    assert!(guard.starts_with(&format!("[ -s {program} ] && {program} guard claude || echo '{{")), "{guard}");
+    assert_eq!(of("SessionStart"), ["/bin/sh -c 'mine é 2>/dev/null || true'", &format!("{program} lint docs --hook"), &format!("{program} session hook claude"), &report]);
+    assert_eq!(of("PostToolUse"), [format!("{program} session hook claude")]);
+    let mut reported: Vec<&str> = found.iter().filter_map(|line| line.strip_suffix(&format!(": {report}"))).collect();
+    reported.sort_unstable();
+    assert_eq!(reported, ["Interrupt", "Notification", "PermissionRequest", "PostToolBatch", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "StopFailure", "SubagentStop", "UserPromptSubmit"]);
+
+    let sorted = |path: &Path| {
+        let mut found = commands(path);
+        found.retain(|line| !line.contains("proxy") && !line.contains("mine") && !line.contains("othertool"));
+        found.sort();
+        found
+    };
+    let work = home.home().join(".claude-work/settings.json");
+    assert_eq!(sorted(&work), sorted(&home.claude()));
+    assert!(read(&work).starts_with("{\"model\":\"y\", \"hooks\": {") && !read(&work).contains('\n'));
+
+    let hooks: Value = serde_json::from_str(&read(&home.agy())).unwrap();
+    assert_eq!(hooks["othertool"], before["othertool"]);
+    assert_eq!(hooks["mine"], json!({"Stop": [{"type": "command", "command": "say done"}]}));
+    assert_eq!(hooks["senpai-guard"]["PreToolUse"][0]["matcher"], json!("run_command"));
+    assert_eq!(hooks["senpai-hook"]["PreInvocation"][0]["command"], json!(format!("{program} session hook agy")));
+    assert_eq!(hooks["senpai"].as_object().unwrap().keys().collect::<Vec<_>>(), ["PostToolUse", "PreInvocation", "PreToolUse", "Stop"]);
+
+    let extensions = home.home().join(".pi/agent/extensions");
+    assert_eq!(read(&extensions.join("senpai/index.ts")), read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("integrations/pi/index.ts")));
+    assert!(extensions.join("other").is_dir() && extensions.join("othertool").is_symlink());
+
+    let after = [&home.claude(), &work, &home.agy()].map(|path| read(path));
+    assert_eq!(home.install(&["--agents"]).code, EXIT_OK);
+    assert_eq!([&home.claude(), &work, &home.agy()].map(|path| read(path)), after, "a second install changes nothing");
+    let check = home.install(&["--check"]);
+    assert_eq!((check.code, AgentHome::states(&check).len()), (EXIT_OK, 4), "a plain check tells about installed hooks");
+}
+
+fn a_changed_hook_is_stale_and_removal_leaves_only_the_others() {
+    let home = AgentHome::new();
+    let others = |path: &Path| commands(path).into_iter().filter(|line| !line.contains("senpai ")).collect::<Vec<_>>();
+    let before = [others(&home.claude()), others(&home.agy())];
+    assert_eq!(home.install(&["--agents"]).code, EXIT_OK);
+    write(&home.claude(), &read(&home.claude()).replace("\"matcher\": \"Bash\",", "\"matcher\": \"Basher\","));
+    std::fs::remove_file(home.home().join(".pi/agent/extensions/senpai")).unwrap();
+    let check = home.install(&["--check"]);
+    assert_eq!((check.code, AgentHome::states(&check)), (EXIT_NOT_APPROVED, vec!["claude stale".into(), "claude installed".into(), "agy installed".into(), "pi missing".into()]));
+    assert_eq!(home.install(&["--agents"]).code, EXIT_OK);
+
+    let removed = home.install(&["--remove", "--agents"]);
+    assert_eq!((removed.code, AgentHome::states(&removed)), (EXIT_OK, vec!["claude removed".into(), "claude removed".into(), "agy removed".into(), "pi removed".into()]));
+    assert_eq!([others(&home.claude()), others(&home.agy())], before);
+    assert!([home.claude(), home.agy(), home.home().join(".claude-work/settings.json")].iter().all(|path| !read(path).contains("senpai")));
+    assert_eq!(read(&home.home().join(".claude-work/settings.json")), "{\"model\":\"y\"}");
+    assert_eq!(home.install(&["--remove", "--agents"]).code, EXIT_OK);
+}
+
+fn a_command_that_does_more_than_the_guard_is_not_ours() {
+    let home = AgentHome::new();
+    let mixed = ["/opt/bin/othertool guard && /opt/bin/audit log", "senpai guard claude; /opt/bin/check", "senpai guard claude || /opt/bin/check"];
+    let entries: Vec<Value> = mixed.iter().map(|command| json!({"matcher": "Bash", "hooks": [{"type": "command", "command": command}]})).collect();
+    write(&home.claude(), &json!({"hooks": {"PreToolUse": entries}}).to_string());
+    for args in [&["--agents"][..], &["--remove", "--agents"]] {
+        assert_eq!(home.install(args).code, EXIT_OK);
+        let found = commands(&home.claude());
+        assert!(mixed.iter().all(|command| found.contains(&format!("PreToolUse: {command}"))), "{found:?}");
+    }
+}
+
+fn a_settings_file_that_cannot_be_edited_changes_nothing() {
+    for (broken, part) in [("{\"hooks\": ", "not valid JSON"), ("[]", "not a JSON object"), ("{\"senpai-guard\": 7}", "senpai-guard is not"), ("{\"a\": {}, \"a\": 1}", "it holds a twice"), ("{\"mine\": {\"Stop\": [], \"Stop\": []}}", "it holds Stop twice"), ("{\"senpai-guard\": {\"PreToolUse\": {}}}", "senpai-guard.PreToolUse is not")] {
+        let home = AgentHome::new();
+        let before = read(&home.claude());
+        write(&home.agy(), broken);
+        let run = home.install(&["--agents"]);
+        assert_eq!((run.code, run.stdout.as_str()), (EXIT_ERROR, ""));
+        assert!(run.stderr.contains("hooks.json") && run.stderr.contains(part), "{}", run.stderr);
+        assert_eq!((read(&home.claude()), read(&home.agy())), (before, broken.to_string()));
+        assert!(!home.home().join(".claude/skills").exists());
+    }
+}
+
+fn linked_settings_and_agents_that_are_not_there() {
+    let home = AgentHome::new();
+    let dotfiles = home.home().join("dotfiles/claude.json");
+    write(&dotfiles, &read(&home.claude()));
+    std::fs::remove_file(home.claude()).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/claude.json", home.claude()).unwrap();
+    std::fs::create_dir_all(home.home().join(".claude-same")).unwrap();
+    std::os::unix::fs::symlink("../.claude/settings.json", home.home().join(".claude-same/settings.json")).unwrap();
+    std::fs::remove_dir_all(home.home().join(".gemini")).unwrap();
+    std::fs::remove_dir_all(home.home().join(".pi")).unwrap();
+    let run = home.install(&["--agents"]);
+    assert_eq!((run.code, AgentHome::states(&run)), (EXIT_OK, vec!["claude installed".into(), "claude installed".into(), "agy skipped".into(), "pi skipped".into()]));
+    assert!(home.claude().is_symlink() && read(&dotfiles).contains("guard claude"));
+    assert!(!home.home().join(".gemini").exists() && !home.home().join(".pi").exists());
+
+    let foreign = AgentHome::new();
+    write(&foreign.home().join(".pi/agent/extensions/senpai/index.ts"), "mine");
+    let run = foreign.install(&["--agents"]);
+    assert_eq!((run.code, AgentHome::states(&run).pop()), (EXIT_NOT_APPROVED, Some("pi foreign".into())));
+}
+
+fn the_pi_extension_is_that_of_the_binary() {
+    let home = AgentHome::new();
+    let state = home.dir.path().join("state");
+    let install = |args: &[&str]| {
+        let mut command = senpai(["install", "--agents"]);
+        run(command.args(args).env("HOME", home.home()).env(CONFIG_ENV, &home.config).env(HOME_ENV, &state))
+    };
+    assert_eq!(install(&[]).code, EXIT_OK);
+    let extension = state.join("integrations/pi");
+    assert_eq!(std::fs::read_link(home.home().join(".pi/agent/extensions/senpai")).unwrap(), extension);
+    assert_eq!(read(&extension.join("index.ts")), read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("integrations/pi/index.ts")));
+    write(&extension.join("index.ts"), "older");
+    assert_eq!(AgentHome::states(&install(&["--check"])).pop(), Some("pi stale".into()));
+    assert_eq!(install(&[]).code, EXIT_OK);
+    assert_eq!(install(&["--check"]).code, EXIT_OK);
+}
+
+/// Claude Code and Antigravity run the command when a hook fails, so a program that does not answer must still ask.
+fn the_guard_hook_asks_when_senpai_does_not_answer() {
+    let dir = TempDir::new();
+    let home = dir.path().join("a home's");
+    let program = home.join("bin/senpai");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::copy(binary(), &program).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let mut command = Command::new(&program);
+    isolate(&mut command).args(["install", "--agents"]).env("HOME", &home).env_remove("GIT_CONFIG_GLOBAL").env_remove("XDG_CONFIG_HOME");
+    assert_eq!(run(&mut command).code, EXIT_OK);
+    write(&home.join("shop/.workbench.yaml"), "senpai:\n  ask_before: [git push]\n");
+
+    let hook = |path: &str| commands(&home.join(path)).into_iter().find_map(|line| Some(line.strip_prefix("PreToolUse: ")?.to_string()).filter(|line| line.contains("guard"))).unwrap();
+    let hooks = [("claude", hook(".claude/settings.json")), ("agy", hook(".gemini/config/hooks.json"))];
+    let answer = |agent: &str, line: &str, words: &str| {
+        let shop = home.join("shop");
+        let event = match agent {
+            "claude" => json!({"tool_name": "Bash", "cwd": shop, "tool_input": {"command": words}}),
+            _ => json!({"hookEventName": "PreToolUse", "cwd": shop, "toolCall": {"name": "run_command", "args": {"CommandLine": words}}}),
+        };
+        let run = run_with(Command::new("/bin/sh").args(["-c", line]).env("HOME", &home), Some(event.to_string().as_bytes()), 20);
+        assert_eq!(run.code, 0, "{run:?}");
+        run
+    };
+    for (agent, line) in &hooks {
+        assert!(answer(agent, line, "git push").stdout.contains("needs your approval"));
+        assert!(!answer(agent, line, "ls").stdout.contains("ask"));
+    }
+    for (name, script) in [("missing", None), ("for another system", Some("\x7fELF")), ("exit 1", Some("#!/bin/sh\nexit 1\n")), ("exit 2", Some("#!/bin/sh\nexit 2\n")),
+                           ("killed", Some("#!/bin/sh\nkill -9 $$\n")), ("empty", Some("")), ("not executable", Some("#!/bin/sh\nexit 0\n"))] {
+        std::fs::remove_file(&program).unwrap();
+        if let Some(body) = script {
+            crate::support::script(&program, body);
+        }
+        if name == "not executable" {
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        for (agent, line) in &hooks {
+            let stdout = answer(agent, line, "ls").stdout;
+            let question: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{name}: {e}: {stdout}"));
+            let decision = if *agent == "claude" { &question["hookSpecificOutput"]["permissionDecision"] } else { &question["decision"] };
+            assert!(["ask", "force_ask"].contains(&decision.as_str().unwrap()), "{name}: {stdout}");
+            assert!(stdout.contains("senpai install --agents"));
+        }
+        write(&program, "");
+    }
+}
+
+fn options_of_the_agent_hooks_are_checked() {
+    let home = AgentHome::new();
+    for args in [&["--check", "--remove"][..], &["--agents", "now"]] {
+        let run = home.install(args);
+        assert_eq!((run.code, run.stdout.as_str()), (EXIT_ERROR, ""), "{args:?}");
+        assert!(run.stderr.contains("usage: senpai install"));
+    }
 }
