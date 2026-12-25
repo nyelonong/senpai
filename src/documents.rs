@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, DocumentFolder};
+use crate::config::DocumentFolder;
 use crate::html::{self, Visitor};
 use crate::json::{Object, Value};
 use crate::work::{failed, Outcome};
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
+mod folders;
 mod search;
+use folders::{Folders, Unread};
 pub(crate) use search::search;
 
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
@@ -25,12 +27,9 @@ const NOT_HERE: &str = "There is no document at this address. It was moved or de
 
 static FOUND: Mutex<Vec<(DocumentFolder, Instant, Vec<PathBuf>)>> = Mutex::new(Vec::new());
 
-fn folders() -> Outcome<Vec<DocumentFolder>> {
-    Config::folders().map_err(|e| e.message())
-}
-
 pub(crate) fn has_page() -> bool {
-    folders().map_or(true, |folders| !folders.is_empty())
+    let folders = folders::read();
+    !folders.listed.is_empty() || !folders.unread.is_empty()
 }
 
 fn is_skipped(name: &OsStr) -> bool {
@@ -96,13 +95,13 @@ fn open_real(path: &Path) -> Option<(fs::File, fs::Metadata)> {
 }
 
 pub(crate) fn read(parts: &[&str], visitor: Visitor) -> Result<Object, Refusal> {
-    let folders = folders().map_err(|error| (500, error))?;
+    let folders = folders::read();
     let asked: String = parts.iter().map(|part| format!("/{}", html::percent_decode(part))).collect();
     let found = fs::canonicalize(asked).ok().filter(|path| path.to_str().is_some_and(is_markdown)).and_then(|path| {
-        let home = home_of(&folders, &path)?;
+        let home = home_of(&folders.listed, &path)?;
         Some((open_real(&path)?.0, home, path))
     });
-    let (file, home, path) = found.ok_or((404, NOT_HERE.to_string()))?;
+    let (file, home, path) = found.ok_or_else(|| folders.unread.first().map_or((404, NOT_HERE.to_string()), |unread| (500, unread.text())))?;
     let name = path.strip_prefix(&home).unwrap_or(&path).to_string_lossy();
     Ok(read_text(file, &path, visitor)?.with("folder", last_names(&home, 1)).with("name", &*name))
 }
@@ -213,14 +212,16 @@ struct Listed {
 struct Found {
     files: Vec<Listed>,
     problems: Vec<Value>,
+    unread: Vec<Unread>,
 }
 
 fn find() -> Result<Found, Refusal> {
-    let folders = folders().map_err(|error| (500, error))?;
-    if folders.is_empty() {
+    let Folders { listed: folders, unread } = folders::read();
+    if folders.is_empty() && unread.is_empty() {
         return Err((404, "The config lists no `folders` with documents.".into()));
     }
-    let (mut all, mut problems, mut known) = (Vec::new(), Vec::new(), HashSet::new());
+    let mut problems: Vec<Value> = unread.iter().map(|unread| Value::from(unread.text())).collect();
+    let (mut all, mut known) = (Vec::new(), HashSet::new());
     for folder in &folders {
         let homes = homes_of(folder).unwrap_or_else(|problem| {
             problems.push(Value::from(problem));
@@ -238,7 +239,7 @@ fn find() -> Result<Found, Refusal> {
             all.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
         }
     }
-    Ok(Found { files: all, problems })
+    Ok(Found { files: all, problems, unread })
 }
 
 fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
@@ -251,7 +252,7 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
 }
 
 pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
-    let Found { files, problems } = find()?;
+    let Found { files, problems, unread } = find()?;
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
     documents.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
     let homes: BTreeSet<&Path> = documents.iter().map(|document| document.home.as_path()).collect();
@@ -268,7 +269,7 @@ pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("problems", problems))
+    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>()))
 }
 
 #[cfg(test)]

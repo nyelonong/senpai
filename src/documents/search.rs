@@ -167,7 +167,7 @@ fn look_at(query: &Query, path: &Path, home: &Path, visitor: Visitor, bytes: &mu
 
 pub(crate) fn search(asked: &str, visitor: Visitor) -> Result<Object, Refusal> {
     let _one = ONE_SEARCH_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let Found { files, problems } = find()?;
+    let Found { files, problems, .. } = find()?;
     let (mut hits, mut unsearched, mut bytes) = (Vec::new(), 0usize, Vec::new());
     if let Some(query) = Query::new(asked) {
         for Listed { path, home } in &files {

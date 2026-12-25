@@ -137,7 +137,10 @@ pub struct Phones {
 
 impl Phones {
     pub fn new() -> Self {
-        let desk = Desk::new();
+        Self::of(Desk::new())
+    }
+
+    pub fn of(desk: Desk) -> Self {
         let tailscale = Tailscale::new(&desk);
         Self { service: ActivatedService::with_phone_door(desk), host: HOST.into(), tailscale }
     }

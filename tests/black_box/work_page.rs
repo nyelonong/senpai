@@ -625,6 +625,7 @@ fn documents_come_from_the_folders_of_the_config() {
                 {"folder": 2, "name": "ideas/names.md", "title": "Names for a cup shop", "changed": 3000},
             ],
             "problems": [],
+            "unread": [],
         })
     );
     assert!(get(&shelf.page.url).text().contains("data-place=\"documents\""));
@@ -693,9 +694,10 @@ fn a_document_opens_only_from_a_listed_folder() {
 fn a_config_that_cannot_be_read_opens_no_document() {
     let shelf = Shelf::new();
     shelf.page.desk.configure("folders: notes\n");
-    let refused = shelf.page.get("api/documents");
+    let list = shelf.list();
+    assert_eq!((&list["documents"], &list["unread"]), (&json!([]), &json!([{"file": "config.yaml", "why": "folders must be a list"}])), "{list}");
+    let refused = shelf.open("notes/ideas/names.md");
     assert!(refused.status == 500 && refused.text().contains("folders must be a list"), "{}", refused.text());
-    assert_eq!(shelf.open("notes/ideas/names.md").status, 500);
     assert!(get(&shelf.page.url).text().contains("data-place=\"documents\""), "the page of the documents shows the error");
     assert_eq!(shelf.page.works()["works"].as_array().unwrap().len(), 1);
 }
@@ -771,7 +773,8 @@ fn a_search_reads_only_what_a_document_opens() {
     shelf.page.desk.configure(&format!("folders: [\"{0}/gone\", \"{0}/notes\"]\n", top.display()));
     assert!(search(&shelf, "names")["problems"][0].as_str().unwrap().contains("/gone"));
     shelf.page.desk.configure("folders: notes\n");
-    assert_eq!(shelf.page.get("api/search?q=zebra").status, 500);
+    let unread = search(&shelf, "zebra");
+    assert!(unread["total"] == 0 && unread["problems"][0].as_str().unwrap().contains("config.yaml"), "{unread}");
     shelf.page.desk.configure("");
     assert_eq!(shelf.page.get("api/search?q=zebra").status, 404);
 }

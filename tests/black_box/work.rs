@@ -75,7 +75,14 @@ impl Desk {
         if config.exists() {
             command.env(CONFIG_ENV, config);
         }
+        if self.person().exists() {
+            command.env("HOME", self.person());
+        }
         command
+    }
+
+    pub fn person(&self) -> PathBuf {
+        self.tmp.path().join("home/ada")
     }
 
     pub fn configure(&self, text: &str) {

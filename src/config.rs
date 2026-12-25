@@ -128,6 +128,10 @@ impl Config {
         Ok(Self::global_settings()?.folders)
     }
 
+    pub fn global_path() -> PathBuf {
+        env_path(CONFIG_ENV).or_else(default_path).unwrap_or_default()
+    }
+
     pub fn go_config_for(repository: &Path) -> Result<Option<PathBuf>> {
         Ok(Self::load()?.ancestor_settings(repository)?.into_iter().find_map(|settings| settings.go_config))
     }
@@ -349,7 +353,7 @@ fn parse_agent_checks(names: &Value, label: &str) -> std::result::Result<Vec<Str
     Ok(found)
 }
 
-fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
+pub fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
     let path = os::expanduser(text.as_bytes());
     if !os::isabs(&path) {
         return Err(format!("folders must hold full paths: {text}"));
