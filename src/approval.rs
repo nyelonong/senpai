@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result};
 use crate::json::{Object, Value};
 use crate::pystr::PyStr;
-use crate::{commands, html, inbox};
+use crate::{commands, html, inbox, ledger, reviewer};
 
 pub(crate) const ENDED_OP: &str = "approval-ended";
 pub(crate) const ASK_OP: &str = "approval";
@@ -98,17 +98,22 @@ fn find(waiting: &[Waiting], token: &str, asked_at: Instant) -> std::result::Res
     }
 }
 
-fn reason(error: &Error) -> String {
-    let message = error.message();
-    match message.as_str() {
-        "" => "The command was interrupted.".into(),
-        commands::CODE_CHANGED => "The code changed while the review was open.".into(),
-        commands::DOCUMENT_CHANGED => "The document changed while the review was open.".into(),
-        _ => {
-            let mut letters = message.chars();
-            let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
-            format!("{first}{}{}", letters.as_str(), if message.ends_with('.') { "" } else { "." })
+/// Only fixed sentences: a message can hold what a reviewer or Git printed,
+/// with the address and the key of a page in it.
+fn reason(error: &Error) -> &'static str {
+    match error {
+        Error::Interrupted => "The command was interrupted.",
+        Error::Launcher(message) => match message.as_str() {
+            reviewer::INTERRUPTION => "The command was interrupted.",
+            commands::REVIEW_TIMED_OUT | commands::DOCUMENT_TIMED_OUT => "The time limit of the review ended before the command could finish.",
+            _ => "The reviewer program failed. The details are in the terminal of your agent.",
+        },
+        Error::Result(message) if message == commands::CODE_CHANGED => "The code changed while the review was open.",
+        Error::Result(message) if message == commands::DOCUMENT_CHANGED => "The document changed while the review was open.",
+        Error::Other(message) if message.starts_with(ledger::CANNOT_APPEND) => {
+            "The approval ledger could not be written. The details are in the terminal of your agent."
         }
+        _ => "The command failed. The details are in the terminal of your agent.",
     }
 }
 

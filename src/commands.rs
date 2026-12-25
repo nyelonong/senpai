@@ -17,6 +17,8 @@ use crate::reviewer::{self, Launch, HTML_REVIEWER};
 use crate::snapshot::{collect_snapshot, Snapshot};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
+pub(crate) const REVIEW_TIMED_OUT: &str = "the review timed out before a human decided";
+pub(crate) const DOCUMENT_TIMED_OUT: &str = "the document review timed out before a human decided";
 pub(crate) const CODE_CHANGED: &str =
     "the reviewed repository state changed while the human was deciding; run the review again for the current state";
 pub(crate) const DOCUMENT_CHANGED: &str =
@@ -40,11 +42,7 @@ pub struct ProcessLauncher<'a> {
 
 impl Launcher for ProcessLauncher<'_> {
     fn launch(&mut self, launcher: &str, flag: &str, request_json: &str, timeout: Option<u64>, recovery: Option<&mut Recovery>, screenshot_dir: Option<&str>) -> Result<Vec<u8>> {
-        let timed_out = if flag == "--review-doc" {
-            "the document review timed out before a human decided"
-        } else {
-            "the review timed out before a human decided"
-        };
+        let timed_out = if flag == "--review-doc" { DOCUMENT_TIMED_OUT } else { REVIEW_TIMED_OUT };
         let url_file = recovery.as_ref().map(|r| r.url_file());
         let launch = Launch { launcher, flag, request_json, timeout, timed_out, url_file, screenshot_dir, rex_block: self.rex_block };
         match recovery {

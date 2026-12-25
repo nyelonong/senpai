@@ -402,6 +402,8 @@ pub fn watch(
     Ok(Finished { status, output, diagnostics })
 }
 
+pub(crate) const INTERRUPTION: &str = "the review was interrupted; no approval was returned";
+
 /// Runs the reviewer in its own session, relays its stderr live, and kills
 /// its whole process group when it ends, so nothing it started outlives it.
 pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> Result<()>) -> Result<Vec<u8>> {
@@ -424,16 +426,15 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
         command.env(URL_FILE_ENV, os::os_path(path));
     }
     let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
-    let interruption = "the review was interrupted; no approval was returned";
     if interrupted() {
-        return Err(Error::Launcher(interruption.into()));
+        return Err(Error::Launcher(INTERRUPTION.into()));
     }
     let child = start(&mut command).map_err(|e| {
         Error::Launcher(format!("unable to run the reviewer: {}", os_error(&e, Some(command_line[0].as_bytes()))))
     })?;
     let Finished { status, output, diagnostics } =
         watch(child, launch.timeout, |pid| started(pid, &command_line)).map_err(|ended| match ended {
-            Ended::Interrupted => Error::Launcher(interruption.into()),
+            Ended::Interrupted => Error::Launcher(INTERRUPTION.into()),
             Ended::TimedOut => Error::Launcher(launch.timed_out.into()),
             Ended::Failed(error) => error,
         })?;

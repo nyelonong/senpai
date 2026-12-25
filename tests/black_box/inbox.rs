@@ -44,6 +44,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_reviewer_without_a_client_never_says_approved", a_reviewer_without_a_client_never_says_approved),
     ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
     ("a_stuck_service_does_not_hold_the_command", a_stuck_service_does_not_hold_the_command),
+    ("the_page_never_shows_the_output_of_the_reviewer", the_page_never_shows_the_output_of_the_reviewer),
+    ("an_approval_after_which_the_time_ran_out_says_so", an_approval_after_which_the_time_ran_out_says_so),
     ("the_answer_never_stops_a_service_of_another_build", the_answer_never_stops_a_service_of_another_build),
     ("home_owned_by_another_user_is_refused", home_owned_by_another_user_is_refused),
     ("waiting_for_a_person_leaves_the_processor_alone", waiting_for_a_person_leaves_the_processor_alone),
@@ -792,8 +794,10 @@ fn an_approval_that_cannot_be_recorded_is_refused_on_the_page() {
     std::fs::create_dir(&ledger).unwrap();
     let answer = answer_to_approval(&url, "decision");
     assert_eq!(answer["state"], "refused");
-    assert!(answer["reason"].as_str().unwrap().starts_with("Unable to append to the approval ledger"), "{answer}");
-    assert_eq!(process.finish().0, EXIT_ERROR);
+    assert_eq!(answer["reason"], "The approval ledger could not be written. The details are in the terminal of your agent.");
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_ERROR);
+    assert!(err.contains("unable to append to the approval ledger"), "{err}");
 }
 
 fn an_approval_whose_client_died_is_never_recorded() {
@@ -840,6 +844,35 @@ fn a_stuck_service_does_not_hold_the_command() {
     let request = json!({"version": "1", "review_id": "r".repeat(40_000), "criterion": "ship it", "repositories": [{"root": root}]}).to_string();
     let result = case.run_bounded(&binary(), &["review", "--json", &request], 15);
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stderr);
+}
+
+/// A reviewer that runs the built-in one, then `after`.
+fn reviewer_then(case: &mut Case, after: &str) {
+    let path = script(&case.temp().join("wrapped"), &format!("#!/bin/sh\n{} \"$@\"\n{after}\n", reviewer_launcher()));
+    case.set(REVIEWER_ENV, shell_quote(path.to_str().unwrap()));
+}
+
+fn the_page_never_shows_the_output_of_the_reviewer() {
+    let mut case = Case::new();
+    reviewer_then(&mut case, "echo 'inbox at http://127.0.0.1:1/token/' >&2; exit 3");
+    let (mut process, url) = case.review(&case.repo("one"));
+    let answer = answer_to_approval(&url, "decision");
+    assert_eq!(answer, json!({"state": "refused", "reason": "The reviewer program failed. The details are in the terminal of your agent."}));
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_ERROR);
+    assert!(err.contains("inbox at http://127.0.0.1:1/token/"), "{err}");
+}
+
+fn an_approval_after_which_the_time_ran_out_says_so() {
+    let mut case = Case::new();
+    case.set(TIMEOUT_ENV, "4");
+    reviewer_then(&mut case, "sleep 20");
+    let (mut process, url) = case.review(&case.repo("one"));
+    let answer = answer_to_approval(&url, "decision");
+    assert_eq!(answer, json!({"state": "refused", "reason": "The time limit of the review ended before the command could finish."}));
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_ERROR);
+    assert!(err.contains("the review timed out before a human decided"), "{err}");
 }
 
 /// Every build stops its idle service for an object of another build, and
