@@ -19,7 +19,8 @@ export REAL_GIT SENPAI ROOT
 mkdir -p "$HOME" "$ROOT/bin"
 
 # This git stands for another program that writes at an exact moment. It runs
-# $ROOT/before once before the first `git $WHEN` of senpai, and $ROOT/after once after it.
+# $ROOT/before once before the first `git $WHEN` of senpai on the real index, and $ROOT/after once
+# after it. senpai has a private index too, which it uses to see what a commit would hold.
 cat > "$ROOT/bin/git" <<'WRAPPER'
 #!/bin/bash
 sub=${3:-}
@@ -29,7 +30,7 @@ if [ -n "${WHEN:-}" ] && [ ! -e "$ROOT/fired" ]; then
   case "$WHEN" in
     page) ps -o args= -p $PPID | grep -q html-review && hit=1 ;;
     commit) [ "$sub" = commit ] || [ "$sub" = update-ref ] && hit=1 ;; # update-ref: the fix may not use git commit
-    *) [ "$sub" = "$WHEN" ] && hit=1 ;;
+    *) [ "$sub" = "$WHEN" ] && [ -z "${GIT_INDEX_FILE:-}" ] && hit=1 ;;
   esac
 fi
 if [ -n "${hit:-}" ]; then

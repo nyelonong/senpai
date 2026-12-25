@@ -348,6 +348,8 @@ they were. `verify` and `consume` remain for range and pull request reviews.
   comes before Git finishes, the next `senpai commit` says so: review again, then commit.
 - **`revoke`.** After the last check its `reason` says that it is too late, and names the commit.
 - **No commit possible.** When Git cannot store the files as they are, `preflight` and `review` say why and no page opens.
+- **Nothing to store.** When Git would store what the last commit has already, `commit` makes no commit there
+  and uses up the approval. `commits` in the result lists only the commits that exist.
 - **A submodule beside its repository.** Name the submodule first. The repository then gets the commit that
   senpai just made from the approved files of the submodule.
 - **An older approval.** An approval of uncommitted changes from senpai 0.7.0 or older needs a new review.
@@ -357,7 +359,10 @@ What remains open:
 - A program that runs as you can change `.git`, the ledger or the senpai program itself, or commit with
   `--no-verify`; senpai finds a changed commit at best afterwards.
 - The approval trusts the service and the browser to show what the page process sent.
-- The page does not say that a merge is open, and a submodule shows only its commit.
+- The page does not say that a merge is open, and a submodule shows only its commit. When the merge keeps your files,
+  the page lists no file, and your approval still makes the merge commit.
+- When a commit fails, senpai puts the index back. What another program staged during that commit is then no
+  longer staged.
 - A Git filter that stores the same file differently each time needs a `git add` for that file before the review.
 - A staged change to a file outside a sparse checkout is shown and committed as a deletion.
 - A repository inside the reviewed one, which Git does not track, is on the page but not in the commit.

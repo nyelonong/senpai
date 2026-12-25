@@ -87,6 +87,7 @@ struct Done<'a> {
 
 enum Ended {
     Committed { id: String, problem: Option<String> },
+    NothingToCommit,
     Refused { approval_is_gone: bool, reason: String },
 }
 
@@ -156,6 +157,10 @@ impl<'a> Prepared<'a> {
             for (path, commit) in commits {
                 tree::point_submodule(git, &self.root, path, commit)?;
             }
+        }
+        let baseline = &self.snapshot.baseline;
+        if plan.parents == [baseline.clone()] && plan.tree == line(&git::run(git, &self.root, &["rev-parse", &format!("{baseline}^{{tree}}")])?) {
+            return Ok(Ended::NothingToCommit);
         }
         let hooks = HookFolder::create(git, &self.root, &plan)?;
         let mut args = git::args(&["commit", "--quiet", "-m"]);
@@ -270,13 +275,6 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
     let mut commits: Vec<Done> = Vec::new();
     let mut failure = None;
-    if prepared.is_empty() {
-        let mut locked = ledger::Locked::open(&ledgers)?;
-        if let Some(reason) = missing_approval()? {
-            return refuse(reason);
-        }
-        locked.append(&ledger::Entry::new("consumed", field("decision"), Value::from(snapshot.fingerprint.as_str()), field("criterion"), &repositories))?;
-    }
     for (index, repository) in &prepared {
         let (tree, parents) = repository.planned()?;
         let plan = Plan {
@@ -297,6 +295,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
                 commits.push(Done { repository, id });
                 failure = problem;
             }
+            Ok(Ended::NothingToCommit) => {}
             Ok(Ended::Refused { approval_is_gone: true, reason }) if commits.is_empty() => return refuse(reason),
             Ok(Ended::Refused { reason, .. }) => failure = Some(reason),
             Err(error) => failure = Some(error.message()),
@@ -312,6 +311,13 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         } else {
             format!("{failure}\nalready committed: {}; the approval is spent", done.join(", "))
         }));
+    }
+    if commits.is_empty() {
+        let mut locked = ledger::Locked::open(&ledgers)?;
+        if let Some(reason) = missing_approval()? {
+            return refuse(reason);
+        }
+        locked.append(&ledger::Entry::new("consumed", field("decision"), Value::from(snapshot.fingerprint.as_str()), field("criterion"), &repositories))?;
     }
     let commits = commits
         .iter()

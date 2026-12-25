@@ -46,6 +46,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_revoke_finds_the_repository_by_each_of_its_names", a_revoke_finds_the_repository_by_each_of_its_names),
     ("a_merge_that_keeps_the_files_is_committed", a_merge_that_keeps_the_files_is_committed),
     ("an_approval_of_nothing_is_used_up_too", an_approval_of_nothing_is_used_up_too),
+    ("a_change_that_git_stores_as_before_needs_no_commit", a_change_that_git_stores_as_before_needs_no_commit),
+    ("the_same_content_can_be_approved_again_during_a_commit", the_same_content_can_be_approved_again_during_a_commit),
     ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
     ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
     ("an_index_that_another_program_holds_is_left_alone", an_index_that_another_program_holds_is_left_alone),
@@ -680,6 +682,21 @@ fn commits_where_a_repository_is_unusual() {
     check(&unconverted, &[], "+page\n.gitattributes\n");
     assert_eq!(git(&unconverted.root, &["show", "HEAD:+page"]), "1\r\n");
 
+    // Git reads the attributes in the index when those on the disk are a link.
+    for is_new in [true, false] {
+        let linked = Shop::new();
+        git(&linked.root, &["checkout", "-q", "--", "price"]);
+        write(&linked.root.join("rules"), "* text=auto\n");
+        if !is_new {
+            write(&linked.root.join(".gitattributes"), "* text=auto\n");
+        }
+        commit(&linked.root, "attributes");
+        let _ = std::fs::remove_file(linked.root.join(".gitattributes"));
+        std::os::unix::fs::symlink("rules", linked.root.join(".gitattributes")).expect("a link");
+        write(&linked.root.join("+page"), "1\r\n");
+        check(&linked, &[], "+page\n.gitattributes\n");
+    }
+
     let folder = Shop::new();
     std::fs::remove_file(folder.root.join("price")).expect("remove");
     write(&folder.root.join("price/cups"), "1\n");
@@ -997,6 +1014,49 @@ fn an_approval_of_nothing_is_used_up_too() {
     assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
     assert_eq!(ledger(&shop.root).last().expect("an entry")["state"], json!("consumed"));
     assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
+}
+
+fn a_change_that_git_stores_as_before_needs_no_commit() {
+    let taken_back = || {
+        let shop = Shop::new();
+        git(&shop.root, &["add", "price"]);
+        write(&shop.root.join("price"), "price 1\n");
+        shop
+    };
+    let shop = taken_back();
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!((result.code, &result.json()["commits"]), (EXIT_OK, &json!([])), "{}", result.stderr);
+    assert_eq!(ledger(&shop.root).last().expect("an entry")["state"], json!("consumed"));
+
+    for is_first in [true, false] {
+        let shop = taken_back();
+        let beside = make_repo(shop.tmp.path(), "beside");
+        write(&beside.join("a.py"), "changed\n");
+        let mut roots = [text(&shop.root), text(&beside)];
+        if !is_first {
+            roots.reverse();
+        }
+        let mut command = senpai(["review", "--criterion", "c", "--repo", &roots[0], "--repo", &roots[1]]);
+        shop.prepare(&mut command);
+        let (child, url) = shop.open(&mut command);
+        approve(&url);
+        assert_eq!(finish(child, 30).code, EXIT_OK);
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+        assert_eq!(git(&beside, &["show", "HEAD:a.py"]), "changed\n");
+        assert_eq!(shop.commits(), 1);
+    }
+}
+
+fn the_same_content_can_be_approved_again_during_a_commit() {
+    let shop = Shop::new();
+    shop.review(&[]);
+    shop.hook("pre-commit", "read -r entry < <(grep '\"approved\"' .git/task-review-approval.jsonl); echo \"$entry\" >> .git/task-review-approval.jsonl");
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
+    assert_eq!(shop.commits(), 2);
 }
 
 fn a_head_outside_the_branches_has_the_last_check_too() {

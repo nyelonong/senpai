@@ -152,6 +152,10 @@ branch move, or refuses. See `src/commit_hook.rs`, and `src/rule.rs` for the rul
 | `newLine` | A new entry never joins a half-written one | |
 | `consumeFirst` | One lock for each write, and `consumed` is there before the branch moves | The lock ends before Git does. A new approval of the same content counts for a commit that already runs. An approval stays used when Git fails in that last step |
 | `reviewId` | The client refuses the result of another review | |
+| `reportParent` | A commit is reported by its id, also when a hook puts another commit on top | Its tree and parents are compared before the branch moves, not after |
+
+Property D says that an approval leads to a commit. In the code it can also lead to no commit, when Git
+would store what the last commit has already. Then the approval is used up and senpai lists no commit.
 
 No checker looked at these differences. The tests and `gaps.sh` cover them, and the model does not.
 

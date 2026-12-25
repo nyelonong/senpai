@@ -33,8 +33,12 @@ fn call_with_paths(git: &dyn Git, root: &[u8], command: &[&str], paths: &[Vec<u8
     Ok(())
 }
 
+fn is_attributes(path: &PyStr) -> bool {
+    path.as_wtf8().rsplit(|&byte| byte == b'/').next() == Some(b".gitattributes")
+}
+
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
-    let (mut gone, mut present) = (Vec::new(), Vec::new());
+    let (mut gone, mut attributes, mut present) = (Vec::new(), Vec::new(), Vec::new());
     let is_absent = |path: &PyStr| -> Result<bool> {
         let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
         Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
@@ -47,13 +51,18 @@ pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
                 gone.push(encode_path(old)?);
             }
         }
-        // Absent files go first: Git reads a .gitattributes that is only in the index, so
-        // the content of the others must not depend on the order. Git also refuses to
-        // touch a file of a folder that is a link now, but the file is gone all the same.
-        if is_absent(path)? || is_behind_link(root, path)? { &mut gone } else { &mut present }.push(encode_path(path)?);
+        // Git converts a file by the .gitattributes in the index when the disk has none that
+        // it reads, so those and the absent files go first. Git also refuses to touch
+        // a file of a folder that is a link now, but the file is gone all the same.
+        let is_gone = is_absent(path)? || is_behind_link(root, path)?;
+        let list = if is_gone { &mut gone } else if is_attributes(path) { &mut attributes } else { &mut present };
+        list.push(encode_path(path)?);
     }
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
-    call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &present)
+    for paths in [attributes, present] {
+        call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &paths)?;
+    }
+    Ok(())
 }
 
 fn is_behind_link(root: &[u8], path: &PyStr) -> Result<bool> {
@@ -242,7 +251,7 @@ impl PlannedTree {
         let is_new = |entry: &StatusEntry| {
             let path = entry.path.as_wtf8();
             let folders = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()));
-            entry.kind == EntryKind::Untracked && !is_strict && !folders.into_iter().any(|folder| old.contains(&folder))
+            entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !folders.into_iter().any(|folder| old.contains(&folder))
         };
         stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
         let not_stored: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
