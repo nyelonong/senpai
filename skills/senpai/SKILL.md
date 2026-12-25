@@ -555,7 +555,7 @@ crashed inbox fails the review closed (exit 2). `senpai inbox` reopens the page,
 review waits under **For you**;
 `SENPAI_INBOX=0` gives a review its own one-off page instead. Inside Tern, a new
 review opens the page in a browser block beside the agent's pane; inside Rex,
-a split there shows the page through terminal-browser, or `senpai tui` without it; `SENPAI_SURFACE=browser` keeps the browser.
+a split there shows the page through terminal-browser when it is installed; `SENPAI_SURFACE=browser` keeps the browser.
 The terminal-browser split is the default when `REX_BLOCK` identifies the Rex
 pane; `REX_SESSION` is not needed. If the delegate might lose that environment,
 capture the original full pane ID before dispatch and pass it as `--rex-block`

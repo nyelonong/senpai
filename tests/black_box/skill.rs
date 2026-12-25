@@ -207,7 +207,7 @@ fn the_skill_and_the_help_name_every_command() {
     let help = |args: &[&str]| run(&mut senpai(args)).stdout;
     let skill = read(&source().join("SKILL.md"));
     let overview = help(&["--help"]);
-    for command in ["review", "commit", "work", "task", "session", "lint", "open", "address", "inbox", "tui", "ask", "install", "skill", "serve"] {
+    for command in ["review", "commit", "work", "task", "session", "lint", "open", "address", "inbox", "ask", "install", "skill", "serve"] {
         assert!(overview.lines().any(|line| line.starts_with(&format!("  {command} "))), "{command} is not in senpai --help");
     }
     for group in ["work", "task", "session", "lint"] {

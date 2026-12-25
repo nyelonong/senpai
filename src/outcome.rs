@@ -12,7 +12,6 @@ use crate::result::ReviewResult;
 use crate::{commands, html, inbox, ledger, reviewer};
 
 pub(crate) const ENDED_OP: &str = "review-ended";
-pub(crate) const ASK_OP: &str = "outcome";
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 const KEPT: Duration = Duration::from_secs(600);
 
@@ -70,10 +69,6 @@ impl Outcomes {
             });
             self.told.notify_all();
         }
-    }
-
-    pub(crate) fn now(&self, token: &str) -> Object {
-        find(&self.lock(), token, Instant::now()).unwrap_or_else(|_| state("waiting"))
     }
 
     pub(crate) fn wait(&self, token: &str) -> Object {
@@ -140,8 +135,8 @@ mod tests {
             outcomes.decided(token, "approve");
         }
         outcomes.end(&review.with("state", "recorded").with("decision", "approve"));
-        let answers = ["first", "second"].map(|token| outcomes.now(token));
-        assert_eq!(answers, [state("waiting"), state("recorded")]);
+        let answers = ["first", "second"].map(|token| find(&outcomes.lock(), token, Instant::now()).ok());
+        assert_eq!(answers, [None, Some(state("recorded"))]);
     }
 
     #[test]
@@ -152,7 +147,7 @@ mod tests {
             outcomes.add("one", &review);
             outcomes.decided("one", decision);
             outcomes.end(&review.with("state", "recorded").with("decision", recorded));
-            assert_eq!(outcomes.now("one"), state("unknown"), "{decision}");
+            assert_eq!(outcomes.wait("one"), state("unknown"), "{decision}");
         }
     }
 }

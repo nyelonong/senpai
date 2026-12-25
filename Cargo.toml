@@ -7,16 +7,13 @@ description = "Human-in-the-loop review for coding agents"
 publish = false
 
 [dependencies]
-crossterm = "0.28"
 fancy-regex = "0.19"
 libc = "0.2"
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 sha1 = "0.10"
 sha2 = "0.10"
 # tiny_http 0.12.0 can leave a connection queued with no thread to answer it.
 # Return to a crates.io release that contains https://github.com/tiny-http/tiny-http/pull/291.
 tiny_http = { git = "https://github.com/tiny-http/tiny-http", rev = "cb5b83100f7c3ba4a73b9a64d9072cdc3b41d88a", default-features = false }
-unicode-width = "0.2"
 
 [profile.release]
 lto = true

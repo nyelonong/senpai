@@ -79,11 +79,6 @@ pub const TESTS: &[(&str, fn())] = &[
     ("cancelled_question_is_withdrawn", cancelled_question_is_withdrawn),
     ("question_times_out", question_times_out),
     ("question_usage_errors", question_usage_errors),
-    ("review_decided_over_the_socket", review_decided_over_the_socket),
-    ("terminal_view_counts_as_opening_the_page", terminal_view_counts_as_opening_the_page),
-    ("withdrawn_review_cannot_be_decided", withdrawn_review_cannot_be_decided),
-    ("question_answered_over_the_socket", question_answered_over_the_socket),
-    ("review_opens_beside_the_agent_in_rex", review_opens_beside_the_agent_in_rex),
     ("explicit_rex_block_opens_document_review_without_rex_env", explicit_rex_block_opens_document_review_without_rex_env),
     ("failed_explicit_rex_block_does_not_open_default_browser", failed_explicit_rex_block_does_not_open_default_browser),
     ("failed_split_leaves_the_review_waiting", failed_split_leaves_the_review_waiting),
@@ -98,13 +93,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("question_shows_the_inbox_in_tern", question_shows_the_inbox_in_tern),
     ("rex_shows_the_real_page_with_terminal_browser", rex_shows_the_real_page_with_terminal_browser),
     (
-        "rex_falls_back_to_the_terminal_view_when_the_page_pane_closes",
-        rex_falls_back_to_the_terminal_view_when_the_page_pane_closes,
+        "a_page_pane_that_closes_right_away_leaves_the_review_waiting",
+        a_page_pane_that_closes_right_away_leaves_the_review_waiting,
     ),
+    ("rex_without_terminal_browser_uses_the_browser", rex_without_terminal_browser_uses_the_browser),
     ("killed_client_closes_the_rex_page_pane", killed_client_closes_the_rex_page_pane),
     ("timed_out_review_closes_its_page_pane", timed_out_review_closes_its_page_pane),
     ("interrupted_question_closes_its_tern_page", interrupted_question_closes_its_tern_page),
-    ("tui_needs_a_terminal", tui_needs_a_terminal),
 ];
 
 /// Git settings for the repositories these tests build.
@@ -124,14 +119,6 @@ fn sleep(seconds: f64) {
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
-}
-
-/// `str(value)` for an item id.
-fn id_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
 }
 
 /// A GET whose JSON body is returned; a non-success status fails the test.
@@ -353,7 +340,7 @@ impl Case {
         (process, inbox, item)
     }
 
-    /// One request on the inbox socket, as `TerminalSurfaceTest.call`.
+    /// One request on the inbox socket.
     fn call(&self, message: Value) -> Value {
         socket_call(&self.home, message)
     }
@@ -806,15 +793,23 @@ fn an_approval_that_cannot_be_recorded_is_refused_on_the_page() {
     assert!(err.contains("unable to append to the approval ledger"), "{err}");
 }
 
+fn has_no_outcome_yet(url: &str) -> bool {
+    use std::io::{Read, Write};
+    let (address, path) = split_url(url);
+    let mut stream = std::net::TcpStream::connect(&address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    stream.write_all(format!("GET {path}api/outcome HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes()).unwrap();
+    stream.read(&mut [0; 1]).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+}
+
 fn an_approval_whose_client_died_is_never_recorded() {
     let case = Case::new();
     let (mut process, url) = case.review(&case.repo("one"));
-    let key = split_url(&url).1.trim_matches('/').to_string();
     process.signal(libc::SIGSTOP);
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     process.kill();
     process.communicate();
-    assert_eq!(case.call(json!({"op": "outcome", "key": key})), json!({"state": "waiting"}));
+    assert!(has_no_outcome_yet(&url));
 }
 
 fn request_changes() -> Value {
@@ -864,12 +859,11 @@ fn changes_that_cannot_be_recorded_are_refused_on_the_page() {
 fn changes_whose_client_died_are_never_recorded() {
     let case = Case::new();
     let (mut process, url) = case.review(&case.repo("one"));
-    let key = split_url(&url).1.trim_matches('/').to_string();
     process.signal(libc::SIGSTOP);
     assert_eq!(post_status(&format!("{url}api/decision"), &request_changes()), 204);
     process.kill();
     process.communicate();
-    assert_eq!(case.call(json!({"op": "outcome", "key": key})), json!({"state": "waiting"}));
+    assert!(has_no_outcome_yet(&url));
 }
 
 fn a_reviewer_without_a_client_never_says_approved() {
@@ -1348,115 +1342,12 @@ fn question_usage_errors() {
     assert!(!case.home.exists(), "usage errors start no service");
 }
 
-// -- the terminal surface: `senpai tui` over the socket, Rex and Tern -------
-
-fn review_decided_over_the_socket() {
-    let case = Case::new();
-    let root = case.repo("one");
-    let (mut process, _) = case.review(&root);
-    let items = case.call(json!({"op": "items"}))["items"].as_array().expect("items").clone();
-    assert_eq!(items.len(), 1, "{items:?}");
-    let id = items[0]["id"].clone();
-    let payload = case.call(json!({"op": "payload", "id": id}));
-    assert_eq!((payload["kind"].clone(), payload["title"].clone()), (json!("diff"), json!("ship it")));
-    let key = payload["key"].clone();
-    let wrong = case.call(json!({"op": "decide", "id": id, "key": "not-the-key", "decision": approve()}));
-    assert!(wrong["error"].as_str().unwrap_or("").contains("no longer waiting"), "{wrong}");
-    assert_eq!(payload["payload"]["repositories"][0]["files"][0]["path"], "notes.txt");
-    let refused = case.call(json!({"op": "decide", "id": id, "key": key,
-                                   "decision": {"decision": "request-changes", "annotations": []}}));
-    assert!(refused["error"].as_str().unwrap_or("").contains("comment"), "{refused}");
-    let bad_line = json!({"text": "x", "target": {"scope": "line", "repository": root.to_string_lossy(),
-                                                  "path": "notes.txt", "side": "new",
-                                                  "start_line": 99, "end_line": 99}});
-    let refused = case.call(json!({"op": "decide", "id": id, "key": key,
-                                   "decision": {"decision": "approve", "annotations": [bad_line]}}));
-    assert!(refused["error"].as_str().unwrap_or("").contains("is not a line"), "{refused}");
-    assert!(process.running());
-    let mut good_line = bad_line.clone();
-    good_line["target"]["start_line"] = json!(2);
-    good_line["target"]["end_line"] = json!(2);
-    assert_eq!(
-        case.call(json!({"op": "decide", "id": id, "key": key,
-                         "decision": {"decision": "approve", "annotations": [good_line]}})),
-        json!({"decided": true})
-    );
-    let (code, result, err) = process.finish();
-    assert_eq!(code, EXIT_OK, "{err}");
-    assert_eq!(result.expect("a result")["annotations"][0]["target"]["start_line"], 2);
-    assert_eq!(case.verify(&root), EXIT_OK);
-    let late = case.call(json!({"op": "decide", "id": id, "key": key, "decision": approve()}));
-    assert!(late["error"].as_str().unwrap_or("").contains("no longer waiting"), "{late}");
-}
-
-fn terminal_view_counts_as_opening_the_page() {
-    let mut case = Case::new();
-    case.set(TIMEOUT_ENV, "0");
-    case.set(IDLE_ENV, "2");
-    let (mut process, _) = case.review(&case.repo("one"));
-    let items = case.call(json!({"op": "items"}))["items"].as_array().expect("items").clone();
-    assert_eq!(items.len(), 1, "{items:?}");
-    let id = items[0]["id"].clone();
-    let key = case.call(json!({"op": "payload", "id": id}))["key"].clone();
-    sleep(3.0);
-    assert!(process.running(), "the idle limit must not cancel a review open in the terminal");
-    case.call(json!({"op": "decide", "id": id, "key": key, "decision": approve()}));
-    assert_eq!(process.finish().0, EXIT_OK);
-}
-
-fn withdrawn_review_cannot_be_decided() {
-    let case = Case::new();
-    let (mut process, _) = case.review(&case.repo("one"));
-    let items = case.call(json!({"op": "items"}))["items"].as_array().expect("items").clone();
-    assert_eq!(items.len(), 1, "{items:?}");
-    let id = items[0]["id"].clone();
-    let key = case.call(json!({"op": "payload", "id": id}))["key"].clone();
-    process.kill();
-    process.communicate();
-    wait_for(10.0, "withdrawal", || (case.call(json!({"op": "items"}))["items"] == json!([])).then_some(()));
-    let reply = case.call(json!({"op": "decide", "id": id, "key": key, "decision": approve()}));
-    assert!(reply["error"].as_str().unwrap_or("").contains("no longer waiting"), "{reply}");
-}
-
-fn question_answered_over_the_socket() {
-    let case = Case::new();
-    let (mut process, _, item) = case.ask(&["--question", "Which port?", "--option", "8080"]);
-    let id = item["id"].clone();
-    let mut payload = case.call(json!({"op": "payload", "id": id}));
-    let key = payload.as_object_mut().expect("an object").remove("key").expect("a key");
-    assert_eq!(payload, json!({"kind": "question", "title": "Which port?", "options": ["8080"]}));
-    let wrong = case.call(json!({"op": "decide", "id": id, "key": key, "decision": {"option": "1"}}));
-    assert!(wrong["error"].as_str().unwrap_or("").contains("not one of"), "{wrong}");
-    assert_eq!(
-        case.call(json!({"op": "decide", "id": id, "key": key, "decision": {"option": "8080", "text": ""}})),
-        json!({"decided": true})
-    );
-    let (code, result, _) = process.finish();
-    assert_eq!((code, result.expect("a result")["option"].clone()), (EXIT_OK, json!("8080")));
-}
-
-fn review_opens_beside_the_agent_in_rex() {
-    let mut case = Case::new();
-    let record = case.fake_rex(0, true);
-    let (mut process, _) = case.review(&case.repo("one"));
-    let items = case.items(&case.inbox_url());
-    assert_eq!(items.len(), 1, "{items:?}");
-    let calls = wait_for(10.0, "the rex split", || Some(fakes::rex_calls(&record)).filter(|c| !c.is_empty()));
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let call = &calls[0];
-    assert_eq!(
-        call[..11].to_vec(),
-        strings(&["split", "-s", "block:agent", "-b", "block:agent", "--split=right", "--focus=false", "--label",
-                  "senpai", "--shell=none", "--"])
-    );
-    assert_eq!(call[11..13].to_vec(), vec!["/usr/bin/env".to_string(), format!("{HOME_ENV}={}", case.home.display())]);
-    assert_eq!(call[14..].to_vec(), vec!["tui".to_string(), "--item".to_string(), id_text(&items[0]["id"])]);
-    process.kill();
-}
+// -- panes in Rex and Tern ---------------------------------------------------
 
 fn explicit_rex_block_opens_document_review_without_rex_env() {
     let mut case = Case::new();
     let record = case.fake_rex(0, true);
+    case.fake_terminal_browser();
     for name in REX_ENV { case.env.remove(name); }
     let doc = case.temp().join("plan.md");
     write(&doc, "# Plan\n");
@@ -1477,6 +1368,7 @@ fn explicit_rex_block_opens_document_review_without_rex_env() {
 fn failed_explicit_rex_block_does_not_open_default_browser() {
     let mut case = Case::new();
     let record = case.fake_rex(3, true);
+    case.fake_terminal_browser();
     for name in REX_ENV { case.env.remove(name); }
     let browser = case.temp().join("browser-opener");
     for opener in ["open", "xdg-open"] {
@@ -1505,6 +1397,7 @@ fn failed_explicit_rex_block_does_not_open_default_browser() {
 fn failed_split_leaves_the_review_waiting() {
     let mut case = Case::new();
     let record = case.fake_rex(3, true);
+    case.fake_terminal_browser();
     let url_file = case.temp().join("one.url");
     let repo = case.repo("one").to_string_lossy().into_owned();
     let mut process = case.start(&["review", "--criterion", "ship it", "--repo", &repo], Some(&url_file));
@@ -1520,17 +1413,18 @@ fn failed_split_leaves_the_review_waiting() {
 fn question_opens_in_rex_and_surface_none_does_not() {
     let mut case = Case::new();
     let record = case.fake_rex(0, true);
-    let (mut process, _, item) = case.ask(&["--question", "Ready?"]);
-    let calls = wait_for(10.0, "the rex split", || Some(fakes::rex_calls(&record)).filter(|c| !c.is_empty()));
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let call = &calls[0];
-    assert_eq!(call[call.len() - 3..].to_vec(), vec!["tui".to_string(), "--item".to_string(), id_text(&item["id"])]);
+    case.fake_terminal_browser();
+    let (mut process, inbox, _) = case.ask(&["--question", "Ready?"]);
+    let splits = || fakes::rex_calls(&record).into_iter().filter(|call| call[0] == "split").collect::<Vec<_>>();
+    let shown = wait_for(10.0, "the rex split", || splits().pop());
+    let (_, port_and_path) = inbox.split_once("127.0.0.1").unwrap();
+    assert!(shown.last().unwrap().ends_with(&format!(".localhost{port_and_path}")), "{shown:?}");
     process.kill();
     process.communicate();
     case.set(SURFACE_ENV, "none");
     let (mut process, _, _) = case.ask(&["--question", "Quiet?"]);
     sleep(0.5);
-    assert_eq!(fakes::rex_calls(&record).len(), 1);
+    assert_eq!(splits().len(), 1);
     process.kill();
 }
 
@@ -1551,6 +1445,7 @@ fn tern_wins_over_rex_and_surface_can_choose() {
     let mut case = Case::new();
     let tern = case.fake_tern("ok");
     let rex = case.fake_rex(0, true);
+    case.fake_terminal_browser();
     let (mut process, _) = case.review(&case.repo("one"));
     wait_for(10.0, "the tern page", || (!fakes::tern_ops(&tern).is_empty()).then_some(()));
     assert_eq!(fakes::rex_calls(&rex), Vec::<Vec<String>>::new());
@@ -1637,21 +1532,34 @@ fn rex_shows_the_real_page_with_terminal_browser() {
     );
 }
 
-fn rex_falls_back_to_the_terminal_view_when_the_page_pane_closes() {
+fn a_page_pane_that_closes_right_away_leaves_the_review_waiting() {
     let mut case = Case::new();
     let record = case.fake_rex(0, false);
     case.fake_terminal_browser();
-    let (mut process, _) = case.review(&case.repo("one"));
-    let calls = wait_for(10.0, "the fallback", || Some(fakes::rex_calls(&record)).filter(|c| c.len() >= 4));
-    assert_eq!(calls[2][..3].to_vec(), strings(&["api", "call", "-s"]), "the dead page pane is closed");
-    let last = &calls[3];
-    assert_eq!(last[last.len() - 3..last.len() - 1].to_vec(), strings(&["tui", "--item"]));
-    process.kill();
-    let err = process.communicate().stderr;
-    assert!(
-        err.contains("unable to open the page in Rex (the browser pane closed right away); using the terminal view"),
-        "{err}"
-    );
+    let (mut process, url) = case.review(&case.repo("one"));
+    let calls = wait_for(10.0, "the dead pane to be closed", || Some(fakes::rex_calls(&record)).filter(|c| c.len() >= 3));
+    assert_eq!(calls[2][..3].to_vec(), strings(&["api", "call", "-s"]));
+    assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert!(err.contains("unable to open the review in Rex (the browser pane closed right away)"), "{err}");
+}
+
+fn rex_without_terminal_browser_uses_the_browser() {
+    let mut case = Case::new();
+    let record = case.fake_rex(0, true);
+    let opened = case.temp().join("opened");
+    for opener in ["open", "xdg-open"] {
+        script(&case.bin_dir().join(opener), &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", opened.display()));
+    }
+    case.set(NO_BROWSER_ENV, "0");
+    let (mut process, url) = case.review(&case.repo("one"));
+    assert_eq!(wait_for_line(&opened, 10.0), case.inbox_url());
+    assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
+    let (code, _, err) = process.finish();
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert!(!err.contains("Rex"), "{err}");
+    assert_eq!(fakes::rex_calls(&record), Vec::<Vec<String>>::new());
 }
 
 fn killed_client_closes_the_rex_page_pane() {
@@ -1690,12 +1598,4 @@ fn interrupted_question_closes_its_tern_page() {
     let run = process.communicate();
     assert_eq!(run.code, EXIT_ERROR);
     assert_eq!(fakes::tern_ops(&record).last(), Some(&json!({"op": "close", "block": 42})));
-}
-
-fn tui_needs_a_terminal() {
-    let case = Case::new();
-    let result = case.run_bounded(&binary(), &["tui"], 10);
-    assert_eq!(result.code, EXIT_ERROR);
-    let bad = case.run_bounded(&binary(), &["tui", "--item", "x"], 10);
-    assert!(bad.stderr.contains("--item needs a number"), "{}", bad.stderr);
 }

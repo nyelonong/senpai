@@ -2,7 +2,7 @@
 
 Start with the [README](README.md) for installation and your first review.
 
-[Review](#review) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Questions](#questions-in-an-open-review) · [Inbox](#inbox) · [Terminal and Rex](#terminal-and-rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
+[Review](#review) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Questions](#questions-in-an-open-review) · [Inbox](#inbox) · [Rex](#rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
 
 ## Install options
 
@@ -316,7 +316,7 @@ first. Without a list the page stays as it is, and `checked` refuses to record.
 - senpai does not look into a submodule or another repository inside, so it always shows as changed.
 - The record is `senpai-checked.json` in the Git folder of the checkout, so each worktree has its own.
   When it is damaged, the checks count as not run.
-- It is not part of the fingerprint, the ledger or the result. The terminal UI does not show it.
+- It is not part of the fingerprint, the ledger or the result.
 
 ## Verify and commit
 
@@ -1012,16 +1012,9 @@ show it, the item still waits in the inbox and the browser opens instead. Tern
 and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
 `SENPAI_SURFACE=none` to turn them off.
 
-## Terminal and Rex
+## Rex
 
-`senpai tui` shows the inbox in a terminal and works with keys or the mouse:
-click a line or drag across lines to select them, click **Comment**, then
-**Approve** or **Request changes**. Every decision asks
-for confirmation first. `senpai tui --item ID` opens one item and exits once it
-is decided, here or in the browser. When a decision is not recorded or not confirmed, it stays open,
-says why and shows your comments. Press `?` for all keys.
-
-- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows **For you**); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
+- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, a split beside the pane shows the real review page (a question shows **For you**), and closes after the decision. Without it, new items open in the browser as they do outside Rex. If the split cannot open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use the browser.
 - **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.
   If the launcher might lose the environment, pass the saved value as
   `--rex-block BLOCK` in the arguments to `review` or `review-doc`. The flag
@@ -1030,7 +1023,6 @@ says why and shows your comments. Press `?` for all keys.
   fails, the review stays in the inbox without opening a default browser.
   Senpai does not select a focused pane on your behalf.
 - **`SENPAI_SURFACE`** chooses where new items appear: `auto` (default: Tern inside Tern, Rex inside Rex, else the browser), `browser`, `tern`, `rex` or `none`.
-- **Same checks.** The terminal sends decisions to the service, which checks them exactly like the page's. Document reviews show the markdown source lines, so comments land on the same lines. The Guided tab and syntax colors stay in the browser.
 
 ## Agent skill
 

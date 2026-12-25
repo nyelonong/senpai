@@ -50,7 +50,6 @@ mod screenshots;
 mod session;
 mod snapshot;
 mod talk;
-mod tui;
 mod watch;
 mod work;
 mod work_page;
@@ -87,7 +86,6 @@ fn main() -> ExitCode {
         Some("phone") => Some(phone::main),
         Some("ask") => Some(inbox::ask_main),
         Some("answer") => Some(answer::main),
-        Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),
         Some("install") => Some(install::main),
         Some("work") => Some(work::work_main),

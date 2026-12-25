@@ -2,7 +2,7 @@
 
 senpai is the human-in-the-loop review client for coding agents. It must fail closed: an error, a malformed reviewer result or a change to the reviewed state never grants approval.
 
-The inbox service (`senpai serve`) only queues, shows and relays. Keep every approval decision (snapshot, fingerprint, recheck, ledger) in the client, so a dead or misbehaving service fails reviews closed. Tests must never touch the real inbox or Rex/Tern panes: the black-box suite (`tests/black_box/`) runs every command with `SENPAI_INBOX=0` or a private `SENPAI_HOME`, without `REX_SESSION`/`REX_BLOCK`/`TERN_PANE`, and with `SENPAI_TERMINAL_BROWSER=none`. The terminal UI (`senpai tui`) only sends decisions to the service, which checks them like the page's.
+The inbox service (`senpai serve`) only queues, shows and relays. Keep every approval decision (snapshot, fingerprint, recheck, ledger) in the client, so a dead or misbehaving service fails reviews closed. Tests must never touch the real inbox or Rex/Tern panes: the black-box suite (`tests/black_box/`) runs every command with `SENPAI_INBOX=0` or a private `SENPAI_HOME`, without `REX_SESSION`/`REX_BLOCK`/`TERN_PANE`, and with `SENPAI_TERMINAL_BROWSER=none`.
 
 What senpai must be, in each change:
 

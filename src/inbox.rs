@@ -356,8 +356,7 @@ fn exchange_within(message: Object, wait: Option<Duration>) -> Result<(BufReader
     Err(Error::Launcher(last))
 }
 
-/// One request that needs no further reply, such as the terminal UI's.
-pub fn request(message: Object) -> Result<Object> {
+fn request(message: Object) -> Result<Object> {
     exchange(message).map(|(_, reply)| reply)
 }
 
@@ -443,50 +442,7 @@ fn surface(browser: bool, explicit_rex: Option<&str>) -> Surface {
         "rex" => Surface::Rex(rex_block()),
         "tern" => Surface::Tern,
         _ if tern_pane().is_some() => Surface::Tern,
-        _ => rex_block().map_or(browser_or_quiet, |block| Surface::Rex(Some(block))),
-    }
-}
-
-/// Opens `senpai tui --item ID` in a split beside the agent's Rex pane.
-/// Failure is reported, never fatal: the item still waits in the inbox.
-fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let id = match id {
-        Value::Int(id) => id.to_string(),
-        _ => return Err("the service did not name the item".into()),
-    };
-    let mut command = Command::new("rex");
-    command.args([
-        "split", "-s", block, "-b", block, "--split=right", "--focus=false", "--label", "senpai", "--shell=none", "--",
-    ]);
-    // The split runs with Rex's environment, not this process's, so the
-    // service location is passed on explicitly.
-    if let Some(home) = std::env::var_os(HOME_ENV).filter(|v| !v.is_empty()) {
-        let mut assignment = std::ffi::OsString::from(format!("{HOME_ENV}="));
-        assignment.push(home);
-        command.arg("/usr/bin/env").arg(assignment);
-    }
-    let mut child = command
-        .arg(exe)
-        .args(["tui", "--item", &id])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("unable to run rex: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("rex split exited with {status}")),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("rex split did not finish".into());
-            }
-            Err(error) => return Err(error.to_string()),
-        }
+        _ => rex_block().filter(|_| terminal_browser().is_some()).map_or(browser_or_quiet, |block| Surface::Rex(Some(block))),
     }
 }
 
@@ -663,7 +619,8 @@ fn private_host(url: &str, label: &str) -> String {
 }
 
 /// Opens `url` with terminal-browser in a Rex split beside the agent's pane.
-fn open_rex_page(block: &str, program: &std::path::Path, url: &str) -> std::result::Result<Shown, String> {
+fn open_rex_page(block: &str, url: &str) -> std::result::Result<Shown, String> {
+    let program = terminal_browser().ok_or("terminal-browser is not installed")?;
     let url = private_host(url, &os::uuid4_hex()[..16]);
     let mut command = Command::new("rex");
     command
@@ -705,45 +662,23 @@ fn open_rex_page(block: &str, program: &std::path::Path, url: &str) -> std::resu
 }
 
 /// Shows a new item where `surface` says. `page` is the web page to show:
-/// the review page, or the inbox for a question. In Rex the page opens with
-/// terminal-browser when it is installed, else `senpai tui`. Anything that
-/// fails falls back to the browser when it is allowed. Returns the pane to
-/// close once the item is done.
-fn present(surface: Surface, browser: bool, id: &Value, page: &str, inbox: &str, producer: &str) -> Option<Shown> {
-    let failed = |place: &str, error: String| {
-        diag::write(&format!("{producer}: unable to open the review in {place} ({error})\n"));
-        if browser {
-            html::open_browser(inbox);
-        }
+/// the review page, or the inbox for a question. Anything that fails falls
+/// back to the browser when it is allowed. Returns the pane to close once the
+/// item is done.
+fn present(surface: Surface, browser: bool, page: &str, inbox: &str, producer: &str) -> Option<Shown> {
+    let (place, opened) = match surface {
+        Surface::Rex(block) => ("Rex", block.ok_or("REX_BLOCK is not set".into()).and_then(|block| open_rex_page(&block, page))),
+        Surface::Tern => ("Tern", open_tern_page(page).map(Shown::Tern)),
+        Surface::Browser | Surface::Quiet => return None,
     };
-    match surface {
-        Surface::Rex(Some(block)) => {
-            if let Some(program) = terminal_browser() {
-                match open_rex_page(&block, &program, page) {
-                    Ok(shown) => return Some(shown),
-                    Err(error) => diag::write(&format!(
-                        "{producer}: unable to open the page in Rex ({error}); using the terminal view\n"
-                    )),
-                }
+    opened
+        .inspect_err(|error| {
+            diag::write(&format!("{producer}: unable to open the review in {place} ({error})\n"));
+            if browser {
+                html::open_browser(inbox);
             }
-            if let Err(error) = open_rex_split(&block, id) {
-                failed("Rex", error);
-            }
-            None
-        }
-        Surface::Rex(None) => {
-            failed("Rex", "REX_BLOCK is not set".into());
-            None
-        }
-        Surface::Tern => match open_tern_page(page) {
-            Ok(block) => Some(Shown::Tern(block)),
-            Err(error) => {
-                failed("Tern", error);
-                None
-            }
-        },
-        Surface::Browser | Surface::Quiet => None,
-    }
+        })
+        .ok()
 }
 
 fn answer_key() -> Option<PyStr> {
@@ -811,8 +746,7 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
     diag::write(&format!("{}: inbox {inbox}\n", html::PRODUCER));
     let url_file = url_file();
     html::publish_url(url_file.as_deref(), &url);
-    let id = reply.get("id").unwrap_or(&Value::Null);
-    let shown = present(surface, browser, id, &url, &inbox, html::PRODUCER);
+    let shown = present(surface, browser, &url, &inbox, html::PRODUCER);
     let message = read_message(&mut reader);
     html::withdraw_url(url_file.as_deref());
     if let Some(shown) = shown {
@@ -835,6 +769,9 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
 // ---------------------------------------------------------------------------
 
 struct Ask {
+    /// Ids restart with the service; the key does not, so an answer reaches only
+    /// the question that was shown.
+    key: String,
     options: Vec<PyStr>,
     answer: Mutex<Option<Value>>,
     answered: Condvar,
@@ -860,11 +797,6 @@ impl Ask {
     }
 }
 
-enum Found {
-    Review(Arc<Session>, &'static str, PyStr, String),
-    Question(Arc<Ask>, PyStr, String),
-}
-
 enum Kind {
     Review { session: Arc<Session>, mode: &'static str },
     Question(Arc<Ask>),
@@ -872,9 +804,6 @@ enum Kind {
 
 struct Item {
     id: u64,
-    /// A random secret per item. Ids restart with the service; the key does
-    /// not, so a decision from the terminal reaches only the item it showed.
-    key: String,
     title: PyStr,
     places: Vec<PyStr>,
     created: Instant,
@@ -1043,11 +972,7 @@ impl Service {
         let mut inbox = self.lock();
         inbox.next_id += 1;
         let id = inbox.next_id;
-        let key = match &kind {
-            Kind::Review { session, .. } => session.token().to_string(),
-            Kind::Question(_) => os::token_urlsafe(24),
-        };
-        inbox.items.push(Item { id, key, title, places, created: Instant::now(), kind, limits });
+        inbox.items.push(Item { id, title, places, created: Instant::now(), kind, limits });
         id
     }
 
@@ -1100,7 +1025,7 @@ impl Service {
                     Kind::Question(ask) => {
                         let question = base.with("kind", "question").with("options", Value::Array(ask.options.iter().map(Value::from).collect()));
                         match with_keys {
-                            true => question.with("key", item.key.as_str()),
+                            true => question.with("key", ask.key.as_str()),
                             false => question,
                         }
                     }
@@ -1108,13 +1033,6 @@ impl Service {
             })
             .collect();
         Value::Array(items)
-    }
-
-    fn find(&self, id: i128) -> Option<Found> {
-        self.lock().items.iter().find(|item| item.id as i128 == id).map(|item| match &item.kind {
-            Kind::Review { session, mode } => Found::Review(Arc::clone(session), mode, item.title.clone(), item.key.clone()),
-            Kind::Question(ask) => Found::Question(Arc::clone(ask), item.title.clone(), item.key.clone()),
-        })
     }
 
     fn question(&self, id: i128) -> Option<Arc<Ask>> {
@@ -1321,10 +1239,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             let limits = Limits { lifetime: seconds(&message, "lifetime"), idle: seconds(&message, "idle") };
             service.outcomes.add(session.token(), &message);
             let id = service.add(title.clone(), places, Kind::Review { session: Arc::clone(&session), mode }, limits);
-            let accepted = Object::new()
-                .with("url", item_url)
-                .with("inbox", service.url.as_str())
-                .with("id", Value::Int(id as i128));
+            let accepted = Object::new().with("url", item_url).with("inbox", service.url.as_str());
             if reply(&mut writer, accepted).is_err() {
                 session.stop();
             }
@@ -1353,7 +1268,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_pystr).cloned().collect())
                 .unwrap_or_default();
-            let ask = Arc::new(Ask { options, answer: Mutex::new(None), answered: Condvar::new() });
+            let ask = Arc::new(Ask { key: os::token_urlsafe(24), options, answer: Mutex::new(None), answered: Condvar::new() });
             let places = text_field(&message, "place").into_iter().collect();
             let id = service.add(title.clone(), places, Kind::Question(Arc::clone(&ask)), Limits::default());
             let accepted = Object::new()
@@ -1378,61 +1293,6 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                     .with("items", service.items_value(false))
                     .with("inbox", service.url.as_str())
                     .with("base", service.base_url()),
-            );
-        }
-        "payload" => {
-            let id = message.get("id").and_then(Value::as_int).unwrap_or(-1);
-            let answer = match service.find(id) {
-                Some(Found::Review(session, mode, title, key)) => {
-                    session.mark_opened();
-                    let payload = std::str::from_utf8(session.payload_json())
-                        .ok()
-                        .and_then(|t| json::loads_str(t).ok())
-                        .unwrap_or(Value::Null);
-                    Object::new().with("kind", mode).with("title", title).with("key", key).with("payload", payload)
-                }
-                Some(Found::Question(ask, title, key)) => Object::new()
-                    .with("kind", "question")
-                    .with("key", key)
-                    .with("title", title)
-                    .with("options", Value::Array(ask.options.iter().map(Value::from).collect())),
-                None => Object::new().with("error", "that item is no longer waiting"),
-            };
-            let _ = reply(&mut writer, answer);
-        }
-        outcome::ASK_OP => {
-            let key = text_field(&message, "key").map(|k| k.display()).unwrap_or_default();
-            let _ = reply(&mut writer, service.outcomes.now(&key));
-        }
-        "decide" => {
-            let id = message.get("id").and_then(Value::as_int).unwrap_or(-1);
-            let decision = message.get("decision").cloned().unwrap_or(Value::Null);
-            let key = text_field(&message, "key").map(|k| k.display()).unwrap_or_default();
-            let found = service.find(id).filter(|found| {
-                let (Found::Review(.., expected) | Found::Question(.., expected)) = found;
-                html::constant_time_eq(&key, expected)
-            });
-            let outcome = match found {
-                Some(Found::Review(session, ..)) => session.decide_value(&decision),
-                Some(Found::Question(..)) => {
-                    let mut answer = decision.as_object().cloned().unwrap_or_default();
-                    answer.insert("id", Value::Int(id));
-                    parse_answer_value(&Value::Object(answer), service).and_then(|(ask, value)| {
-                        if ask.settle(value) {
-                            Ok(())
-                        } else {
-                            Err("that question is no longer waiting".into())
-                        }
-                    })
-                }
-                None => Err("that item is no longer waiting".into()),
-            };
-            let _ = reply(
-                &mut writer,
-                match outcome {
-                    Ok(()) => Object::new().with("decided", true),
-                    Err(text) => Object::new().with("error", text),
-                },
             );
         }
         _ => {
@@ -1510,10 +1370,7 @@ fn parse_answer(body: &[u8], service: &Service, visitor: Visitor) -> std::result
 fn is_key_of_question(service: &Service, answer: &Value) -> bool {
     let id = answer.get("id").and_then(Value::as_int);
     let key = answer.get("key").and_then(Value::as_pystr).map(PyStr::display);
-    match (id.and_then(|id| service.find(id)), key) {
-        (Some(Found::Question(.., expected)), Some(key)) => html::constant_time_eq(&key, &expected),
-        _ => false,
-    }
+    id.and_then(|id| service.question(id)).zip(key).is_some_and(|(ask, key)| html::constant_time_eq(&key, &ask.key))
 }
 
 fn parse_answer_value(value: &Value, service: &Service) -> std::result::Result<(Arc<Ask>, Value), String> {
@@ -2299,7 +2156,7 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
     if let Some(inbox) = text_field(&reply, "inbox") {
         let inbox = inbox.display();
         diag::write(&format!("senpai ask: waiting for an answer in the inbox {inbox}\n"));
-        shown = present(surface, browser, &question_id, &inbox, &inbox, "senpai ask");
+        shown = present(surface, browser, &inbox, &inbox, "senpai ask");
     }
     let _ = reader.get_ref().set_read_timeout(timeout.map(Duration::from_secs));
     let message = read_message(&mut reader);
