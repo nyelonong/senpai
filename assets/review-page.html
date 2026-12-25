@@ -809,7 +809,12 @@ const readReview = path => PHONE ? lock.read(boot.url + path) : fetch(boot.url +
 async function loadReview() {
   if (PHONE) {
     const answer = await readReview("api/boot");
-    if (!answer.ok) throw new Error("This review does not wait any more. Look in For you.");
+    if (answer.status === 404) {
+      try { sessionStorage.setItem("senpai-said", "This review does not wait any more."); } catch {}
+      location.replace("/");
+      return new Promise(() => {});
+    }
+    if (!answer.ok) throw new Error("the review could not be read (" + answer.status + ")");
     Object.assign(boot, await answer.json());
   }
   const response = await readReview(boot.reviewUrl);

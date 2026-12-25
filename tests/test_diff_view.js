@@ -1159,6 +1159,62 @@ test('another page of the same app opens without a question', async () => {
   assert.ok(old.lock.isShut());
 });
 
+test('a question that was cancelled while the person was away for long is asked again', async () => {
+  let refuse;
+  const phone = phoneLock({sign: () => new Promise((_, reject) => { refuse = reject; })});
+  let asked = 1;
+  const cancelAway = async away => {
+    phone.document.hidden = true;
+    await phone.see(true);
+    refuse(new phone.NotSent('cancelled'));
+    refuse = null;
+    await phone.settle();
+    phone.clock.now += away;
+    await phone.see(false);
+    if (refuse) asked++;
+  };
+  await cancelAway(2000);
+  assert.equal(asked, 1, 'the question itself can hide the page, and its cancel button must not ask again');
+  phone.nodes.unlock.listeners.click();
+  await cancelAway(3600000);
+  assert.equal(asked, 2);
+});
+
+test('an old page does not bring back a key that another page ended', async () => {
+  const phone = phoneLock();
+  await phone.settle();
+  phone.store.delete('senpai-unlocked');
+  await phone.see(true);
+  phone.document.hidden = false;
+  await phone.see(false);
+  assert.equal(phone.count('/phone/unlock'), 2);
+});
+
+test('an answer that comes after the lock shows nothing, not in the title and not in Jump to', async () => {
+  const page = fakeShopPage('#/jump');
+  page.context.PHONE = true;
+  let isShut = false;
+  page.context.lock = {isShut: () => isShut};
+  page.context.refresh();
+  isShut = true;
+  await page.answerAll();
+  assert.deepEqual(page.opened, []);
+  isShut = false;
+  page.context.refresh();
+  await page.answerAll();
+  assert.equal(page.opened[0], 'jump', 'it opens when the person is back');
+});
+
+test('a review that ended leads a phone to the list, and says why', async () => {
+  const went = [], said = [];
+  const read = pageOf('review-page.html').match(/const readReview = [\s\S]*?async function loadReview\(\) \{[\s\S]*?\n\}/)[0];
+  const context = vm.createContext({PHONE: true, boot: {url: '/review/'}, lock: {read: async () => ({ok: false, status: 404})},
+    location: {replace: url => went.push(url)}, sessionStorage: {setItem: (...item) => said.push(item)}});
+  vm.runInContext(read + '\nloadReview();', context);
+  await new Promise(setImmediate);
+  assert.deepEqual([went, said], [['/'], [['senpai-said', 'This review does not wait any more.']]]);
+});
+
 test('the button stays when the phone does not confirm', async () => {
   let refuse, refused = 0;
   const phone = phoneLock({sign: () => new Promise((_, reject) => { refuse = reject; })});

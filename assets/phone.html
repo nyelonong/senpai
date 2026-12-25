@@ -59,13 +59,12 @@ const [install, form, code, send, problem, withCode, withFace, turnOn, faceProbl
   ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "face-problem"].map(id => document.getElementById(id));
 install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const enter = () => location.pathname === "/" ? location.reload() : location.replace("/" + location.hash);
-const canConfirm = async () => Boolean(await window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.());
 form.addEventListener("submit", async event => {
   event.preventDefault();
   send.disabled = true;
   problem.hidden = true;
   try {
-    if (!await canConfirm()) throw new NotSent("This phone cannot ask who holds it. In its settings, turn on Face ID, a fingerprint or a passcode, then try again.");
+    if (!window.PublicKeyCredential) throw new NotSent("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
     const answer = await fetch("/phone/code", {method: "POST", cache: "no-store", body: JSON.stringify({code: code.value})});
     if (answer.ok) {
       withCode.hidden = true;
@@ -107,7 +106,7 @@ turnOn.addEventListener("click", async () => {
       turnOn.textContent = "Open senpai";
       isMaybeOn = true;
     } else {
-      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Try again.";
+      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Check that this phone has a passcode, then try again.";
     }
   }
   faceProblem.hidden = false;

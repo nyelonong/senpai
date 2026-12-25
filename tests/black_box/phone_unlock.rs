@@ -1,6 +1,7 @@
 use crate::phone::{waiting_review, Phones};
-use crate::phone_acts::{Answer, FaceId, APPROVE, UNLOCKED};
+use crate::phone_acts::{hex, Answer, FaceId, APPROVE, UNLOCKED};
 use crate::support::*;
+use sha2::{Digest, Sha256};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("face_id_gives_a_key_that_lives_while_the_page_is_in_front", face_id_gives_a_key_that_lives_while_the_page_is_in_front),
@@ -214,7 +215,7 @@ fn a_locked_phone_gets_no_data_from_any_address() {
 }
 
 fn a_file_opens_only_while_its_phone_is_unlocked() {
-    let mut phones = Phones::new();
+    let phones = Phones::new();
     let phone = FaceId::add(&phones, "pocket", 7);
     let desk = &phones.service.desk;
     write(&desk.tmp.path().join("cups.html"), "<p>Sell cups.</p>");
@@ -222,10 +223,19 @@ fn a_file_opens_only_while_its_phone_is_unlocked() {
     desk.ok(&["task", "attach", "1", "cups.html"]);
     let file = phones.get(&phone.cookie, "/api/works/build-with-ai/1").json()["files"][0]["url"].as_str().unwrap().to_string();
     assert!(phones.get("", &file).text().contains("Sell cups."), "a sandboxed file sends no cookie");
-    phones.service.stop();
-    phones.service.start();
-    let unknown = format!("/{}/build-with-ai/1/cups.html", "x".repeat(43));
-    let [locked, unknown] = [&file, &unknown].map(|file| phones.get("", file));
+
+    let key = phones.service.sign_in();
+    let of_computer = phones.service.get("/api/works/build-with-ai/1", Some(&key)).json()["files"][0]["url"].as_str().unwrap().to_string();
+    let file_of = |phone: &str| {
+        let list: Value = serde_json::from_str(&read(&phones.list())).unwrap();
+        let id = list["phones"].as_array().unwrap().iter().find(|entry| entry["name"] == phone).unwrap()["key"].as_str().unwrap().to_string();
+        let secret = of_computer.split('/').nth(1).unwrap();
+        of_computer.replace(secret, &hex(&Sha256::digest(format!("{secret} {id}"))))
+    };
+    assert_eq!(file_of("pocket"), file, "the test knows how the address is made");
+    phones.add_without_face_id("tablet");
+    let [locked, unknown] = [file_of("tablet"), file_of("tablet").replace("/build", "0/build")].map(|file| phones.get("", &file));
+    assert!(!locked.text().contains("Sell cups."), "this phone has no live key");
     assert_eq!((locked.status, without_nonce(&locked.text())), (unknown.status, without_nonce(&unknown.text())));
 }
 

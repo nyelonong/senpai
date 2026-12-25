@@ -1277,6 +1277,7 @@ let askedAt = 0;
 let reportedAs = "";
 let isLoading = false;
 let wantsJump = false;
+const isLocked = () => PHONE && lock.isShut();
 let quietUntil = 0;
 const isQuiet = () => Date.now() < quietUntil;
 const stopped = [...offline.childNodes];
@@ -1381,7 +1382,7 @@ async function refresh() {
   }
   const hash = location.hash;
   // The address changes before its hashchange event starts the next refresh.
-  const isOld = () => mine !== turn || hash !== location.hash;
+  const isOld = () => mine !== turn || hash !== location.hash || isLocked();
   try {
     await load(hash, isOld);
   } catch (failure) {
@@ -1636,7 +1637,7 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("keydown", event => {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || isLocked()) return;
   event.preventDefault();
   openJump();
 });
@@ -1654,7 +1655,6 @@ document.addEventListener("visibilitychange", () => {
 const HIDDEN_SECONDS = 15;
 const LOADING_SECONDS = 30;
 const isWaiting = () => isLoading && Date.now() - askedAt < LOADING_SECONDS * 1000;
-const isLocked = () => PHONE && lock.isShut();
 const isDue = () => !document.hidden || reportedAs === "visible" || Date.now() - askedAt >= HIDDEN_SECONDS * 1000;
 setInterval(() => { if (!isLocked() && !isQuiet() && !isWaiting() && isDue()) refresh(); }, 3000);
 addEventListener("pageshow", event => { if (event.persisted) refresh(); });

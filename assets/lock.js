@@ -12,6 +12,8 @@ const lock = (() => {
   let key = saved("senpai-unlocked");
   let asking = null;
   let wasAskingWhenLeft = false;
+  let leftAt = 0;
+  let hasStorage = true;
   let hiddenTitle = null;
 
   function saved(name) {
@@ -19,7 +21,7 @@ const lock = (() => {
   }
 
   function save(name, value) {
-    try { value === null ? sessionStorage.removeItem(name) : sessionStorage.setItem(name, value); } catch {}
+    try { value === null ? sessionStorage.removeItem(name) : sessionStorage.setItem(name, value); } catch { hasStorage = false; }
   }
 
   const isShut = () => state !== "open";
@@ -104,6 +106,7 @@ const lock = (() => {
 
   function leave() {
     wasAskingWhenLeft = Boolean(asking);
+    leftAt = Date.now();
     if (isShut()) return;
     save("senpai-left", Date.now());
     change("covered");
@@ -111,9 +114,10 @@ const lock = (() => {
 
   function comeBack() {
     if (document.hidden) return;
-    // The question can hide the page itself, and the answer to it is still to come.
-    if (state === "locked") return wasAskingWhenLeft || askWithoutTap();
-    key = saved("senpai-unlocked") || key;
+    // The question can hide the page itself, and a person who cancels it must not get it again at once.
+    const isAfterQuestion = wasAskingWhenLeft && Date.now() - leftAt < AWAY_MS;
+    if (state === "locked") return isAfterQuestion || askWithoutTap();
+    if (hasStorage) key = saved("senpai-unlocked");
     const left = Number(saved("senpai-left")) || Date.now();
     const away = Date.now() - left;
     save("senpai-left", null);

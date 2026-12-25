@@ -31,7 +31,7 @@ const VERIFIED: u8 = 0x04;
 pub const UNLOCKED: &str = "Senpai-Unlocked";
 pub const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

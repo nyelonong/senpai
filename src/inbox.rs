@@ -29,7 +29,7 @@ use crate::json::{self, Object, Value};
 use crate::os;
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
-use crate::phone_lock::LiveKeys;
+use crate::phone_lock::{LiveKeys, Moment};
 use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
@@ -54,7 +54,7 @@ const QUIET_PAGE_ALIVE: Duration = Duration::from_secs(75);
 const SIGN_IN_LINK_ALIVE: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_BYTES: u64 = 256 << 20;
 const PHONE_CODE_TRIES: u32 = 5;
-const PHONE_CHALLENGE_SECONDS: u64 = 120;
+const PHONE_CHALLENGE_ALIVE: Duration = Duration::from_secs(120);
 const PASSKEY_HEADER: &str = "Senpai-Passkey";
 const UNLOCKED_HEADER: &str = "Senpai-Unlocked";
 const NOT_CONFIRMED: &str = "This confirmation is used or too old. Look at the page before you try again.";
@@ -910,18 +910,10 @@ impl NewPhone {
     }
 }
 
-/// `made` is a time of the wall clock, because `Instant` stops while a Mac
-/// sleeps, and an old answer must open nothing.
 struct PhoneChallenge {
     phone: String,
     nonce: String,
-    made: u64,
-}
-
-impl PhoneChallenge {
-    fn is_alive(&self, now: u64) -> bool {
-        now.abs_diff(self.made) < PHONE_CHALLENGE_SECONDS
-    }
+    made: Moment,
 }
 
 impl PhoneCode {
@@ -1028,16 +1020,16 @@ impl Service {
     }
 
     fn create_challenge(&self, phone: &phone::Phone) -> String {
-        let (nonce, now) = (os::token_urlsafe(32), os::unix_seconds());
+        let (nonce, now) = (os::token_urlsafe(32), Moment::now());
         let challenges = &mut self.lock().phone_challenges;
-        challenges.retain(|waiting| waiting.phone != phone.id() && waiting.is_alive(now));
+        challenges.retain(|waiting| waiting.phone != phone.id() && now.is_within(PHONE_CHALLENGE_ALIVE, waiting.made));
         challenges.push(PhoneChallenge { phone: phone.id().to_string(), nonce: nonce.clone(), made: now });
         nonce
     }
 
     fn take_challenge(&self, phone: &phone::Phone, path: &str, body: &[u8]) -> Option<Challenge> {
-        let (now, challenges) = (os::unix_seconds(), &mut self.lock().phone_challenges);
-        challenges.retain(|waiting| waiting.is_alive(now));
+        let (now, challenges) = (Moment::now(), &mut self.lock().phone_challenges);
+        challenges.retain(|waiting| now.is_within(PHONE_CHALLENGE_ALIVE, waiting.made));
         let found = challenges.iter().position(|waiting| waiting.phone == phone.id())?;
         Some(Challenge::new(&challenges.swap_remove(found).nonce, path, body))
     }
@@ -1487,7 +1479,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     }
     let Some(request) = html::diagram_asset(request, &path) else { return };
     let first = parts.first().copied().unwrap_or_default();
-    let is_in_use = |phone: &phone::Phone| service.lock().phone_keys.is_in_use(phone.id(), os::unix_seconds());
+    let is_in_use = |phone: &phone::Phone| service.lock().phone_keys.is_in_use(phone.id(), Moment::now());
     if is_get && phones.owner_of_file_token(first, &service.file_token).is_some_and(is_in_use) {
         return work_page::serve_file(request, &parts[1..], Visitor::Phone);
     }
@@ -1523,7 +1515,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         }
     }
     let key = address::header(&request, UNLOCKED_HEADER).unwrap_or_default();
-    if !service.lock().phone_keys.is_open(phone.id(), key, os::unix_seconds()) {
+    if !service.lock().phone_keys.is_open(phone.id(), key, Moment::now()) {
         return html::fail(request, 423, LOCKED);
     }
     service.visits.note(&request, phone);
@@ -1549,6 +1541,7 @@ fn serve_challenge(service: &Service, request: tiny_http::Request, phone: &phone
     if phone.passkey().is_none() && !service.can_get_passkey(phone) {
         return html::fail(request, 403, phone::NEEDS_FACE_ID);
     }
+    service.keep_running();
     let answer = Object::new().with("nonce", service.create_challenge(phone)).with("passkey", phone.passkey().map(Passkey::id));
     html::respond(request, 200, json::dumps(&Value::Object(answer), json::COMPACT).into_bytes(), "application/json; charset=utf-8");
 }
@@ -1559,13 +1552,13 @@ fn unlock_phone(service: &Service, request: tiny_http::Request, phones: &phone::
     if !is_person {
         return html::fail(request, 403, NOT_CONFIRMED);
     }
-    let key = service.lock().phone_keys.create(phone.id(), os::unix_seconds());
+    let key = service.lock().phone_keys.create(phone.id(), Moment::now());
     html::respond_json(request, Object::new().with("key", key));
 }
 
 fn report_in_front(service: &Service, request: tiny_http::Request, phone: &phone::Phone) {
     let key = address::header(&request, UNLOCKED_HEADER).unwrap_or_default();
-    let is_live = service.lock().phone_keys.report_in_front(phone.id(), key, os::unix_seconds());
+    let is_live = service.lock().phone_keys.report_in_front(phone.id(), key, Moment::now());
     if !is_live {
         return html::fail(request, 423, LOCKED);
     }
@@ -2250,12 +2243,6 @@ mod tests {
         assert!(!code(5).is_alive(made));
         let phone = NewPhone { id: "pocket".into(), code: "ABC234".into(), code_made: made };
         assert!(phone.can_get_passkey(last) && !phone.can_get_passkey(last + Duration::from_secs(1)));
-    }
-
-    #[test]
-    fn a_question_for_face_id_ends_by_the_wall_clock() {
-        let waiting = PhoneChallenge { phone: "pocket".into(), nonce: "once".into(), made: 1_800_000_000 };
-        assert!(waiting.is_alive(1_800_000_119) && !waiting.is_alive(1_800_000_120) && !waiting.is_alive(1_799_999_880));
     }
 
     #[test]
