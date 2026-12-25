@@ -119,7 +119,7 @@ pub(crate) fn tell(review_id: &PyStr, outcome: &Result<i32>) {
         Ok(_) => return,
         Err(error) => state("refused").with("reason", reason(error)),
     };
-    inbox::notify_service(message.with("op", ENDED_OP).with("review_id", review_id).with("client", std::process::id()));
+    inbox::notify_service(ENDED_OP, message.with("review_id", review_id).with("client", std::process::id()));
 }
 
 #[cfg(test)]

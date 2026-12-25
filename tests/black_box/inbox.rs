@@ -43,6 +43,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_approval_whose_client_died_is_never_recorded", an_approval_whose_client_died_is_never_recorded),
     ("a_reviewer_without_a_client_never_says_approved", a_reviewer_without_a_client_never_says_approved),
     ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
+    ("a_stuck_service_does_not_hold_the_command", a_stuck_service_does_not_hold_the_command),
+    ("the_answer_never_stops_a_service_of_another_build", the_answer_never_stops_a_service_of_another_build),
     ("home_owned_by_another_user_is_refused", home_owned_by_another_user_is_refused),
     ("waiting_for_a_person_leaves_the_processor_alone", waiting_for_a_person_leaves_the_processor_alone),
     ("a_reviewer_whose_client_died_before_it_started_ends", a_reviewer_whose_client_died_before_it_started_ends),
@@ -821,10 +823,40 @@ fn an_answer_from_a_replaced_binary_keeps_the_service() {
     let case = Case::new();
     let inbox = case.inbox_url();
     let mut stream = std::os::unix::net::UnixStream::connect(case.home.join("senpai.sock")).unwrap();
-    stream.write_all(b"{\"op\":\"approval-ended\",\"build\":\"other\",\"state\":\"recorded\"}\n").unwrap();
+    stream.write_all(b"[\"approval-ended\",{\"state\":\"recorded\"}]\n").unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert_eq!((answer.as_str(), case.inbox_url()), ("", inbox));
+}
+
+fn a_stuck_service_does_not_hold_the_command() {
+    let mut case = Case::new();
+    let root = case.repo("one");
+    let mut service = case.start(&["serve"], None);
+    wait_for(10.0, "the service", || case.home.join("senpai.sock").exists().then_some(()));
+    service.signal(libc::SIGSTOP);
+    let fails = script(&case.temp().join("fails"), "#!/bin/sh\nexit 1\n");
+    case.set(REVIEWER_ENV, shell_quote(fails.to_str().unwrap()));
+    let request = json!({"version": "1", "review_id": "r".repeat(40_000), "criterion": "ship it", "repositories": [{"root": root}]}).to_string();
+    let result = case.run_bounded(&binary(), &["review", "--json", &request], 15);
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.stderr);
+}
+
+/// Every build stops its idle service for an object of another build, and
+/// drops a line that is no object.
+fn the_answer_never_stops_a_service_of_another_build() {
+    use std::io::BufRead;
+    let mut case = Case::new();
+    let root = case.repo("one");
+    std::fs::DirBuilder::new().mode(0o700).create(&case.home).unwrap();
+    let listener = UnixListener::bind(case.home.join("senpai.sock")).unwrap();
+    case.set(REVIEWER_ENV, "false");
+    let result = case.run_bounded(&binary(), &["review", "--criterion", "ship it", "--repo", root.to_str().unwrap()], 15);
+    assert_eq!(result.code, EXIT_ERROR);
+    let mut line = String::new();
+    std::io::BufReader::new(listener.accept().unwrap().0).read_line(&mut line).unwrap();
+    let message: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((&message[0], &message[1]["state"]), (&json!("approval-ended"), &json!("refused")), "{line}");
 }
 
 fn home_owned_by_another_user_is_refused() {

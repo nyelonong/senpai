@@ -359,10 +359,14 @@ pub(crate) fn request_in_time(message: Object) -> Result<Object> {
     exchange_within(message, Some(ANSWER_WAIT)).map(|(_, reply)| reply)
 }
 
-/// Starts no service and waits for no answer.
-pub(crate) fn notify_service(message: Object) {
+const NOTIFY_WAIT: Duration = Duration::from_secs(2);
+
+/// Starts no service and waits for no answer. The message is an array, because
+/// a service of an older build drops one, but stops for an object when it is idle.
+pub(crate) fn notify_service(op: &str, message: Object) {
     let Some(mut stream) = socket_path().ok().filter(|_| enabled()).and_then(|socket| connect(&socket).ok()) else { return };
-    let _ = write_message(&mut stream, &Value::Object(message));
+    let _ = stream.set_write_timeout(Some(NOTIFY_WAIT));
+    let _ = write_message(&mut stream, &Value::Array(vec![op.into(), Value::Object(message)]));
 }
 
 /// macOS refuses this only for a connection that the service closed, and a read
@@ -1188,16 +1192,23 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
-    let Ok(Some(Value::Object(message))) = read_message(&mut reader) else { return };
+    let message = match read_message(&mut reader) {
+        Ok(Some(Value::Object(message))) => message,
+        Ok(Some(Value::Array(notice))) => {
+            if let [op, Value::Object(message)] = notice.as_slice() {
+                if op.is_str(approval::ENDED_OP) {
+                    service.approvals.end(message);
+                }
+            }
+            return;
+        }
+        _ => return,
+    };
     let reply = |writer: &mut UnixStream, value: Object| write_message(writer, &Value::Object(value));
     let op = text_field(&message, "op").map(|o| o.display()).unwrap_or_default();
     if op == "stop" {
         let _ = reply(&mut writer, Object::new().with("stopped", true));
         service.shutdown();
-    }
-    // Before the check of the build: the binary can be replaced while a review is open.
-    if op == approval::ENDED_OP {
-        return service.approvals.end(&message);
     }
     if op == "yield" || !matches!(text_field(&message, "build"), Some(b) if b == service.build.as_str()) {
         let inbox = service.lock();
