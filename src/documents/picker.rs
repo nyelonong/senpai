@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::folders::{self, Added, Listed};
-use super::{covers, covers_all_of, from_home, is_home_of, is_linked_worktree, is_skipped, last_names, look_in, places_in, walk, Place};
+use super::{covers, covers_all_of, from_home, is_home_of, is_linked_worktree, is_skipped, last_names, look_in, places_in, walk};
 use crate::config::DocumentFolder;
 use crate::json::{Object, Value};
 use crate::work::{failed, Outcome};
@@ -136,6 +136,23 @@ impl Count {
         }
     }
 
+    fn count_docs(&mut self, homes: Vec<PathBuf>, until: Instant) {
+        let mut is_over = false;
+        for place in places_in(homes, Path::new(DOCS)).into_iter().filter(|place| !place.is_in_another) {
+            let mut documents = Vec::new();
+            if !is_over {
+                let (found, error) = place.documents(Some(until));
+                documents = found;
+                self.in_docs += documents.len();
+                is_over = self.in_docs > MAX_DOCUMENTS || error.is_some_and(|error| error.kind() == ErrorKind::TimedOut);
+            }
+            if is_over || !documents.is_empty() {
+                self.places.push(last_names(&place.home, 1));
+            }
+        }
+        self.is_docs_partial = is_over || self.is_partial;
+    }
+
     fn deepest_folder_of_copies(&self) -> Option<(PathBuf, usize)> {
         let mut found = None;
         let mut top = PathBuf::new();
@@ -177,19 +194,7 @@ fn count_in(folder: &Path, with_docs: bool) -> Outcome<Count> {
         Err(error) if error.kind() == ErrorKind::TimedOut => count.is_partial = true,
         other => other.map_err(|e| why(folder, &e))?,
     }
-    count.is_docs_partial = count.is_partial;
-    homes.sort();
-    for Place { home, documents, is_in_another, error } in places_in(homes, docs, Some(Instant::now() + DOCS_TIME)) {
-        count.is_docs_partial |= error.is_some_and(|error| error.kind() == ErrorKind::TimedOut);
-        if !is_in_another && !documents.is_empty() {
-            count.in_docs += documents.len();
-            count.places.push(last_names(&home, 1));
-        }
-        if count.is_docs_partial || count.in_docs > MAX_DOCUMENTS {
-            count.is_docs_partial = true;
-            break;
-        }
-    }
+    count.count_docs(homes, Instant::now() + DOCS_TIME);
     Ok(count)
 }
 
@@ -233,7 +238,8 @@ pub(super) fn add(at: String, only: Option<&'static str>) -> Outcome<Object> {
     let (folder, covered) = answer_in(ANSWER_TIME, move || {
         let folder = offered(&at)?;
         let parts = folders::read().listed.into_iter().map(|listed| listed.folder).filter(|part| only.is_none() && part.base == folder && !part.is_whole());
-        let covered: Vec<DocumentFolder> = parts.filter(|part| covers_all_of(&folder, part)).collect();
+        let until = Some(Instant::now() + LOOK_TIME);
+        let covered: Vec<DocumentFolder> = parts.filter(|part| covers_all_of(&folder, part, until)).collect();
         Ok((DocumentFolder { base: folder, below: only.unwrap_or_default().into() }, covered))
     })?;
     let text = folder.to_text();
@@ -284,6 +290,25 @@ mod tests {
         let late = Instant::now().checked_sub(Duration::from_secs(1));
         let stopped = walk(Path::new(env!("CARGO_MANIFEST_DIR")), late, |_, _| ControlFlow::Continue(()));
         assert_eq!(stopped.map_err(|e| e.kind()), Err(ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn docs_folders_are_counted_also_when_the_walk_or_their_own_time_ran_out() {
+        let top = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("senpai-docs-{}", crate::os::uuid4_hex()));
+        let homes: Vec<PathBuf> = ["a", "b", "c"].iter().map(|name| top.join(name)).collect();
+        for home in &homes {
+            std::fs::create_dir_all(home.join(DOCS)).unwrap();
+            std::fs::write(home.join("docs/a.md"), "").unwrap();
+        }
+        let counted = |until: Instant| {
+            let mut count = Count { is_partial: true, ..Count::default() };
+            count.count_docs(homes.clone(), until);
+            (count.places, count.in_docs, count.is_docs_partial)
+        };
+        let names = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(counted(Instant::now() + ANSWER_TIME), (names.clone(), 3, true));
+        assert_eq!(counted(Instant::now().checked_sub(DOCS_TIME).unwrap()), (names, 0, true));
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     #[test]

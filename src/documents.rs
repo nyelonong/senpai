@@ -26,6 +26,7 @@ pub(crate) use search::search;
 
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
+const NONE_FOUND_ALIVE: Duration = Duration::from_secs(60);
 const TITLE_BYTES: u64 = 4096;
 const MAX_ASKED: usize = 100;
 const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or its folder is not in the list.";
@@ -173,6 +174,12 @@ impl Problem {
         };
         Self { short: short.into(), text: failed("read", path, error) }
     }
+
+    fn none_inside(folder: &DocumentFolder) -> Self {
+        let short = format!("No {} folder inside", folder.below.display());
+        let text = format!("there is no {} folder in {}; linked worktrees of Git are left out", folder.below.display(), folder.base.display());
+        Self { short, text }
+    }
 }
 
 fn is_home_of(below: &Path, home: &Path, seen: &Seen) -> bool {
@@ -182,52 +189,57 @@ fn is_home_of(below: &Path, home: &Path, seen: &Seen) -> bool {
 
 struct Place {
     home: PathBuf,
-    documents: Vec<PathBuf>,
+    top: PathBuf,
     is_in_another: bool,
-    error: Option<Error>,
 }
 
-fn places_in(homes: Vec<PathBuf>, below: &Path, until: Option<Instant>) -> impl Iterator<Item = Place> + '_ {
-    let mut tops: Vec<PathBuf> = Vec::new();
-    homes.into_iter().map(move |home| {
-        let top: PathBuf = home.iter().chain(below).collect();
-        let is_in_another = tops.iter().any(|outer| top.starts_with(outer));
+impl Place {
+    fn documents(&self, until: Option<Instant>) -> (Vec<PathBuf>, Option<Error>) {
         let mut documents = Vec::new();
-        let walked = walk(&top, until, |folder, seen| {
+        let walked = walk(&self.top, until, |folder, seen| {
             documents.extend(seen.documents.iter().map(|name| folder.join(name)));
             ControlFlow::Continue(())
         });
-        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
-        let error = walked.err().filter(|error| !is_forgotten(error));
-        tops.push(top);
-        Place { home, documents, is_in_another, error }
-    })
+        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && self.home != self.top;
+        (documents, walked.err().filter(|error| !is_forgotten(error)))
+    }
 }
 
-fn homes_of(folder: &DocumentFolder) -> Result<Vec<PathBuf>, Problem> {
-    let base = real_base(folder).map_err(|e| Problem::new(&folder.base, &e))?;
+fn places_in(homes: Vec<PathBuf>, below: &Path) -> Vec<Place> {
+    let mut places: Vec<Place> = homes.into_iter().map(|home| Place { top: home.iter().chain(below).collect(), home, is_in_another: false }).collect();
+    places.sort_by(|a, b| a.top.cmp(&b.top));
+    let mut outer = 0;
+    for at in 1..places.len() {
+        places[at].is_in_another = places[at].top.starts_with(&places[outer].top);
+        if !places[at].is_in_another {
+            outer = at;
+        }
+    }
+    places
+}
+
+fn homes_of(folder: &DocumentFolder, until: Option<Instant>) -> std::io::Result<Vec<PathBuf>> {
+    let base = real_base(folder)?;
     if folder.is_whole() {
         return Ok(vec![base]);
     }
-    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
-    if let Some((_, _, homes)) = found.iter().find(|(known, _, _)| known == folder) {
+    let found = || {
+        let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        found.retain(|(_, at, homes)| at.elapsed() < if homes.is_empty() { NONE_FOUND_ALIVE } else { FOUND_ALIVE });
+        found
+    };
+    if let Some((_, _, homes)) = found().iter().find(|(known, _, _)| known == folder) {
         return Ok(homes.clone());
     }
     let mut homes = Vec::new();
-    let searched = walk(&base, None, |home, seen| {
+    walk(&base, until, |home, seen| {
         if is_home_of(&folder.below, home, seen) {
             homes.push(home.to_path_buf());
         }
         ControlFlow::Continue(())
-    });
-    searched.map_err(|e| Problem::new(&base, &e))?;
-    if homes.is_empty() {
-        let short = format!("No {} folder inside", folder.below.display());
-        let text = format!("there is no {} folder in {}; linked worktrees of Git are left out", folder.below.display(), folder.base.display());
-        return Err(Problem { short, text });
-    }
-    homes.sort();
+    })?;
+    let mut found = found();
+    found.retain(|(known, _, _)| known != folder);
     found.push((folder.clone(), Instant::now(), homes.clone()));
     Ok(homes)
 }
@@ -323,12 +335,15 @@ fn covers(base: &Path, folder: &Path) -> bool {
     !folder.ancestors().take(below.iter().count()).any(|dir| is_linked_worktree(&dir.join(".git")))
 }
 
-fn covers_all_of(base: &Path, folder: &DocumentFolder) -> bool {
+fn covers_all_of(base: &Path, folder: &DocumentFolder, until: Option<Instant>) -> bool {
     if !covers(base, &folder.base) || folder.below.iter().any(is_skipped) {
         return false;
     }
-    let (Ok(inner), Ok(homes)) = (real_base(folder), homes_of(folder)) else { return true };
-    homes.iter().all(|home| covers(&inner, &home.join(&folder.below)))
+    match (real_base(folder), homes_of(folder, until)) {
+        (Ok(inner), Ok(homes)) => homes.iter().all(|home| covers(&inner, &home.join(&folder.below))),
+        (_, Err(error)) => error.kind() != ErrorKind::TimedOut,
+        (Err(_), _) => true,
+    }
 }
 
 struct Found {
@@ -346,7 +361,7 @@ impl Found {
 
     fn cover_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
         let readable = self.sources.iter().filter(|source| source.problem.is_none()).map(|source| &source.listed.folder);
-        readable.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder))
+        readable.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder, None))
     }
 
     fn part_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
@@ -390,21 +405,23 @@ impl Found {
 
 fn read_source(at: usize, listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
     let mut source = Source { listed, documents: 0, places: 0, problem: None };
-    let homes = match homes_of(&source.listed.folder) {
+    let folder = &source.listed.folder;
+    let homes = match homes_of(folder, None) {
+        Ok(homes) if homes.is_empty() => return Source { problem: Some(Problem::none_inside(folder)), ..source },
         Ok(homes) => homes,
-        Err(problem) => return Source { problem: Some(problem), ..source },
+        Err(error) => return Source { problem: Some(Problem::new(&folder.base, &error)), ..source },
     };
-    let below = source.listed.folder.below.clone();
-    for Place { home, documents: mut paths, is_in_another, error } in places_in(homes, &below, None) {
+    for place in places_in(homes, &folder.below) {
+        let (mut paths, error) = place.documents(None);
         if let Some(error) = error {
-            source.problem = Some(Problem::new(&home.join(&below), &error));
+            source.problem = Some(Problem::new(&place.top, &error));
         }
-        if !is_in_another && !paths.is_empty() {
+        if !place.is_in_another && !paths.is_empty() {
             source.documents += paths.len();
             source.places += 1;
         }
         paths.retain(|path| known.insert(path.clone()));
-        files.extend(paths.into_iter().map(|path| Listed { path, home: home.clone(), source: at }));
+        files.extend(paths.into_iter().map(|path| Listed { path, home: place.home.clone(), source: at }));
     }
     source
 }
@@ -467,6 +484,30 @@ mod tests {
         for name in ["link.md", "notes/a.md", "outside", "missing.md"] {
             assert!(open_real(&top.join(name)).is_none(), "{name}");
         }
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn many_places_are_compared_in_a_moment_and_a_nested_one_is_found() {
+        let homes = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let nested = places_in(homes(&["/gone/a", "/gone/a/b", "/gone/a/docs/x"]), Path::new("docs"));
+        let nested: Vec<(PathBuf, bool)> = nested.into_iter().map(|place| (place.home, place.is_in_another)).collect();
+        assert_eq!(nested, [("/gone/a/b".into(), false), ("/gone/a".into(), false), ("/gone/a/docs/x".into(), true)]);
+        let start = Instant::now();
+        let many = (0..12_000).map(|at| format!("/gone/a/long/way/down/to/the/shop/{at}").into()).collect();
+        assert_eq!(places_in(many, Path::new("docs")).iter().filter(|place| !place.is_in_another).count(), 12_000);
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_is_remembered_and_one_without_time_is_not() {
+        let top = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("senpai-homes-{}", os::uuid4_hex()));
+        fs::create_dir_all(top.join("shop")).unwrap();
+        let folder = DocumentFolder { base: top.clone(), below: "plans".into() };
+        let late = Instant::now().checked_sub(Duration::from_secs(1));
+        assert!(!covers_all_of(&top, &folder, late), "it does not know yet");
+        assert!(covers_all_of(&top, &folder, None));
+        assert!(covers_all_of(&top, &folder, late), "it knows without a new search");
         fs::remove_dir_all(top).unwrap();
     }
 

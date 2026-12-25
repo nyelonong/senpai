@@ -29,6 +29,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_undo_passes_the_checks_of_an_added_folder", an_undo_passes_the_checks_of_an_added_folder),
     ("the_count_and_the_list_agree_about_linked_worktrees", the_count_and_the_list_agree_about_linked_worktrees),
     ("a_name_in_another_case_is_not_called_a_link", a_name_in_another_case_is_not_called_a_link),
+    ("docs_folders_stay_a_choice_when_the_first_one_is_huge", docs_folders_stay_a_choice_when_the_first_one_is_huge),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -539,6 +540,16 @@ fn an_undo_passes_the_checks_of_an_added_folder() {
     }
     assert_eq!(shop.undo("handbook", json!(null)).status, 500, "nobody stopped it");
     assert!(!shop.saved().exists());
+}
+
+fn docs_folders_stay_a_choice_when_the_first_one_is_huge() {
+    let shop = Shop::new("");
+    for at in 0..5001 {
+        write(&shop.person().join(format!("shops/a/docs/{at}.md")), "");
+    }
+    write(&shop.person().join("shops/b/docs/b.md"), "");
+    let ways = shop.get("/api/folders/count?at=shops").json()["ways"].clone();
+    assert_eq!(ways[0], json!({"only": "docs", "documents": 5000, "isMore": true, "isListed": false, "places": ["a", "b"], "left": 0}));
 }
 
 fn the_count_and_the_list_agree_about_linked_worktrees() {
