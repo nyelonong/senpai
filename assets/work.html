@@ -143,6 +143,7 @@ code{font-family:var(--mono);font-size:.88em}
 .reading>*{max-width:860px}
 .reading .lead{margin-bottom:14px}
 .reading .text td{min-width:74px}
+.reading summary{margin:0 0 8px}
 .top{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
 .files{list-style:none;padding:0;margin:8px 0 0}
 .files a{display:block;padding:8px 0;font-weight:500}
@@ -376,6 +377,48 @@ function workList(work, agents) {
   ];
 }
 
+const DOCUMENTS_STEP = 200;
+const DOCUMENT_GROUPS = [
+  ["Today", (day, now) => day.toDateString() === now.toDateString()],
+  ["This week", (day, now) => now - day < 7 * 86400000],
+  ["This month", (day, now) => now - day < 30 * 86400000],
+  ["Older", () => true],
+];
+let documents = null;
+let wantsDocuments = true;
+let documentsShown = DOCUMENTS_STEP;
+
+const documentAddress = path => "documents" + path.split("/").map(encodeURIComponent).join("/");
+
+function documentGroups(rows, now) {
+  const groupOf = row => DOCUMENT_GROUPS.findIndex(([, matches]) => matches(new Date(row.changed * 1000), new Date(now * 1000)));
+  return DOCUMENT_GROUPS.map(([name], i) => [name, rows.filter(row => groupOf(row) === i)]).filter(([, rows]) => rows.length);
+}
+
+function documentRow({folder: at, name, title, changed}) {
+  const home = documents.list.folders[at];
+  return listRow({pick: "#/" + documentAddress(home.path + "/" + name), title: title || folder(name), end: age(minutesOld(changed)), sub: home.name + " · " + name});
+}
+
+function documentsList() {
+  if (!documents) return [el("div", "head", heading("Documents"), el("p", "", "Reading your folders…"))];
+  const {list, error} = documents;
+  if (error) return [el("div", "head", heading("Documents"), el("p", "red", error))];
+  const all = list.documents;
+  const more = button("Show " + Math.min(DOCUMENTS_STEP, all.length - documentsShown) + " more", () => {
+    documentsShown += DOCUMENTS_STEP;
+    refresh();
+  });
+  more.className = "more";
+  more.dataset.key = "more";
+  return [
+    el("div", "head", heading("Documents"), el("p", "", all.length ? all.length + " in " + count(list.folders.length, "folder") : "Your folders have no Markdown file yet."),
+      ...list.problems.map(problem => el("p", "red", capital(problem)))),
+    ...documentGroups(all.slice(0, documentsShown), Date.now() / 1000).map(([name, rows]) => section(name, rows.map(documentRow))),
+    all.length > documentsShown ? more : null,
+  ];
+}
+
 const questions = new Map();
 
 function questionView(item) {
@@ -467,7 +510,7 @@ document.querySelectorAll(".rail>a").forEach(node => node.prepend(icon(node.data
 function showPlaces(data, here) {
   showRail(data, "", here);
   for (const tab of tabs.children) {
-    if (tab.dataset.place === (here.place === "work" ? "works" : here.place)) tab.setAttribute("aria-current", "page");
+    if (tab.dataset.place === ({work: "works", documents: "jump"}[here.place] || here.place)) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
   if (data) showNumber(tabs.querySelector("[data-place=you]"), waitingCount(data), true);
@@ -485,8 +528,10 @@ function age(minutes) {
   return count + " " + unit + (unit === "day" && count > 1 ? "s" : "");
 }
 
+const minutesOld = seconds => Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60));
+
 function changedAgo(seconds) {
-  const text = age(Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60)));
+  const text = age(minutesOld(seconds));
   return text + (text === "now" ? "" : " ago");
 }
 
@@ -820,6 +865,22 @@ function drawDiagram(box) {
   box.replaceChildren(frame);
 }
 
+// Each diagram loads its own copy of mermaid, and a document can have many.
+const near = new IntersectionObserver(seen => {
+  for (const {isIntersecting, target} of seen) {
+    if (!isIntersecting && target.isConnected) continue;
+    near.unobserve(target);
+    target.style.height = "";
+    if (isIntersecting) drawDiagram(target);
+  }
+}, {root: detail, rootMargin: "600px"});
+
+// Without its height, a diagram that is not drawn yet would move the place where a person was.
+function drawWhenNear(box) {
+  if (heights.has(box.textContent)) box.style.height = heights.get(box.textContent) + "px";
+  near.observe(box);
+}
+
 const frames = new Map();
 const heights = new Map();
 addEventListener("message", event => {
@@ -898,12 +959,13 @@ function readingView(file, back, ...facts) {
   const {properties, text} = splitProperties(file.text);
   const env = {};
   let tokens = md.parse(text, env);
-  let title = file.name;
+  let title = folder(file.name);
   if (tokens[0]?.type === "heading_open" && tokens[0].tag === "h1") {
     title = markdown(tokens.slice(0, 3), env).textContent.trim() || title;
     tokens = tokens.slice(3);
   }
-  const changed = file.changed === null ? "" : " · changed " + changedAgo(file.changed);
+  const changed = file.changed === null ? null : el("span");
+  if (changed) changed.dataset.changed = file.changed;
   const about = properties && el("details", "", el("summary", "", "Properties"), el("div", "text", el("pre", "", properties)));
   if (about) about.dataset.key = "properties";
   return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyPath(file.path))),
@@ -913,6 +975,10 @@ function readingView(file, back, ...facts) {
 function attachedView(file) {
   const to = "#" + file.work.id + "/" + file.task.id;
   return readingView(file, link("back", to, "‹ " + file.task.name), link("", to, file.task.name), " · " + file.name);
+}
+
+function documentView(file) {
+  return readingView(file, link("back", "#/documents", "‹ Documents"), file.folder + " · " + file.name);
 }
 
 function filesCard({files, work, id}) {
@@ -998,12 +1064,15 @@ async function scanPrograms() {
 
 const isMarkdown = name => /\.(md|markdown)$/i.test(name);
 let read = {};
-const lookAgain = () => { read = {}; };
+const lookAgain = () => {
+  read = {};
+  if (documents && Date.now() - documents.at > SCAN_SECONDS * 1000) wantsDocuments = true;
+};
 
 async function readOnce(view, path) {
   if (read.view === view) return read.answer;
   const answer = await ask(path);
-  if (answer.status === 200) read = {view, answer};
+  if (answer.status !== 401 && answer.status !== 503) read = {view, answer};
   return answer;
 }
 
@@ -1012,16 +1081,17 @@ const isWide = matchMedia("(min-width:821px)");
 function listParts(here) {
   const work = here.place === "work" && works.works.find(entry => entry.id === here.work);
   if (here.place === "works") return worksList(works);
+  if (here.place === "documents") return documentsList();
   if (here.place !== "work") return youList(works);
   return work ? workList(work, works.agents.filter(agent => agent.work?.id === work.id)) : [el("div", "head", heading("Not found"), el("p", "", "There is no work with the id " + here.work + "."))];
 }
 
-const isPicked = here => Boolean(here.item || here.task);
+const isPicked = here => Boolean(here.item || here.task || here.document);
 const viewOf = here => (pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
-const pickOf = here => here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
+const pickOf = here => here.document ? "#/" + documentAddress(here.document) : here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
 
 function opened(here, moved) {
-  if (isPicked(here) || !isWide.matches || !["you", "work"].includes(here.place)) return here;
+  if (isPicked(here) || !isWide.matches || !["you", "work", "documents"].includes(here.place)) return here;
   const picks = [...list.querySelectorAll("[data-pick]")].map(node => node.dataset.pick).filter(pick => isPicked(pageRoute(pick)));
   const pick = !moved && picks.includes(shown.pick) ? shown.pick : picks[0];
   return pick ? pageRoute(pick) : here;
@@ -1063,6 +1133,9 @@ async function load(hash, isOld) {
   if (moved && works) showPlaces(works, here);
   const isScan = isRunning && !document.hidden && (moved || needsScan || !isScanFresh());
   if (isScan) needsScan = false;
+  if (moved) read = {};
+  if (here.place !== "documents") wantsDocuments = true;
+  const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
   const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null]);
   if (isOld()) {
     needsScan ||= isScan;
@@ -1086,7 +1159,7 @@ async function load(hash, isOld) {
     if (programs) showPrograms(programs, hash, moved);
     return;
   }
-  const listBody = JSON.stringify({...works, items: works.items.map(item => ({...item, age: Math.floor(item.age / 60), left: null})), minute: Math.floor(Date.now() / 60000)});
+  const listBody = here.place === "documents" ? [documents?.at, documentsShown, Math.floor(Date.now() / 60000)].join(" ") : JSON.stringify({...works, items: works.items.map(item => ({...item, age: Math.floor(item.age / 60), left: null})), minute: Math.floor(Date.now() / 60000)});
   if (moved || shown.list !== listBody) {
     const place = here.place + " " + (here.place === "work" ? here.work : "");
     const isSamePlace = list.dataset.place === place;
@@ -1098,7 +1171,18 @@ async function load(hash, isOld) {
   mark(pickOf(open));
   if (moved && isPicked(here)) list.querySelector("[aria-current]")?.scrollIntoView({block: "nearest"});
   const answer = await detailOf(open);
-  if (!isOld()) showDetail(open, answer, {hash, listBody, moved});
+  if (isOld()) return;
+  showDetail(open, answer, {hash, listBody, moved});
+  if (isListOpened) await readDocuments(isOld);
+}
+
+async function readDocuments(isOld) {
+  const {status, body} = await ask("documents");
+  if (isOld()) return;
+  const answer = JSON.parse(body);
+  wantsDocuments = false;
+  documents = {at: Date.now(), list: answer, error: status === 200 ? "" : answer.error};
+  await refresh();
 }
 
 function showProblem(title, text) {
@@ -1135,6 +1219,12 @@ async function detailOf(open) {
     if (!item) return {body: "gone", parts: () => [link("back", "#", "‹ For you"), el("p", "none", "This is no longer waiting for you.")]};
     return {body: "item " + item.id + " " + (item.key || item.url), parts: () => [item.kind === "question" ? questionView(item) : reviewView(itemRow(item, works.items))]};
   }
+  if (open.document) {
+    const {status, body} = await readOnce(viewOf(open), documentAddress(open.document));
+    const data = JSON.parse(body);
+    return {body, parts: () => status === 200 ? documentView(data) : [link("back", "#/documents", "‹ Documents"), el("p", "none", data.error)]};
+  }
+  if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
   if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
   const task = "works/" + open.work + "/" + open.task;
   const isText = open.file && isMarkdown(open.file);
@@ -1154,9 +1244,10 @@ function showDetail(open, answer, {hash, listBody, moved}) {
   if (isOpenedByPerson) release();
   if (isNew || before !== answer.body) {
     draw(app, answer.parts(), isNew);
-    app.querySelectorAll(".diagram").forEach(drawDiagram);
+    app.querySelectorAll(".diagram").forEach(box => box.closest(".reading") ? drawWhenNear(box) : drawDiagram(box));
     if (!isOpenedByPerson && (isNew || open.item)) hold();
   }
+  for (const node of app.querySelectorAll("[data-changed]")) node.textContent = " · changed " + changedAgo(node.dataset.changed);
   finish(moved, isNew);
 }
 
@@ -1212,7 +1303,7 @@ function openJump() {
   let on = 0;
   let asked = 0;
   const show = () => {
-    const rows = works ? jumpHits(works, words.value, found) : [];
+    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]"))) : [];
     on = Math.max(0, Math.min(on, rows.length - 1));
     hits.replaceChildren(...rows.map((hit, i) => {
       const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});

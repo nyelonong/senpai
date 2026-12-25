@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::address;
 use crate::diag;
+use crate::documents;
 use crate::error::{os_error, Error, Result};
 use crate::html::{self, Prepared, Session, Visitor};
 use crate::screenshots::Screenshots;
@@ -1401,8 +1402,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
         return match (service.session(first), &service.fixed) {
             (Some(session), fixed) => {
                 let has_menu = fixed.as_ref().is_some_and(|fixed| address::is_for(&request, fixed.port));
-                let menu = has_menu.then(html::review_menu);
-                html::handle(&session, request, menu.as_deref(), Visitor::Computer)
+                html::handle(&session, request, has_menu, Visitor::Computer)
             }
             (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
             _ => html::fail(request, 404, "not found"),
@@ -1443,7 +1443,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         };
     }
     if let Some(session) = service.session(first) {
-        return html::handle(&session, request, Some(&html::review_menu()), visitor);
+        return html::handle(&session, request, true, visitor);
     }
     let parts = below_address(&parts);
     if let ["api", "works", work, task] = parts {
@@ -1614,6 +1614,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
         (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
+        (tiny_http::Method::Get, ["api", "documents"]) => work_page::reply_text(request, documents::list(visitor)),
+        (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
                 service.close_page();

@@ -477,6 +477,8 @@ of a small screen:
   that wait for you, then the agents that run. On a wide screen the first one is open.
 - **Works** lists every work. A work shows its tasks by state, and a task shows its sketch and files.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
+- **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
+  phone it opens from **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
   its sketch.
 
@@ -508,12 +510,41 @@ it opens in a new tab.
 - Each attached file has an address that stays the same while the page has one, such as
   `http://senpai.localhost:7367/#shop-checkout/1/plan.md`: the id of the work, the number of the
   task and the name of the file.
-- A Markdown file with text that looks like a key is not sent to a phone. senpai knows private key
-  blocks and the tokens of common services; a key of another shape can pass.
+- An attached Markdown file with text that looks like a key is not sent to a phone. senpai knows
+  private key blocks and the tokens of common services; a key of another shape can pass. This does
+  not check sketches, reviews and other attached files.
 - An attached HTML or SVG file opens in a sandbox: its scripts run, but cannot
   fetch data or reach the inbox. It can load images, styles and scripts from other attached
   files, and nothing from the internet.
 - While the page is open, the service keeps running.
+
+### Documents
+
+The page can also show the Markdown files that you keep in folders of your own:
+
+```yaml
+# ~/.config/senpai/config.yaml
+folders:
+  - ~/notes              # this folder and all below it
+  - ~/code/**/docs       # each folder `docs`, however deep it is under ~/code
+```
+
+- The list has the last changed document first. A document opens with its tables and diagrams, and
+  **Copy path** gives its full path for your editor. senpai never changes a document.
+- A document has an address that ends with its full path, such as
+  `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. It also opens after
+  you sign in. At an address with a token, the link works until the service stops.
+- `**` can stand once in a path, with a folder name after it. `folders` is only for the global config,
+  and an older senpai refuses a config that has it.
+- senpai leaves out links to other places, names that start with a dot, `node_modules`, `worktrees`,
+  linked worktrees of Git, and `target`, `build`, `dist`, `DerivedData`, `Pods`, `__pycache__` and `venv`.
+- The check is on the file that senpai opened: only a regular Markdown file in a listed folder, up to
+  1 MB. An address outside the folders gives the same answer as a missing file.
+- A phone that you added reads the same documents. A document with text that looks like a key is not
+  sent to it, and the page says so.
+- There is no index and nothing runs in the background. The list is read when you open it, and again
+  when you come back to the tab after 30 seconds. senpai remembers for 10 minutes which folders match
+  `**`, so a new one can be missing from the list for that long. Its documents open by their address at once.
 
 ### The agents that run now
 

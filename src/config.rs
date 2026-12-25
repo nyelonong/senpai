@@ -52,6 +52,13 @@ impl Default for RunningRules {
     }
 }
 
+/// `base` alone, or each folder `below` that is somewhere under `base`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentFolder {
+    pub base: PathBuf,
+    pub below: PathBuf,
+}
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,
@@ -62,6 +69,7 @@ struct Settings {
     doc_tools: Vec<String>,
     go_config: Option<PathBuf>,
     agent_checks: Vec<String>,
+    folders: Vec<DocumentFolder>,
     has_senpai: bool,
 }
 
@@ -115,6 +123,10 @@ impl Config {
 
     pub fn doc_tools() -> Result<Vec<String>> {
         Ok(Self::global_settings()?.doc_tools)
+    }
+
+    pub fn folders() -> Result<Vec<DocumentFolder>> {
+        Ok(Self::global_settings()?.folders)
     }
 
     pub fn go_config_for(repository: &Path) -> Result<Option<PathBuf>> {
@@ -338,6 +350,23 @@ fn parse_agent_checks(names: &Value, label: &str) -> std::result::Result<Vec<Str
     Ok(found)
 }
 
+fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
+    let path = os::expanduser(text.as_bytes());
+    if !os::isabs(&path) {
+        return Err(format!("folders must hold full paths: {text}"));
+    }
+    let path = os::os_path(&path);
+    let (base, below): (PathBuf, PathBuf) = match path.iter().position(|name| name == "**") {
+        Some(at) => (path.iter().take(at).collect(), path.iter().skip(at + 1).collect()),
+        None => (path.iter().collect(), PathBuf::new()),
+    };
+    let is_plain = |path: &Path| !path.iter().any(|name| name == ".." || os::path_bytes(Path::new(name)).contains(&b'*'));
+    if !is_plain(&base) || !is_plain(&below) || (base != path && below.as_os_str().is_empty()) {
+        return Err(format!("folders can hold one `**`, with a folder name after it, and no other pattern: {text}"));
+    }
+    Ok(DocumentFolder { base, below })
+}
+
 fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<Settings, String> {
     let mut settings = Settings::default();
     let value = yaml::parse(text)?;
@@ -379,7 +408,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         return Ok(settings);
     }
     settings.has_senpai = true;
-    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running", "lint", "agent_checks"])?;
+    let config = section(&value, "the config", &["trusted_roots", "guard", "commit", "work", "running", "lint", "agent_checks", "folders"])?;
     if let Some(roots) = config.get("trusted_roots") {
         if kind != ConfigKind::Global {
             return Err("trusted_roots is allowed only in the global config".into());
@@ -425,6 +454,12 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             return Err("agent_checks is allowed only in the global config and in .workbench.yaml".into());
         }
         settings.agent_checks = parse_agent_checks(names, "agent_checks")?;
+    }
+    if let Some(folders) = config.get("folders") {
+        if kind != ConfigKind::Global {
+            return Err("folders is allowed only in the global config".into());
+        }
+        settings.folders = texts(folders, "folders")?.iter().map(|folder| parse_folder(folder)).collect::<std::result::Result<_, _>>()?;
     }
     if let Some(guard) = config.get("guard") {
         match section(guard, "guard", &["require_review"])?.get("require_review") {
@@ -505,6 +540,19 @@ mod tests {
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
         for bad in ["running: 5\n", "running:\n  old_session_days: 0\n", "running:\n  left_on_days: soon\n", "running:\n  days: 5\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("running"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_folders_of_documents_are_full_paths_in_the_global_config() {
+        let folders = parsed("folders: [/notes/, \"/code/**/docs\", \"/code/**/docs/plans\"]\n", ConfigKind::Global).unwrap().folders;
+        let shapes: Vec<_> = folders.iter().map(|folder| (folder.base.to_str().unwrap(), folder.below.to_str().unwrap())).collect();
+        assert_eq!(shapes, [("/notes", ""), ("/code", "docs"), ("/code", "docs/plans")]);
+        assert!(parsed("trusted_roots: []\n", ConfigKind::Global).unwrap().folders.is_empty());
+        assert!(parsed("folders: [/notes]\n", ConfigKind::Project).unwrap_err().contains("only in the global config"));
+        assert!(parsed("senpai:\n  folders: [/notes]\n", ConfigKind::Workbench).unwrap_err().contains("folders"));
+        for bad in ["/notes", "[1]", "['']", "[notes]", "[\"/code/*/docs\"]", "[\"/code/**\"]", "[\"/code/**/a/**/b\"]", "[\"/code/**/../b\"]", "[\"/code/doc*\"]"] {
+            assert!(parsed(&format!("folders: {bad}\n"), ConfigKind::Global).unwrap_err().contains("folders"), "{bad}");
         }
     }
 
@@ -654,6 +702,7 @@ empty_tool:
                 doc_tools: Vec::new(),
                 go_config: None,
                 agent_checks: Vec::new(),
+                folders: Vec::new(),
                 has_senpai: true,
             },
             home: Some(real(&base)),
