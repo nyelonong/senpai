@@ -809,6 +809,8 @@ senpai install --remove --agents   # take them out again
 - Hooks of others keep their place and their text. Older or changed hooks of senpai are replaced,
   also those that you wrote by hand from an older version of this page.
 - In Pi, the extension also gives a session its task back, when it has one, and asks each session at 60% of its context to save its state.
+- A session is asked to propose a new one only after its context was summarized once, when a large part of
+  the work is done and none of its workers runs.
 - All files are read before the first one is written. When one of them is not valid JSON, nothing changes.
 - The hooks hold the full path of the senpai that installed them. Run the command again after you move it.
 - An agent that already runs can need a restart to use new hooks.

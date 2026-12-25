@@ -580,19 +580,31 @@ fn a_full_context_asks_once_until_the_next_compaction() {
     context("60");
     assert_eq!(sessions.tool("other"), "", "another session is not full");
     let text = sessions.tool("one");
-    for part in ["60% full", "senpai task set <id> --work <work id> --next", "senpai session set <work id> --task <id>", "AskUserQuestion", "SENPAI_TASK=<id> claude"] {
+    for part in ["60% full", "senpai task set <id> --work <work id> --next", "senpai session set <work id> --task <id>"] {
         assert!(text.contains(part), "{text:?} lacks {part:?}");
     }
-    assert!(!text.contains("rex run"), "outside Rex there is no tab to open: {text:?}");
+    assert!(!text.contains("AskUserQuestion"), "a session without a summary is not worth a move: {text:?}");
     assert_eq!(sessions.tool("one"), "");
 
     sessions.start("one", "compact");
     assert_eq!(sessions.tool("one"), "", "the percentage from before the compaction is gone");
+    context("70");
+    let text = sessions.tool("one");
+    assert!(text.contains("70% full") && text.contains("AskUserQuestion") && text.contains("SENPAI_TASK=<id> claude"), "{text:?}");
+    assert!(!text.contains("rex run"), "outside Rex there is no tab to open: {text:?}");
+
+    sessions.start("one", "compact");
     context("71");
     let mut rex = sessions.command(&["hook", "claude"]);
     let event = json!({"hook_event_name": "PostToolUse", "session_id": "one"});
     let text = run_with(rex.env("REX_BLOCK", "block:x"), Some(event.to_string().as_bytes()), 30).stdout;
     assert!(text.contains("71% full") && text.contains("rex run --interactive"), "{text:?}");
+
+    sessions.start("two", "compact");
+    sessions.start("two", "clear");
+    sessions.run(&["show", "--session", "two", "--context", "72"]);
+    let text = sessions.tool("two");
+    assert!(text.contains("72% full") && !text.contains("AskUserQuestion"), "a cleared session has no summary: {text:?}");
 }
 
 fn parallel_tool_calls_give_one_notice() {
