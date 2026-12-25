@@ -1488,22 +1488,6 @@ test('the item that is open stays open when another one comes first', async () =
   assert.deepEqual(page.opened, ['1', '3']);
 });
 
-test('j and k reach every row, also when two rows open the same task', () => {
-  const page = pageOf('work.html');
-  const picks = ['#shop/3', '#shop/1', '#shop/3', '#shop/2'];
-  let on = picks[0];
-  const nodes = [...picks, '#shop/9'].map(pick => ({dataset: {pick}, offsetParent: {}, checkVisibility: () => pick !== '#shop/9', scrollIntoView() {}}));
-  let press;
-  const context = vm.createContext({pageRoute, isPicked: here => Boolean(here.item || here.task), isRunningShown: () => false, held: [], location: {}, openJump() {},
-    mark: pick => { on = pick; }, list: {querySelectorAll: () => nodes, querySelector: () => nodes.find(node => node.dataset.pick === on)},
-    document: {querySelector: () => null, addEventListener: (_, handler) => { press = handler; }}});
-  vm.runInContext(page.match(/document\.addEventListener\("keydown"[\s\S]*?\n\}\);/)[0], context);
-  const go = key => { press({key, target: {tagName: 'BODY'}}); return context.location.hash; };
-  assert.deepEqual([go('j'), go('j'), go('j'), go('k')], ['#shop/1', '#shop/2', '#shop/2', '#shop/1'], 'a row in a closed group is passed over');
-  context.held = [{}];
-  assert.equal(go('j'), '#shop/1', 'a question that just replaced another is not left by a letter');
-});
-
 test('works that cannot be read hide no item, and the page says so once', async () => {
   const page = fakeShopPage('');
   const broken = {...shopData, works: [], agents: [], error: 'work: Permission denied'};

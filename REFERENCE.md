@@ -500,7 +500,6 @@ it opens in a new tab.
 | --- | --- |
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
-| `j` `k` | Open the next or the previous item of the list, and pass over a folded state |
 
 - The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
