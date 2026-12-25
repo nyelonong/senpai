@@ -1,5 +1,6 @@
-//! `senpai install [--check | --remove]`: installs Git pre-commit hooks for
-//! global and project `require_review: true` configs alongside the agent skill.
+//! `senpai install [--check | --remove] [--agents]`: installs Git pre-commit hooks for
+//! global and project `require_review: true` configs alongside the agent skill,
+//! and with `--agents` the hooks in the settings of the agents.
 //! Nothing senpai does not own is overwritten or deleted, and any unreadable
 //! config fails closed without touching existing hooks.
 
@@ -7,14 +8,15 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::agent_hooks::{self, Place};
 use crate::config::{Config, ReviewPolicy};
 use crate::json::{Object, Value};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::skill;
 
-const USAGE: &str = "usage: senpai install [--check | --remove]\n";
-const HELP: &str = "usage: senpai install [--check | --remove]
+const USAGE: &str = "usage: senpai install [--check | --remove] [--agents]\n";
+const HELP: &str = "usage: senpai install [--check | --remove] [--agents]
 
 Install, check or remove senpai's Git pre-commit hooks and coding-agent skill.
 
@@ -22,13 +24,16 @@ options:
   -h, --help  show this help message and exit
   --check     report whether hooks and skill are current without writing
   --remove    remove senpai-managed hooks and skill
+  --agents    also the hooks of senpai in the settings of Claude Code,
+              Antigravity and Pi: the guard, the task and the state of a
+              session, and the lint of the instruction files
 ";
 const MANAGED_HEADER: &str = "# Managed by senpai install. Do not edit by hand.\n";
 const INCLUDE_FILE: &str = "senpai.inc";
 const GATE_FILE: &str = "senpai-gate.inc";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub enum Action {
     Install,
     Check,
     Remove,
@@ -63,7 +68,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-fn format_hook_command(binary: &Path) -> Result<String, String> {
+pub fn shell_word(binary: &Path) -> Result<String, String> {
     let path = binary
         .to_str()
         .ok_or_else(|| format!("the senpai binary path is not UTF-8: {}", binary.display()))?;
@@ -76,11 +81,11 @@ fn format_hook_command(binary: &Path) -> Result<String, String> {
     let safe = path
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'+' | b':'));
-    let shell_command = if safe {
-        format!("{path} gate")
-    } else {
-        format!("'{}' gate", path.replace('\'', "'\\''"))
-    };
+    Ok(if safe { path.to_string() } else { format!("'{}'", path.replace('\'', "'\\''")) })
+}
+
+fn format_hook_command(binary: &Path) -> Result<String, String> {
+    let shell_command = format!("{} gate", shell_word(binary)?);
     if !shell_command.contains(['\\', '"', '#', ';']) && shell_command.trim() == shell_command {
         Ok(shell_command)
     } else {
@@ -384,23 +389,33 @@ fn apply_hooks(action: Action, policy: Option<&ReviewPolicy>, git_config: Option
     Ok("installed")
 }
 
-fn parse_action(argv: &[PyStr]) -> Result<Option<Action>, String> {
-    let items: Vec<String> = argv.iter().map(PyStr::display).collect();
-    match items.as_slice() {
-        [] => Ok(Some(Action::Install)),
-        [a] if a == "-h" || a == "--help" => Ok(None),
-        [a] if a == "--check" => Ok(Some(Action::Check)),
-        [a] if a == "--remove" => Ok(Some(Action::Remove)),
-        _ => Err(format!("{USAGE}senpai install: error: unexpected arguments: {}", items.join(" "))),
-    }
+struct Options {
+    action: Action,
+    agents: bool,
 }
 
-/// `senpai install [--check | --remove]`. Exit 0 when hooks and skill match the
+fn parse_options(argv: &[PyStr]) -> Result<Option<Options>, String> {
+    let items: Vec<String> = argv.iter().map(PyStr::display).collect();
+    let unexpected = || format!("{USAGE}senpai install: error: unexpected arguments: {}", items.join(" "));
+    let mut options = Options { action: Action::Install, agents: false };
+    for item in &items {
+        match item.as_str() {
+            "-h" | "--help" if items.len() == 1 => return Ok(None),
+            "--check" if options.action == Action::Install => options.action = Action::Check,
+            "--remove" if options.action == Action::Install => options.action = Action::Remove,
+            "--agents" => options.agents = true,
+            _ => return Err(unexpected()),
+        }
+    }
+    Ok(Some(options))
+}
+
+/// `senpai install [--check | --remove] [--agents]`. Exit 0 when hooks and skill match the
 /// configuration (or are removed), 1 when something is missing, stale or
 /// foreign, 2 on error.
 pub fn main(argv: &[PyStr]) -> i32 {
-    let action = match parse_action(argv) {
-        Ok(Some(action)) => action,
+    let Options { action, agents } = match parse_options(argv) {
+        Ok(Some(options)) => options,
         Ok(None) => {
             print!("{HELP}");
             return crate::EXIT_OK;
@@ -451,6 +466,15 @@ pub fn main(argv: &[PyStr]) -> i32 {
         return crate::EXIT_ERROR;
     }
 
+    let agents = agents || (action == Action::Check && agent_hooks::are_installed(&home));
+    let mut agent_places = match agents.then(|| agent_hooks::plan(&home, action)).transpose() {
+        Ok(places) => places.unwrap_or_default(),
+        Err(message) => {
+            eprintln!("senpai install: {message}");
+            return crate::EXIT_ERROR;
+        }
+    };
+
     let hook_state = match apply_hooks(action, policy.as_ref(), git_config.as_deref()) {
         Ok(state) => state,
         Err(message) => {
@@ -466,6 +490,8 @@ pub fn main(argv: &[PyStr]) -> i32 {
         }
     };
 
+    agent_places.iter_mut().for_each(Place::apply);
+
     let git_config_label = git_config
         .as_ref()
         .map_or_else(|| "none".to_string(), |p| p.to_string_lossy().into_owned());
@@ -477,11 +503,14 @@ pub fn main(argv: &[PyStr]) -> i32 {
         .with("state", hook_state)
         .with("global", policy.as_ref().is_some_and(|p| p.global))
         .with("roots", Value::Array(roots));
-    let out = Object::new()
+    let mut out = Object::new()
         .with("git_config", PyStr::from(git_config_label))
         .with("hooks", Value::Object(hooks))
         .with("skill", PyStr::from(skill_outcome.skill))
         .with("places", skill_outcome.places);
+    if agents {
+        out.insert("agents", Value::Array(agent_places.iter().map(Place::to_value).collect()));
+    }
     println!("{}", crate::json::dumps(&Value::Object(out), crate::json::DEFAULT));
 
     let hooks_ok = match action {
@@ -494,9 +523,9 @@ pub fn main(argv: &[PyStr]) -> i32 {
             }
         }
     };
-    if skill_outcome.failed {
+    if skill_outcome.failed || agent_places.iter().any(Place::has_failed) {
         crate::EXIT_ERROR
-    } else if hooks_ok && skill_outcome.complete {
+    } else if hooks_ok && skill_outcome.complete && agent_places.iter().all(|place| place.is_complete(action)) {
         crate::EXIT_OK
     } else {
         crate::EXIT_NOT_APPROVED

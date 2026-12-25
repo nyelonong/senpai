@@ -6,6 +6,8 @@ use crate::pystr::PyStr;
 
 type Parsed<T> = std::result::Result<T, String>;
 
+const MAX_DEPTH: usize = 64;
+
 struct Line {
     number: usize,
     indent: usize,
@@ -32,7 +34,7 @@ pub fn parse(text: &str) -> Parsed<Value> {
     if lines.is_empty() {
         return Ok(Value::Null);
     }
-    let mut blocks = Blocks { lines, next: 0 };
+    let mut blocks = Blocks { lines, next: 0, depth: 0 };
     let indent = blocks.lines[0].indent;
     let value = blocks.block(indent)?;
     match blocks.lines.get(blocks.next) {
@@ -56,6 +58,11 @@ fn blanks(text: &[char]) -> usize {
 struct Blocks {
     lines: Vec<Line>,
     next: usize,
+    depth: usize,
+}
+
+fn deeper(depth: usize) -> Parsed<usize> {
+    if depth < MAX_DEPTH { Ok(depth + 1) } else { Err(format!("nested more than {MAX_DEPTH} levels deep")) }
 }
 
 impl Blocks {
@@ -64,11 +71,10 @@ impl Blocks {
     }
 
     fn block(&mut self, indent: usize) -> Parsed<Value> {
-        if self.at(indent).is_some_and(|line| is_item(&line.text)) {
-            self.sequence(indent)
-        } else {
-            self.mapping(indent)
-        }
+        self.depth = deeper(self.depth)?;
+        let value = if self.at(indent).is_some_and(|line| is_item(&line.text)) { self.sequence(indent) } else { self.mapping(indent) };
+        self.depth -= 1;
+        value
     }
 
     fn nested(&mut self, parent: usize) -> Parsed<Value> {
@@ -127,7 +133,7 @@ impl Blocks {
 
 fn split_key(text: &[char]) -> Parsed<Option<(String, usize)>> {
     if matches!(text.first(), Some('"' | '\'')) {
-        let mut cursor = Cursor { text, at: 0 };
+        let mut cursor = Cursor { text, at: 0, depth: 0 };
         let key = cursor.quoted()?;
         cursor.skip_blanks();
         return Ok(cursor.is_colon().then_some((key, cursor.at + 1)));
@@ -135,7 +141,7 @@ fn split_key(text: &[char]) -> Parsed<Option<(String, usize)>> {
     if matches!(text.first(), Some('[' | '{')) {
         return Ok(None);
     }
-    let mut cursor = Cursor { text, at: 0 };
+    let mut cursor = Cursor { text, at: 0, depth: 0 };
     while cursor.at < text.len() && !cursor.is_colon() && !cursor.is_comment() {
         cursor.at += 1;
     }
@@ -148,7 +154,7 @@ fn split_key(text: &[char]) -> Parsed<Option<(String, usize)>> {
 }
 
 fn inline(text: &[char]) -> Parsed<Value> {
-    let mut cursor = Cursor { text, at: 0 };
+    let mut cursor = Cursor { text, at: 0, depth: 0 };
     let value = cursor.value(false)?;
     let rest = &text[cursor.at..];
     if !is_end(rest) || rest.first() == Some(&'#') {
@@ -180,6 +186,7 @@ fn scalar(text: &str) -> Value {
 struct Cursor<'a> {
     text: &'a [char],
     at: usize,
+    depth: usize,
 }
 
 impl Cursor<'_> {
@@ -200,7 +207,8 @@ impl Cursor<'_> {
     }
 
     fn value(&mut self, flow: bool) -> Parsed<Value> {
-        match self.peek() {
+        self.depth = deeper(self.depth)?;
+        let value = match self.peek() {
             Some('"' | '\'') => Ok(Value::from(self.quoted()?)),
             Some('[') => self.flow_sequence(),
             Some('{') => self.flow_mapping(),
@@ -211,7 +219,9 @@ impl Cursor<'_> {
                 }
                 Ok(scalar(&text))
             }
-        }
+        };
+        self.depth -= 1;
+        value
     }
 
     fn plain(&mut self, flow: bool) -> Parsed<String> {
@@ -325,6 +335,14 @@ mod tests {
         check("a: [x, 'y, z', [1], {k: v, \"q\": []}] # c\nb: {}\n", r#"{"a":["x","y, z",[1],{"k":"v","q":[]}],"b":{}}"#);
         check("a: \"q\\\"\\\\\\n # no\"\nb: it's a#b\n", r#"{"a":"q\"\\\n # no","b":"it's a#b"}"#);
         check("a: http://x:80/y\r\n\"k: 1\" : v\r\n", r#"{"a":"http://x:80/y","k: 1":"v"}"#);
+    }
+
+    #[test]
+    fn refuses_what_is_nested_too_deep() {
+        for bad in [format!("a: {}{}\n", "[".repeat(1_000_000), "]".repeat(1_000_000)), (0..1000).map(|depth| format!("{}a:\n", " ".repeat(depth))).collect(), format!("{}x\n", "- ".repeat(1000))] {
+            assert!(parse(&bad).unwrap_err().contains("levels deep"));
+        }
+        check(&format!("a: {}{}\n", "[".repeat(20), "]".repeat(20)), &format!("{{\"a\":{}{}}}", "[".repeat(20), "]".repeat(20)));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -380,8 +380,10 @@ impl Staged {
         let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
         fs::create_dir_all(parent).map_err(|e| format!("unable to create {}: {e}", parent.display()))?;
         let staged = Self { staging: parent.join(format!("{STAGING_PREFIX}{}", uuid4_hex())), path: path.to_path_buf() };
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&staged.staging).map_err(|e| staged.failed(&e))?;
-        file.write_all(content).and_then(|()| file.sync_all()).map_err(|e| staged.failed(&e))?;
+        let old = fs::metadata(path).map(|found| found.permissions()).ok();
+        let mode = old.as_ref().map_or(0o666, |old| old.mode() & 0o777);
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&staged.staging).map_err(|e| staged.failed(&e))?;
+        old.map_or(Ok(()), |old| file.set_permissions(old)).and_then(|()| file.write_all(content)).and_then(|()| file.sync_all()).map_err(|e| staged.failed(&e))?;
         Ok(staged)
     }
 

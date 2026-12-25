@@ -107,6 +107,20 @@ senpai checked --check bugs --result "OK with 1 note" --repo ~/work/shop
 This is what the agent reports, not proof. It refuses nothing and approves nothing.
 See [REFERENCE.md](REFERENCE.md#what-the-agent-checked).
 
+## Ask before a push
+
+List the commands for which an agent must ask you first, for all repositories in a folder:
+
+```yaml
+# ~/work/shop/.workbench.yaml
+senpai:
+  ask_before: [git push, gh pr merge, kubectl apply]
+```
+
+`senpai install --agents` then sets up the hooks in Claude Code, Antigravity and Pi. A folder without
+a list stays as it is. [REFERENCE.md](REFERENCE.md#ask-before-a-command) says which forms of a command
+it finds, and which it does not.
+
 ## Lint new work
 
 `senpai lint` checks what an agent wrote before you read it:

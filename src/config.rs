@@ -4,7 +4,9 @@
 //! controls which trusted workspaces `senpai install` protects with the Git
 //! hook.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,6 +20,7 @@ pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 const PROJECT_NAME: &str = "senpai.yaml";
 const WORKBENCH_NAME: &str = ".workbench.yaml";
 const MAX_AGENT_CHECK: usize = 40;
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConfigKind {
@@ -80,6 +83,7 @@ struct Settings {
     go_config: Option<PathBuf>,
     agent_checks: Vec<String>,
     folders: Vec<DocumentFolder>,
+    ask_before: Vec<String>,
     has_senpai: bool,
 }
 
@@ -161,7 +165,7 @@ impl Config {
     fn ancestor_settings(&self, repository: &Path) -> Result<Vec<Settings>> {
         let repository = real(repository);
         let mut layers = Vec::new();
-        for directory in repository.ancestors() {
+        for directory in up_to(&repository, self.home.as_deref()) {
             if let Some((path, kind)) = project_config_in(directory)? {
                 match kind {
                     ConfigKind::Project => {
@@ -187,9 +191,6 @@ impl Config {
                     }
                     ConfigKind::Global => unreachable!(),
                 }
-            }
-            if self.home.as_deref() == Some(directory) {
-                break;
             }
         }
         Ok(layers)
@@ -268,6 +269,53 @@ impl Config {
     }
 }
 
+/// The commands to ask the person about, from every folder that was read. A list
+/// can only make an agent ask more, so its folder needs no `trusted_roots` entry.
+pub struct AskBefore {
+    home: Option<PathBuf>,
+    real_home: Option<PathBuf>,
+    seen: HashSet<PathBuf>,
+    pub lists: Vec<(PathBuf, Vec<String>)>,
+}
+
+impl Default for AskBefore {
+    fn default() -> Self {
+        let home = env_path("HOME");
+        Self { real_home: home.as_deref().map(real), home, seen: HashSet::new(), lists: Vec::new() }
+    }
+}
+
+impl AskBefore {
+    /// Reads the folder and those above it. A file, a path that does not exist and
+    /// a folder that nobody here can enter count as the folder above.
+    pub fn read(&mut self, path: &Path) -> std::result::Result<(), String> {
+        let written = os::os_path(&os::abspath(&os::path_bytes(path))).to_path_buf();
+        let (home, real_home) = (self.home.clone(), self.real_home.clone());
+        self.read_up(&written, home.as_deref())?;
+        self.read_up(&real(path), real_home.as_deref())
+    }
+
+    fn read_up(&mut self, path: &Path, last: Option<&Path>) -> std::result::Result<(), String> {
+        let Some(folder) = path.ancestors().find(|folder| folder.join(".").metadata().is_ok()) else { return Ok(()) };
+        for directory in up_to(folder, last) {
+            if !self.seen.insert(directory.to_path_buf()) {
+                break;
+            }
+            let Some((path, kind)) = project_config_in(directory).map_err(|e| e.message())? else { continue };
+            let commands = read(&path, kind).map_err(|e| e.message())?.ask_before;
+            if !commands.is_empty() {
+                self.lists.push((path, commands));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn up_to<'a>(folder: &'a Path, last: Option<&'a Path>) -> impl Iterator<Item = &'a Path> {
+    let mut is_past = false;
+    folder.ancestors().take_while(move |directory| !std::mem::replace(&mut is_past, last == Some(*directory)))
+}
+
 fn project_config_in(directory: &Path) -> Result<Option<(PathBuf, ConfigKind)>> {
     let workbench = directory.join(WORKBENCH_NAME);
     let legacy = directory.join(PROJECT_NAME);
@@ -301,10 +349,17 @@ fn exists(path: &Path) -> Result<bool> {
 
 fn read(path: &Path, kind: ConfigKind) -> Result<Settings> {
     let path = os::os_path(&os::abspath(&os::path_bytes(path))).to_path_buf();
-    let text = std::fs::read_to_string(&path)
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|e| Error::Usage(format!("unable to read the config: {}", os_error(&e, Some(&os::path_bytes(&path))))))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Error::Usage(format!("{}: the config is larger than {MAX_CONFIG_BYTES} bytes", path.display())));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Error::Usage(format!("{}: the config is not UTF-8", path.display())))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let directory = path.parent().unwrap_or(Path::new("/"));
-    parse(&text, directory, kind).map_err(|message| Error::Usage(format!("{}: {message}", path.display())))
+    parse(text, directory, kind).map_err(|message| Error::Usage(format!("{}: {message}", path.display())))
 }
 
 fn section<'a>(value: &'a Value, name: &str, known: &[&str]) -> std::result::Result<&'a Object, String> {
@@ -364,6 +419,14 @@ fn parse_agent_checks(names: &Value, label: &str) -> std::result::Result<Vec<Str
     Ok(found)
 }
 
+fn parse_ask_before(commands: &Value) -> std::result::Result<Vec<String>, String> {
+    let commands = texts(commands, "senpai.ask_before")?;
+    match commands.iter().find(|command| !command.contains(char::is_alphanumeric)) {
+        Some(command) => Err(format!("senpai.ask_before names no command: {command}")),
+        None => Ok(commands),
+    }
+}
+
 pub fn parse_folder(text: &str) -> std::result::Result<DocumentFolder, String> {
     let path = os::expanduser(text.as_bytes());
     if !os::isabs(&path) {
@@ -393,7 +456,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
         if root.contains_key("trusted_roots") {
             return Err("trusted_roots is allowed only in the global config".into());
         }
-        for misplaced in ["guard", "commit", "require_review", "checks"] {
+        for misplaced in ["guard", "commit", "require_review", "checks", "ask_before"] {
             if root.contains_key(misplaced) {
                 return Err(format!("put senpai settings under `senpai:` in {WORKBENCH_NAME} (found `{misplaced}` at top level)"));
             }
@@ -403,7 +466,7 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             if senpai_value.as_object().is_some_and(|o| o.contains_key("trusted_roots")) {
                 return Err("trusted_roots is allowed only in the global config".into());
             }
-            let senpai = section(senpai_value, "senpai", &["require_review", "checks", "lint", "agent_checks"])?;
+            let senpai = section(senpai_value, "senpai", &["require_review", "checks", "lint", "agent_checks", "ask_before"])?;
             match senpai.get("require_review") {
                 None => {}
                 Some(Value::Bool(v)) => settings.require_review = Some(*v),
@@ -414,6 +477,9 @@ fn parse(text: &str, directory: &Path, kind: ConfigKind) -> std::result::Result<
             }
             if let Some(names) = senpai.get("agent_checks") {
                 settings.agent_checks = parse_agent_checks(names, "senpai.agent_checks")?;
+            }
+            if let Some(commands) = senpai.get("ask_before") {
+                settings.ask_before = parse_ask_before(commands)?;
             }
             if let Some(lint) = senpai.get("lint") {
                 settings.go_config = parse_go_config(section(lint, "senpai.lint", &["go_config"])?, directory)?;
@@ -596,6 +662,17 @@ mod tests {
     }
 
     #[test]
+    fn the_commands_to_ask_about_belong_to_the_senpai_section_of_a_workspace() {
+        assert_eq!(parsed("senpai:\n  ask_before:\n    - git push\n    - ./release.sh\n", ConfigKind::Workbench).unwrap().ask_before, ["git push", "./release.sh"]);
+        for bad in ["ask_before: [git push]\n", "senpai:\n  ask_before: git push\n", "senpai:\n  ask_before: true\n", "senpai:\n  ask_before: ['&&']\n", "senpai:\n  ask-before: [git push]\n", "senpai:\n  lint:\n    ask_before: [git push]\n"] {
+            assert!(parsed(bad, ConfigKind::Workbench).is_err(), "{bad}");
+        }
+        for kind in [ConfigKind::Global, ConfigKind::Project] {
+            assert!(parsed("ask_before: [git push]\n", kind).unwrap_err().contains("ask_before"));
+        }
+    }
+
+    #[test]
     fn check_programs_resolve_from_the_config_folder() {
         let settings = parsed("commit:\n  checks:\n    - bin/one --flag 'a b'\n    - /abs/two\n    - three\n", ConfigKind::Project).unwrap();
         let programs: Vec<&Path> = settings.checks.iter().map(|c| c.program.as_path()).collect();
@@ -717,6 +794,7 @@ empty_tool:
                 go_config: None,
                 agent_checks: Vec::new(),
                 folders: Vec::new(),
+                ask_before: Vec::new(),
                 has_senpai: true,
             },
             home: Some(real(&base)),

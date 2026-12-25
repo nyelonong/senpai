@@ -353,6 +353,8 @@ later and run:
 "$SENPAI" install --remove # remove senpai-managed hook includes and skill
 ```
 
+`--agents` adds [the hooks in the settings of your agents](#hooks-for-the-agents) to each of the three.
+
 `senpai install` checks each listed `trusted_roots` folder directly (and the global config),
 so `require_review: true` must live in a listed `trusted_roots` folder rather than an
 unlisted subfolder. It keeps `~/.gitconfig` untouched and writes `senpai.inc` and
@@ -367,6 +369,48 @@ The gate lets a cherry-pick, a revert, a rebase and a message-only amend pass.
 - Changed state requires another review, never a waived fingerprint check.
 - Local approval grants **no push, merge, deployment, recipient contact or publication authority**.
 - Read-only work needs no gate.
+
+## Ask before a command
+
+An agent can ask you before it runs a command that others notice, such as a push. List these commands for a folder:
+
+```yaml
+# ~/work/shop/.workbench.yaml
+senpai:
+  ask_before:
+    - git push
+    - gh pr merge
+    - kubectl apply
+```
+
+Then run `senpai install --agents` once. Before each command of an agent, its hook calls `senpai guard`, which
+asks you when the command holds the words of a listed one, one after the other. Options may stand between them. It asks about `git push`,
+`git -C api push`, `kubectl -n shop apply`, `if true; then git push; fi`, `bash -c "git push"` and
+`$(git push)`. It also asks when a command only mentions the words, such as `echo git push`.
+
+- An entry is words, not a pattern: `make deploy-*` and `psql|mysql` find nothing. An option in an entry
+  counts only as you wrote it: `git push --force` does not find `git push -f`.
+- The list counts for the folder of the file and all folders in it. Every `.workbench.yaml` above a folder
+  applies, up to your home folder, and a nearer one cannot take a command off the list. The folder needs no
+  `trusted_roots` entry for the list, but the other commands of senpai, such as `senpai commit`, refuse a folder
+  with a `senpai:` section until it has one.
+- The folder is the one in which the command runs, and each one that the command names: `cd X`, `git -C X`,
+  `--git-dir`, `--work-tree`, or the path of a script or a file.
+- **What passes without a question**: a command inside a script file or a Makefile, an alias, another program that
+  does the same (`git-push`), another word between the words (`make clean deploy` for `make deploy`), a word or a folder
+  that comes from a variable (`$HOME` is known) or from braces (`cd {shop,blog}/api`), `make -C` with its options in one
+  word (`make -kC ../shop`), a text that is encoded or put together from parts, a pattern
+  such as `gi? push`, a redirect between the words, a folder that `cd` finds through `CDPATH`, `cd` without
+  a folder, `cd -`, a folder written as a pattern (`cd ../sh*p`), a repository that is named without its folder
+  (`gh pr merge 3 -R ada/shop`), a folder with a
+  space in its name after a stray quote (`# it's`), and a copy or a worktree of the
+  repository in a folder without the list. A tool of an agent that is not its shell is not checked. This guard
+  stops a mistake; an agent that wants to pass it can.
+- When a settings file above the folder cannot be read, the hook asks before **every** command there and names
+  the file. It also asks when it cannot read the event, when it needs more than 5 seconds, and when the
+  senpai program is missing or broken.
+- In a Pi session without a screen for the question, the command is refused.
+- An older senpai refuses a `.workbench.yaml` that has `ask_before`, so install this version first.
 
 ## Lint
 
@@ -724,42 +768,7 @@ The page can also list the agents that run on this computer: the project, the ta
 whether each one works, needs you or has finished its turn. Each agent reports that itself
 through its hooks, so nothing scans in the background. Without the hooks the list is empty.
 
-Install this version of senpai before you change the settings, and use its absolute path in the
-commands. An older senpai does not know `session report` and exits with 2, which Claude Code
-takes as a reason to stop a prompt. With that same
-path, `session report claude </dev/null` must exit with 0. Remove the hooks before you go back to
-an older senpai.
-
-Claude Code, in `~/.claude/settings.json`. `PostToolBatch` tells that a question was answered:
-
-```json
-{"hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "PreToolUse": [{"matcher": "AskUserQuestion|ExitPlanMode", "hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "PermissionRequest": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "PostToolBatch": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "Notification": [{"matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog", "hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "SubagentStop": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "Stop": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "StopFailure": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "Interrupt": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}],
-  "SessionEnd": [{"hooks": [{"type": "command", "command": "senpai session report claude", "timeout": 5}]}]
-}}
-```
-
-Antigravity, in `~/.gemini/config/hooks.json`:
-
-```json
-{"senpai": {
-  "PreInvocation": [{"type": "command", "command": "senpai session report agy", "timeout": 5}],
-  "PreToolUse": [{"matcher": "ask_question", "hooks": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]}],
-  "PostToolUse": [{"matcher": "ask_question", "hooks": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]}],
-  "Stop": [{"type": "command", "command": "senpai session report agy", "timeout": 5}]
-}}
-```
-
-Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/extensions/`.
+[`senpai install --agents`](#hooks-for-the-agents) sets the hooks up.
 
 - A report keeps the name of the agent, its process and session, its folder, its state, the
   time and its task, in `agents/` of the senpai folder. It keeps no text of the conversation, and it
@@ -774,33 +783,42 @@ Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/
 - Antigravity has no hook for a permission question, so it still shows as working then. It
   shows up at its first message, not at its start, and works until its background tasks end.
 
+### Hooks for the agents
+
+```sh
+senpai install --agents            # put the hooks of senpai into the settings of your agents
+senpai install --check --agents    # report missing or stale hooks without writing
+senpai install --remove --agents   # take them out again
+```
+
+| Hook | Claude Code | Antigravity | Pi | What it does |
+| --- | --- | --- | --- | --- |
+| `senpai guard` | yes | yes | yes | [asks before a listed command](#ask-before-a-command) |
+| `senpai session hook` | yes | yes | yes | gives the task back, and [tells the agent to stop](#tell-an-agent-to-stop) |
+| `senpai session report` | yes | yes | yes | fills [the list of agents](#the-agents-that-run-now) |
+| `senpai lint docs --hook` | yes | no | no | [checks the instruction files](#lint) at the start of a session |
+
+- Without `--agents`, `install` and `--remove` never touch these settings. `--check` reports the hooks when
+  `--agents` was used before.
+- Claude Code: `~/.claude/settings.json`, and each other `~/.claude-*/settings.json` that exists. Antigravity:
+  `~/.gemini/config/hooks.json`. Pi: a link `~/.pi/agent/extensions/senpai` to a copy in the folder of senpai. Remove a link
+  that you made by hand under another name. An agent without its folder is skipped.
+- Hooks of others keep their place and their text. Older or changed hooks of senpai are replaced,
+  also those that you wrote by hand from an older version of this page.
+- In Pi, the extension also gives a session its task back, when it has one, and asks each session at 60% of its context to save its state.
+- All files are read before the first one is written. When one of them is not valid JSON, nothing changes.
+- The hooks hold the full path of the senpai that installed them. Run the command again after you move it.
+- An agent that already runs can need a restart to use new hooks.
+- Take the hooks out before you go back to a senpai that does not have `guard`: that one cannot answer,
+  so every command would ask.
+
 #### Tell an agent to stop
 
 When a work is parked or closed, `senpai session hook` tells each agent that works on it, once, after its
 next tool call, and again only after a compaction. A closed work also says that the agent must not reopen it. The same hook gives an agent
 its task back after a start, `/clear` or a compaction, and asks it at 60% of its context to save its
-state. Leave it out when another hook of yours does that.
+state. [`senpai install --agents`](#hooks-for-the-agents) sets it up.
 
-Add these beside the hooks above. For Claude Code:
-
-```json
-{"hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "senpai session hook claude", "timeout": 5}]}],
-  "PostToolUse": [{"hooks": [{"type": "command", "command": "senpai session hook claude", "timeout": 5}]}]
-}}
-```
-
-For Antigravity, which it tells before its next message to the model:
-
-```json
-{"senpai-hook": {
-  "PreInvocation": [{"type": "command", "command": "senpai session hook agy", "timeout": 5}]
-}}
-```
-
-- The extension in `integrations/pi` does not call it. An extension of your own can send
-  `{"event": "tool_result", "session": ID}` to `senpai session hook pi`, and add the `context` of the
-  answer to the conversation.
 - The task must be recorded with `senpai session set`, or come from `SENPAI_WORK`.
 - The page says **senpai tells it to stop** only for an agent whose hook ran in the last 10 minutes before
   its last report. For another one it says **Tell it to stop**: do that yourself.
@@ -1068,7 +1086,7 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 ```sh
 cargo clippy --profile fast --all-targets -- -D warnings
 cargo test --profile fast
-node --test tests/test_diff_view.js
+node --test tests/test_diff_view.js tests/test_pi_extension.ts
 ```
 
 The `fast` profile is `release` without LTO, so a rebuild takes a fraction of the

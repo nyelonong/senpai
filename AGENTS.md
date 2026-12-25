@@ -19,7 +19,7 @@ Gate:
 ```sh
 cargo clippy --profile fast --all-targets -- -D warnings
 cargo test --profile fast
-node --test tests/test_diff_view.js
+node --test tests/test_diff_view.js tests/test_pi_extension.ts
 ```
 
 `--profile fast` is `release` without LTO, for tests and clippy only. Install and publish only `release` builds.
