@@ -4,7 +4,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use sha2::{Digest, Sha256};
 
-use crate::phone::{waiting_review, Phones, HOST};
+use crate::phone::{NEEDS_FACE_ID, waiting_review, Phones, HOST};
 use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -28,6 +28,7 @@ pub const TESTS: &[(&str, fn())] = &[
 const SPKI_P256: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
 const PRESENT: u8 = 0x01;
 const VERIFIED: u8 = 0x04;
+pub const UNLOCKED: &str = "Senpai-Unlocked";
 pub const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
 
 fn hex(bytes: &[u8]) -> String {
@@ -97,6 +98,7 @@ impl FaceId {
         let phone = Self { cookie, key: new_key(seed) };
         let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), &code));
         assert_eq!(answer.status, 204, "{}", answer.text());
+        phones.keep_unlocked(&phone);
         phone
     }
 
@@ -127,7 +129,7 @@ impl FaceId {
     }
 
     pub fn report(&self, phones: &Phones, key: &str) -> u16 {
-        let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), ("Senpai-Unlocked", key)];
+        let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), (UNLOCKED, key)];
         phones.call_as(&headers, "POST", "/phone/in-front", "").status
     }
 }
@@ -147,7 +149,7 @@ fn face_id_approves_a_review() {
     let phone = FaceId::add(&phones, "pocket", 7);
     let (review, path, _) = waiting_review(&phones);
     for page in ["/", "/inbox/", &path] {
-        assert!(phones.get(&phone.cookie, page).text().contains("<html lang=\"en\" data-phone=\"acts\">"), "{page}");
+        assert!(phones.get(&phone.cookie, page).text().contains("<html lang=\"en\" data-phone>"), "{page}");
     }
     let answer = phone.act(&phones, &format!("{path}api/doc-decision"), APPROVE);
     assert_eq!(answer.status, 204, "{}", answer.text());
@@ -300,10 +302,10 @@ fn face_id_is_added_only_with_a_code() {
     phones.service.stop();
     phones.service.start();
     let refused = phones.call(&late.cookie, "POST", "/phone/challenge", "");
-    assert!(refused.status == 403 && refused.text().contains("can only look"), "the time of the code is over: {}", refused.text());
+    assert!(refused.status == 403 && refused.text().contains(NEEDS_FACE_ID), "the time of the code is over: {}", refused.text());
     assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, "", &code)).status, 403);
     assert!(read(&phones.list()).matches("passkey").count() == before.matches("passkey").count());
-    assert!(phones.get(&late.cookie, "/").text().contains("<html lang=\"en\" data-phone>"), "it still looks");
+    assert!(phones.get(&late.cookie, "/").text().contains(NEEDS_FACE_ID));
     assert_eq!(phones.command(&["list"]).json()["phones"][1]["acts"], json!(false));
     phone.nonce(&phones);
 }
@@ -340,9 +342,9 @@ fn a_cookie_without_the_code_cannot_add_face_id() {
         let mut stolen: Value = serde_json::from_str(&good).unwrap();
         stolen["code"] = wrong;
         let refused = phones.call(&phone.cookie, "POST", "/phone/passkey", &stolen.to_string());
-        assert!(refused.status == 403 && refused.text().contains("can only look"), "{name}: {}", refused.text());
+        assert!(refused.status == 403 && refused.text().contains(NEEDS_FACE_ID), "{name}: {}", refused.text());
         assert_eq!(phones.call(&phone.cookie, "POST", "/phone/challenge", "").status, 403, "{name}: nobody can try codes");
-        assert_eq!(phones.get(&phone.cookie, "/api/works").status, 200, "{name}: it still looks");
+        assert_eq!(phones.get(&phone.cookie, "/api/works").status, 403, "{name}: it opens nothing");
     }
     assert!(!read(&phones.list()).contains("passkey"));
 }

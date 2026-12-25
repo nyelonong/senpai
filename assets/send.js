@@ -1,5 +1,4 @@
 const PHONE = "phone" in document.documentElement.dataset;
-const ACTS = document.documentElement.dataset.phone === "acts";
 const CONFIRM_MS = 110000;
 
 class NotSent extends Error {

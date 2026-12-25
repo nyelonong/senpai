@@ -89,7 +89,7 @@ fn a_disconnect_or_a_restart_ends_the_key() {
 
 fn a_phone_without_face_id_gets_no_key() {
     let phones = Phones::new();
-    let cookie = phones.add("tablet");
+    let cookie = phones.add_without_face_id("tablet");
     let answer = phones.call(&cookie, "POST", UNLOCK, "");
     assert_eq!(answer.status, 403, "{}", answer.text());
 }

@@ -1487,30 +1487,40 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let Some(request) = html::diagram_asset(request, &path) else { return };
     let first = parts.first().copied().unwrap_or_default();
     if is_get && phones.owns_file_token(first, &service.file_token) {
-        return work_page::serve_file(request, &parts[1..], Visitor::Phone { acts: false });
+        return work_page::serve_file(request, &parts[1..], Visitor::Phone);
     }
     let Some(phone) = phones.signed_in(&request) else {
         return match is_get && !parts.contains(&"api") {
-            true => phone::serve_add_page(request),
+            true => phone::serve_add_page(request, phone::AddPage::New),
             false => html::fail(request, 401, phone::NOT_ADDED),
         };
     };
+    let visitor = Visitor::Phone;
+    if !is_get {
+        match parts[..] {
+            ["phone", "challenge"] => return serve_challenge(service, request, phone),
+            ["phone", "passkey"] => return add_passkey(service, request, &path),
+            ["phone", "unlock"] => return unlock_phone(service, request, &phones, phone, &path),
+            _ => {}
+        }
+    }
+    if phone.passkey().is_none() {
+        return match is_get && !parts.contains(&"api") {
+            true => phone::serve_add_page(request, phone::AddPage::NeedsFaceId),
+            false => html::fail(request, 403, phone::NEEDS_FACE_ID),
+        };
+    }
     service.visits.note(&request, phone);
-    let visitor = Visitor::Phone { acts: phone.passkey().is_some() };
     if !is_get {
         return match parts[..] {
-            ["phone", "challenge"] => serve_challenge(service, request, phone),
-            ["phone", "passkey"] => add_passkey(service, request, &path),
-            ["phone", "unlock"] => unlock_phone(service, request, &phones, phone, &path),
             ["phone", "in-front"] => report_in_front(service, request, phone),
-            _ if phone.passkey().is_none() => html::fail(request, 403, phone::ONLY_LOOKS),
             _ => act_from_phone(service, request, &path, &parts),
         };
     }
     match parts[..] {
         [] | ["inbox"] | ["work"] | ["inbox", "work"] => return work_page::serve_page(request, "/", visitor),
         ["vendor" | "font", _] | [_, "vendor" | "font", _] => return serve_static(request, &parts[parts.len() - 2..]),
-        ["phone", "again"] => return phone::serve_add_page(request),
+        ["phone", "again"] => return phone::serve_add_page(request, phone::AddPage::Again),
         [_] => return html::serve_phone_review(request, visitor),
         _ => {}
     }
@@ -1531,7 +1541,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
 
 fn serve_challenge(service: &Service, request: tiny_http::Request, phone: &phone::Phone) {
     if phone.passkey().is_none() && !service.can_get_passkey(phone) {
-        return html::fail(request, 403, phone::ONLY_LOOKS);
+        return html::fail(request, 403, phone::NEEDS_FACE_ID);
     }
     let answer = Object::new().with("nonce", service.create_challenge(phone)).with("passkey", phone.passkey().map(Passkey::id));
     html::respond(request, 200, json::dumps(&Value::Object(answer), json::COMPACT).into_bytes(), "application/json; charset=utf-8");
@@ -1570,7 +1580,7 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
         return html::fail(request, 409, "Face ID is on already. Open senpai to use it.");
     }
     if !service.can_get_passkey(phone) {
-        return html::fail(request, 403, phone::ONLY_LOOKS);
+        return html::fail(request, 403, phone::NEEDS_FACE_ID);
     }
     let sent = std::str::from_utf8(&body).ok().and_then(|text| json::loads_str(text).ok());
     let Some((sent, passkey)) = sent.as_ref().and_then(|sent| Some((sent, Passkey::parse(sent)?))) else {
@@ -1582,7 +1592,7 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
     }
     let code = sent.get("code").and_then(Value::as_pystr).map(PyStr::display).unwrap_or_default();
     if !service.knows_code(&code) {
-        return html::fail(request, 403, phone::ONLY_LOOKS);
+        return html::fail(request, 403, phone::NEEDS_FACE_ID);
     }
     match phone::add_passkey(phone.id(), passkey) {
         Ok(()) => html::respond(request, 204, Vec::new(), ""),
@@ -1639,7 +1649,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str
     }
     match action {
         PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
-        PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone { acts: true }),
+        PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone),
         PhoneAction::Keep => work_page::serve_keep(request, &body),
         PhoneAction::Stop => work_page::serve_stop(request, &body),
     }

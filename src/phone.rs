@@ -30,7 +30,7 @@ const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const NOT_ADDED: &str = "This phone is not added. Run `senpai phone add` on your computer, then open this page again.";
-pub(crate) const ONLY_LOOKS: &str = "This phone can only look. Decide on your computer, or remove this phone and add it again with Face ID.";
+pub(crate) const NEEDS_FACE_ID: &str = "This phone needs Face ID. On your computer, open Phones and disconnect this phone, then run `senpai phone add`.";
 
 const USAGE: &str = "usage: senpai phone add [NAME] [--port PORT] | list | remove NAME | remove --all\n";
 const HELP: &str = "
@@ -47,9 +47,9 @@ certificates turned on. It runs `tailscale serve`, so only devices in your own
 network reach the page. When another page has port 443, choose another port in the
 first `add`; it stays until `remove --all`.
 
-A phone can look at everything on the page. When you turn on Face ID or your
-fingerprint while you add it, it can also decide a review, answer a question and
-stop a program, and it asks for your face or finger each time.
+A phone needs Face ID, a fingerprint or its passcode. It asks for it each time
+that you open the page and after 5 minutes away, and again for each review that
+you decide, question that you answer and program that you stop.
 ";
 
 pub(crate) fn other(text: impl Into<String>) -> Error {
@@ -290,9 +290,20 @@ pub(crate) fn serve_asset(request: tiny_http::Request, name: &str) {
     }
 }
 
-pub(crate) fn serve_add_page(request: tiny_http::Request) {
+pub(crate) enum AddPage {
+    New,
+    Again,
+    NeedsFaceId,
+}
+
+pub(crate) fn serve_add_page(request: tiny_http::Request, kind: AddPage) {
     let nonce = os::token_urlsafe(24);
-    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_NONCE__", &nonce);
+    let (title, class) = match kind {
+        AddPage::New => ("Add this phone", "new"),
+        AddPage::Again => ("Add this phone again", "again"),
+        AddPage::NeedsFaceId => ("This phone needs Face ID", "again"),
+    };
+    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_ADD_TITLE__", title).replace("__SENPAI_ADD_CLASS__", class).replace("__SENPAI_NONCE__", &nonce);
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
 }
 

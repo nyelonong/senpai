@@ -993,7 +993,7 @@ const bytes = text => new TextEncoder().encode(text);
 
 test('a phone signs exactly the path and the body that it sends', async () => {
   let asked;
-  const {calls, post} = sender({phone: 'acts'}, async ({publicKey}) => {
+  const {calls, post} = sender({phone: ''}, async ({publicKey}) => {
     asked = publicKey;
     return {response: {authenticatorData: bytes('a'), clientDataJSON: bytes('b'), signature: bytes('c')}};
   });
@@ -1009,7 +1009,7 @@ test('a phone signs exactly the path and the body that it sends', async () => {
 
 test('without a confirmation a phone sends nothing, and it asks once at a time', async () => {
   let refuse;
-  const {calls, post} = sender({phone: 'acts'}, () => new Promise((_, reject) => { refuse = reject; }));
+  const {calls, post} = sender({phone: ''}, () => new Promise((_, reject) => { refuse = reject; }));
   const first = post('api/answer', '{}');
   await assert.rejects(post('api/answer', '{}'), /still asks/);
   while (!refuse) await new Promise(setImmediate);
@@ -1029,7 +1029,7 @@ const pageOf = name => fs.readFileSync(path.join(__dirname, '../assets/' + name)
 test('an answer that is not JSON sends nothing, and a lost answer is maybe done', async () => {
   const answers = [{ok: false, json: async () => JSON.parse('<html>')}, {ok: true, json: async () => ({})}];
   for (const answer of answers) {
-    const context = vm.createContext({URL, TextEncoder, crypto, AbortController, location: 'https://desk.example.ts.net/', document: {documentElement: {dataset: {phone: 'acts'}}},
+    const context = vm.createContext({URL, TextEncoder, crypto, AbortController, location: 'https://desk.example.ts.net/', document: {documentElement: {dataset: {phone: ''}}},
       navigator: {credentials: {get: () => assert.fail('it asks for nothing')}}, fetch: async () => answer});
     vm.runInContext(pageOf('send.js'), context);
     await assert.rejects(context.postAction('api/answer', '{}'), failure => failure instanceof vm.runInContext('NotSent', context) && /nothing was sent/.test(failure.message));
@@ -1085,7 +1085,7 @@ test('a phone says that Face ID is maybe on when no answer comes back', async ()
   vm.runInContext(pageOf('phone.html').match(/<script[^>]*>([\s\S]*)<\/script>/)[1].replace('__SENPAI_SEND__', pageOf('send.js')), context);
   await nodes['turn-on'].listeners.click();
   assert.match(nodes['face-problem'].textContent, /maybe on/);
-  assert.equal(nodes['only-look'].textContent, 'Open senpai');
+  assert.equal(nodes['turn-on'].textContent, 'Open senpai');
 });
 
 function phoneLock({saved = {}, answers = () => ({status: 200, json: async () => ({key: 'fresh'})}), focused = true, sign = async () => 'proof'} = {}) {
@@ -1201,7 +1201,7 @@ test('a key that ended at the computer locks the page, and the read goes on afte
 
 test('a decision that meets a lock was not sent', async () => {
   const shut = [];
-  const {post, context} = sender({phone: 'acts'}, async () => ({response: {authenticatorData: bytes('a'), clientDataJSON: bytes('b'), signature: bytes('c')}}));
+  const {post, context} = sender({phone: ''}, async () => ({response: {authenticatorData: bytes('a'), clientDataJSON: bytes('b'), signature: bytes('c')}}));
   context.lock.shut = () => shut.push(1);
   const reply = context.fetch;
   context.fetch = async (url, options) => url === 'api/answer' ? {status: 423} : reply(url, options);
@@ -1830,14 +1830,15 @@ test('the phones have a place of their own only when phones are set up', () => {
 function listPage(PHONE = false) {
   const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
-    setAttribute(name, value) { this.attributes[name] = value; }});
+    addEventListener() {}, setAttribute(name, value) { this.attributes[name] = value; }});
   const context = vm.createContext({BASE: '/', PHONE, LOGOS: {}, Date, location: {hash: '#shop/1'},
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
   vm.runInContext(pageOf('rail.js') + part('const GROUPS = [', 'const questions = new Map')
     + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
-    + part('function outside(', 'const LOGO_OF') + part('function otherFileView(', 'function toast(') + part('const isMarkdown = ', 'const isStale') + part('const pageOfFile = ', '// Notes can start')
+    + ['function count(', 'function button(', 'function headCell('].map(name => page.slice(page.indexOf(name)).match(/^[\s\S]*?\n\}/)[0]).join('\n') + '\n'
+    + part('const DAY_SECONDS = ', 'let phonesAnswer') + part('function outside(', 'const LOGO_OF') + part('function otherFileView(', 'function toast(') + part('const isMarkdown = ', 'const isStale') + part('const pageOfFile = ', '// Notes can start')
     + part('function filesCard(', 'const route = ') + 'const route = () => pageRoute(location.hash);', context);
   return context;
 }
@@ -1898,6 +1899,17 @@ test('a file on a phone opens inside senpai, where the lock covers it', () => {
   assert.deepEqual(shown('after.png'), [...links, ['img', '/f/after.png', null]]);
   assert.deepEqual(shown('cups.zip'), links);
   assert.match(textOf(phone.otherFileView(task, 'cups.zip')[1]), /on your computer/);
+});
+
+test('the phones that can open senpai are the ones with Face ID', () => {
+  const row = (name, acts) => ({name, acts, here: false, added: '2026-01-02T00:00:00Z', used: null, device: null});
+  const shown = phones => listPage().phonesView({phones, set_up: true, looking: false, problem: null});
+  const parts = shown([row('Pocket phone', true), row('Old tablet', false)]);
+  assert.match(textOf(parts[1]), /^1 phone can open senpai/);
+  const red = all(parts, node => node.className === 'red');
+  assert.deepEqual(plain(red.map(textOf)), ['Cannot open: no Face ID']);
+  assert.match(textOf(parts[2]), /Disconnect it, then add it again/);
+  assert.match(textOf(shown([row('Old tablet', false)])[1]), /^No phone can open senpai/);
 });
 
 test('for you is one line for each task, and agents that need nobody are folded', () => {

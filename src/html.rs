@@ -70,17 +70,17 @@ pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Visitor {
     Computer,
-    Phone { acts: bool },
+    Phone,
 }
 
 impl Visitor {
     pub(crate) fn page(self, page: String) -> String {
         match self {
             Visitor::Computer => page.replace("__SENPAI_LOCK__\n", "").replace("__SENPAI_LOCK_SCRIPT__\n", ""),
-            Visitor::Phone { acts } => page
+            Visitor::Phone => page
                 .replace("__SENPAI_LOCK__", LOCK)
                 .replace("__SENPAI_LOCK_SCRIPT__", LOCK_SCRIPT)
-                .replacen("<html lang=\"en\">", if acts { "<html lang=\"en\" data-phone=\"acts\">" } else { "<html lang=\"en\" data-phone>" }, 1)
+                .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
                 .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
         }
     }
@@ -88,12 +88,8 @@ impl Visitor {
     pub(crate) fn policy(self, policy: String) -> String {
         match self {
             Visitor::Computer => policy,
-            Visitor::Phone { .. } => format!("{policy}; manifest-src 'self'"),
+            Visitor::Phone => format!("{policy}; manifest-src 'self'"),
         }
-    }
-
-    fn can_decide(self) -> bool {
-        !matches!(self, Visitor::Phone { acts: false })
     }
 }
 
@@ -107,7 +103,7 @@ pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
         match visitor {
-            Visitor::Phone { .. } => link("documents", "/documents", "Documents", " hidden"),
+            Visitor::Phone => link("documents", "/documents", "Documents", " hidden"),
             Visitor::Computer if documents::has_page() => link("documents", "/documents", "Documents", ""),
             Visitor::Computer => String::new(),
         },
@@ -1134,9 +1130,7 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     if !constant_time_eq(first, &session.token) {
         return None;
     }
-    if visitor.can_decide() {
-        session.requests.fetch_add(1, Ordering::SeqCst);
-    }
+    session.requests.fetch_add(1, Ordering::SeqCst);
     let rest = &parts[1..];
     Some(match rest {
         [] => "page".into(),

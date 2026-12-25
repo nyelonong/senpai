@@ -118,7 +118,6 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .programs .soft{color:var(--muted)}
 .programs small{display:none;font-size:13.5px;font-weight:400;color:var(--muted)}
 .programs .choices{gap:2px}
-[data-phone=""] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
 .programs.phones{table-layout:fixed}
@@ -130,6 +129,10 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .phones .wide.soft,.phones .in-use{white-space:nowrap}
 .phones .device{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:400;color:var(--muted)}
 .phones .red{font-size:14px;font-weight:400}
+.phones .wide.cannot,.phones .cannot .device{white-space:normal}
+.phones:has(.cannot) th:nth-child(1){width:17%}
+.phones:has(.cannot) th:nth-child(2){width:22%}
+.phones:has(.cannot) th:nth-child(3){width:23%}
 .new{margin-left:8px;font-size:13px;font-weight:650;color:var(--hot)}
 .in-use::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--ok);margin-right:7px;vertical-align:1px}
 .phones tr.asks td,.phones tbody tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
@@ -527,7 +530,6 @@ function newQuestion(item) {
   const where = [kindNames.question, ...item.places].join(" · ");
   const back = link("back", "#", "‹ For you");
   const title = heading(item.title || "(no description)");
-  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", "Answer it on your computer. To answer here, remove this phone and add it again with Face ID."));
   const choices = item.options.map(option => {
     const choice = button(option, () => {
       chosen = chosen === option ? null : option;
@@ -960,7 +962,8 @@ function usedText(used) {
 
 const isInUse = phone => phone.used?.minutes === 0;
 const usedMark = phone => el("span", isInUse(phone) ? "in-use" : "", usedText(phone.used));
-const whatItDoes = phone => phone.acts ? "Can decide" : "Only looks";
+const CANNOT_OPEN = "Cannot open: no Face ID";
+const whatItDoes = phone => phone.acts ? ["Can decide"] : [el("div", "red", CANNOT_OPEN), el("div", "device", "Disconnect it, then add it again")];
 
 function deviceTexts({device}, data) {
   if (!device) return ["Not known yet", "No use recorded yet"];
@@ -1018,7 +1021,8 @@ function askRow(name, title) {
 
 function phoneRow(phone, data) {
   const [device, details] = deviceTexts(phone, data);
-  const small = PHONE ? [device, whatItDoes(phone)] : [device, whatItDoes(phone), usedText(phone.used)];
+  const does = phone.acts ? "Can decide" : CANNOT_OPEN;
+  const small = PHONE ? [device, does] : [device, does, usedText(phone.used)];
   const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
@@ -1028,7 +1032,7 @@ function phoneRow(phone, data) {
   const deviceLine = el("div", "device", details);
   deviceLine.title = details;
   return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
-    el("td", "wide", device, deviceLine), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
+    el("td", "wide", device, deviceLine), el("td", phone.acts ? "wide soft" : "wide soft cannot", ...whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
     out && el("td", "", el("div", "choices", out)));
 }
@@ -1045,12 +1049,13 @@ function phonesView(data) {
   const command = data.set_up ? "senpai phone remove --all" : "senpai phone add";
   const nobody = data.set_up ? "Its address still answers inside your Tailscale network, but shows only the question for a code. To close it too, run "
     : "To look at your work from a phone, run ";
+  const canOpen = phones.filter(phone => phone.acts).length;
   const hasModel = phones.some(phone => phone.device?.model);
   const problem = disconnecting.problem ? el("p", "notice offline", disconnecting.problem) : null;
   problem?.setAttribute("role", "alert");
   return [
     problem,
-    el("div", "head", heading(phones.length ? count(phones.length, "phone") + " can open senpai" : "No phone can open senpai"), phonesLead(phones)),
+    el("div", "head", heading((canOpen ? count(canOpen, "phone") : "No phone") + " can open senpai"), phonesLead(phones)),
     phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
       el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : el("p", "none", nobody, el("code", "", command), "."),
     data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
