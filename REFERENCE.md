@@ -650,6 +650,8 @@ Tailscale.
 - `add` refuses a port where Tailscale shows another page, or that Tailscale Funnel shows to the
   internet. It also refuses when Tailscale already shows a program on the port after the one of the
   address, which senpai needs. `remove --all` and `senpai address --remove` end only the page of senpai.
+  When senpai cannot tell that it holds that port, they forget the phones, leave Tailscale as it
+  is, print how to end a page that uses the port, and exit 2.
 - The host, and the origin of each signature, must have exactly this port. The passkey itself is
   for the name without the port, as browsers do it.
 - A cookie goes to every port of a name, so another page there can get it, but with the cookie

@@ -365,8 +365,9 @@ fn ports(shared: &Value) -> impl Iterator<Item = u16> + '_ {
 }
 
 /// Returns what the person must still do, when nothing here can tell whether
-/// Tailscale shares the door.
-fn stop_sharing(port: Option<u16>, door: Option<u16>) -> Result<Option<Error>> {
+/// Tailscale shares the door. Only a door that senpai holds may end a page: a
+/// program of the person can use the port after the address.
+fn stop_sharing(port: Option<u16>, held: Option<u16>) -> Result<Option<Error>> {
     if os::programs("tailscale").next().is_none() {
         let advice = match port {
             Some(port) => format!("run `tailscale serve --https={port} off`"),
@@ -375,7 +376,10 @@ fn stop_sharing(port: Option<u16>, door: Option<u16>) -> Result<Option<Error>> {
         return Ok(Some(other(format!("the phones are removed, but there is no `tailscale` here; if it is still installed, {advice}"))));
     }
     let shared = shared_pages()?;
-    let Some(door) = door else {
+    let Some(door) = held else {
+        if let Ok(guess) = address::phone_port() {
+            return left_as_it_is(&shared, port, guess);
+        }
         return match port {
             Some(port) if matches!(page_at(&shared, port, 0), Page::Free) => Ok(None),
             None if ports(&shared).next().is_none() => Ok(None),
@@ -399,6 +403,18 @@ fn stop_sharing(port: Option<u16>, door: Option<u16>) -> Result<Option<Error>> {
         )));
     }
     ended.map(|()| None)
+}
+
+fn left_as_it_is(shared: &Value, port: Option<u16>, guess: u16) -> Result<Option<Error>> {
+    if !is_shared(guess)? {
+        return Ok(None);
+    }
+    let page = port.into_iter().chain(ports(shared)).find(|port| matches!(page_at(shared, *port, guess), Page::Door { .. }));
+    let advice = match page {
+        Some(page) => format!("if the page on port {page} was for phones, end it with `tailscale serve --https={page} off`"),
+        None => format!("if an entry in `tailscale serve status` that uses port {guess} was for phones, end that one"),
+    };
+    Ok(Some(other(format!("the phones are removed, but senpai does not know that port {guess} was its own, so it left Tailscale as it is; {advice}"))))
 }
 
 fn door_of_service() -> Result<Option<u16>> {
@@ -470,11 +486,15 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     }
     let held = door_of_service()?.map_or_else(address::phone_door, |door| Ok(Some(door)))?;
     let door = held.map_or_else(address::phone_port, Ok)?;
-    // Until senpai holds the door, a page that shows it is of another program,
-    // and the end of this setup would take that page away.
-    if held.is_none() && list.is_none() && is_shared(door)? {
+    // Until senpai holds the door, a page that shows it can be of another
+    // program, and this setup would take that page for its own.
+    if held.is_none() && is_shared(door)? {
+        let next = match list {
+            Some(_) => "and try again",
+            None => "or choose another port with `senpai address --port`",
+        };
         return Err(other(format!(
-            "Tailscale shows a page of another program that uses port {door}, which the page for phones needs; see `tailscale serve status`, end that page, or choose another port with `senpai address --port`"
+            "Tailscale shows a page that uses port {door}, which the page for phones needs; see `tailscale serve status`, end that page, {next}"
         )));
     }
     require_private(&host, door)?;
@@ -526,10 +546,10 @@ fn remove_phone(name: &str) -> Result<()> {
 
 /// Any program can take the port of the door once it is free, so Tailscale
 /// must have stopped sending phones there first.
-pub(crate) fn end_sharing(home: &Path, door: Option<u16>) -> Result<Option<Error>> {
+pub(crate) fn end_sharing(home: &Path, held: Option<u16>) -> Result<Option<Error>> {
     forget_keys(home)?;
     let port = read_raw(home)?.as_deref().and_then(Phones::parse).map(|list| list.host.port);
-    let left = stop_sharing(port, door)?;
+    let left = stop_sharing(port, held)?;
     let _lock = lock(home)?;
     match std::fs::remove_file(list_path(home)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(other(format!("unable to remove the list of phones: {error}"))),
@@ -538,12 +558,9 @@ pub(crate) fn end_sharing(home: &Path, door: Option<u16>) -> Result<Option<Error
 }
 
 fn take_back(home: &Path) -> Result<()> {
-    let held = address::phone_door()?;
-    let door = match held.or_else(|| address::phone_port().ok()) {
-        Some(door) => Some(door),
-        None => door_of_service()?,
-    };
-    let left = end_sharing(home, door)?;
+    // A service that does not answer must not stop the removal of the phones.
+    let held = address::phone_door()?.or_else(|| door_of_service().ok().flatten());
+    let left = end_sharing(home, held)?;
     address::remove_phone_door()?;
     left.map_or(Ok(()), Err)
 }

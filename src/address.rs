@@ -420,7 +420,7 @@ impl Agent {
     fn remove(&self) -> Result<()> {
         let door = self.phone_door()?;
         let left = match phone::is_set_up(&self.home) || door.is_some() {
-            true => phone::end_sharing(&self.home, door.or_else(|| phone_port().ok()))?,
+            true => phone::end_sharing(&self.home, door)?,
             false => None,
         };
         self.unload()?;

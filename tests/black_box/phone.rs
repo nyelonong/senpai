@@ -28,6 +28,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_page_of_another_program_on_the_port_for_phones_stays", a_page_of_another_program_on_the_port_for_phones_stays),
     ("phones_keep_their_port", phones_keep_their_port),
     ("a_removal_ends_only_the_page_for_phones", a_removal_ends_only_the_page_for_phones),
+    ("a_removal_with_a_damaged_list_and_no_door_leaves_tailscale_as_it_is", a_removal_with_a_damaged_list_and_no_door_leaves_tailscale_as_it_is),
+    ("a_removal_with_no_door_leaves_tailscale_as_it_is", a_removal_with_no_door_leaves_tailscale_as_it_is),
+    ("the_end_of_the_address_with_no_door_leaves_tailscale_as_it_is", the_end_of_the_address_with_no_door_leaves_tailscale_as_it_is),
+    ("a_removal_with_no_door_and_no_page_on_its_port_is_silent", a_removal_with_no_door_and_no_page_on_its_port_is_silent),
+    ("an_add_without_the_door_refuses_a_page_that_uses_its_port", an_add_without_the_door_refuses_a_page_that_uses_its_port),
     ("a_list_with_a_wrong_port_lets_nobody_in", a_list_with_a_wrong_port_lets_nobody_in),
     ("wrong_arguments_are_refused", wrong_arguments_are_refused),
     #[cfg(target_os = "macos")]
@@ -555,21 +560,88 @@ fn a_port_that_is_not_free_stays_as_it_is() {
     }
 }
 
-fn a_page_of_another_program_on_the_port_for_phones_stays() {
+fn without_door() -> (Phones, std::net::TcpListener, u16) {
     let mut phones = Phones::new();
     phones.service.stop();
     let program = phones.service.phone_door.take().unwrap();
     phones.service.start();
+    // A service without this door forgets the keys as it starts, also in a list
+    // that a test writes before then.
+    wait_for(10.0, "the service", || (phones.service.get("/", None).status == 200).then_some(()));
     let door = program.local_addr().unwrap().port();
     write(&phones.service.desk.home().join("address"), &format!("{}\n", door - 1));
+    (phones, program, door)
+}
+
+fn page_of_program(port: u16, door: u16) -> Value {
+    let mut shared = shop_at(port);
+    shared["Web"][format!("{HOST}:{port}")]["Handlers"]["/"]["Proxy"] = json!(format!("http://127.0.0.1:{door}"));
+    shared
+}
+
+fn a_page_of_another_program_on_the_port_for_phones_stays() {
+    let (phones, _program, door) = without_door();
     for (shared_at, args) in [(443, &["add"][..]), (8443, &["add", "--port", "8443"]), (9000, &["add", "--port", "8443"])] {
-        let mut shared = shop_at(shared_at);
-        shared["Web"][format!("{HOST}:{shared_at}")]["Handlers"]["/"]["Proxy"] = json!(format!("http://127.0.0.1:{door}"));
+        let shared = page_of_program(shared_at, door);
         phones.tailscale.serves(shared.clone());
         let refused = phones.command(args);
         assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shared, "{args:?}: {refused:?}");
         assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {door}")) && refused.stderr.contains("senpai address --port"), "{refused:?}");
         assert!(!phones.list().exists(), "{args:?}");
+    }
+}
+
+fn list_at(port: u16) -> String {
+    let phone = json!({"name": "pocket", "key": "0", "added": "2026-01-01T00:00:00Z"});
+    let host = if port == 443 { HOST.to_string() } else { format!("{HOST}:{port}") };
+    json!({"host": host, "phones": [phone]}).to_string()
+}
+
+fn ends_without_the_door(list: &str, args: &[&str]) {
+    let (phones, _program, door) = without_door();
+    let shared = page_of_program(9000, door);
+    phones.tailscale.serves(shared.clone());
+    write(&phones.list(), list);
+    let done = run(phones.tailscale.command(&phones.service.desk, args));
+    assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shared, "{done:?}");
+    assert!(done.code == EXIT_ERROR && done.stderr.contains("`tailscale serve --https=9000 off`"), "{done:?}");
+    assert!(!done.stderr.contains("serve reset"), "{done:?}");
+    assert!(!phones.list().exists(), "nobody keeps access");
+}
+
+fn a_removal_with_a_damaged_list_and_no_door_leaves_tailscale_as_it_is() {
+    ends_without_the_door("{", &["phone", "remove", "--all"]);
+}
+
+fn a_removal_with_no_door_leaves_tailscale_as_it_is() {
+    ends_without_the_door(&list_at(9000), &["phone", "remove", "--all"]);
+}
+
+fn the_end_of_the_address_with_no_door_leaves_tailscale_as_it_is() {
+    ends_without_the_door(&list_at(9000), &["address", "--remove"]);
+}
+
+fn a_removal_with_no_door_and_no_page_on_its_port_is_silent() {
+    let (phones, _program, _door) = without_door();
+    phones.tailscale.serves(shop_at(9000));
+    write(&phones.list(), &list_at(9000));
+    let removed = phones.command(&["remove", "--all"]);
+    assert_eq!(removed.code, EXIT_OK, "{removed:?}");
+    assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shop_at(9000));
+    assert!(!phones.list().exists());
+}
+
+fn an_add_without_the_door_refuses_a_page_that_uses_its_port() {
+    let (phones, _program, door) = without_door();
+    for (list_port, shared_at) in [(443, 443), (443, 9000), (9000, 9000)] {
+        let shared = page_of_program(shared_at, door);
+        phones.tailscale.serves(shared.clone());
+        let list = list_at(list_port);
+        write(&phones.list(), &list);
+        let refused = phones.command(&["add", "tablet"]);
+        assert!(refused.code == EXIT_ERROR && refused.stderr.contains(&format!("port {door}")) && refused.stderr.contains("tailscale serve status"), "{refused:?}");
+        assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shared);
+        assert_eq!(read(&phones.list()), list);
     }
 }
 
