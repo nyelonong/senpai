@@ -185,7 +185,7 @@ impl Progress {
 
     fn waits_for_me(&self) -> usize {
         let is_open = |(id, task): &&(u32, Task)| {
-            task.waits_for_me() && !Question::read(&self.work, *id, task).is_ok_and(|question| question.is_answered(task))
+            task.waits_for_me() && !Question::read(&self.work, *id, task).is_ok_and(|question| question.has_unread_answer())
         };
         self.tasks.iter().filter(is_open).count()
     }
@@ -389,7 +389,7 @@ fn task_text(target: &Target) -> Outcome<String> {
         return Ok(lines.join("\n"));
     };
     lines.push(format!("Next: {}", task.next.as_deref().unwrap_or("not written; ask the user if the log and the sketch do not tell it.")));
-    if Question::read(&progress.work, *id, task)?.is_answered(task) {
+    if Question::read(&progress.work, *id, task)?.has_unread_answer() {
         lines.push(format!("The user answered this task. Run `senpai task wait {id} --work {work}` first: it prints the answer."));
     }
     let sketch = progress.work.sketch(*id);

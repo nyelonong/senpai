@@ -16,6 +16,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("only_one_of_many_answers_at_once_is_saved", only_one_of_many_answers_at_once_is_saved),
     ("an_answer_can_change_until_it_is_read", an_answer_can_change_until_it_is_read),
     ("an_answer_that_nobody_read_stops_a_change_of_the_task", an_answer_that_nobody_read_stops_a_change_of_the_task),
+    ("an_answer_survives_a_wait_that_was_killed", an_answer_survives_a_wait_that_was_killed),
     ("a_wait_ends_when_nobody_can_answer_any_more", a_wait_ends_when_nobody_can_answer_any_more),
     ("one_answer_goes_to_one_waiting_agent", one_answer_goes_to_one_waiting_agent),
     ("a_wait_without_its_agent_leaves_the_answer", a_wait_without_its_agent_leaves_the_answer),
@@ -293,10 +294,24 @@ fn an_answer_that_nobody_read_stops_a_change_of_the_task() {
     for change in [&["--status", "done"][..], &["--note", "Which bank?"], &["--name", "Pay back"], &["--waits", "Alex"], &["--choice", "Cash"]] {
         refused(&run(&mut page.command(&[&["task", "set", "1"], change].concat())), "senpai task wait 1");
     }
+    refused(&run(&mut page.command(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Too large"])), "senpai task wait 1");
     page.desk.ok(&["task", "set", "1", "--next", "Call the bank", "--due", "2026-12-28 05:00"]);
     assert_eq!(page.task()["answer"]["option"], json!("Shop credit"));
     assert_eq!(run(&mut page.command(&["task", "wait", "1"])).code, EXIT_OK);
     page.desk.ok(&["task", "set", "1", "--status", "done"]);
+}
+
+fn an_answer_survives_a_wait_that_was_killed() {
+    for status in ["doing", "later"] {
+        let page = Page::with_refunds();
+        page.answer(json!("Shop credit"), "Tell the buyer");
+        write(&page.desk.file("tasks/1.yaml"), &format!("name: \"Refunds\"\nstatus: {status}\n"));
+        refused(&run(&mut page.command(&[&["task", "set", "1"], &REFUNDS[..]].concat())), "senpai task wait 1");
+        assert!(run(&mut page.command(&["task", "list"])).stdout.contains("senpai task wait 1"));
+        let done = run(&mut page.command(&["task", "wait", "1"]));
+        assert_eq!((done.code, &done.json()["text"]), (EXIT_OK, &json!("Tell the buyer")), "{done:?}");
+        page.desk.ok(&[&["task", "set", "1"], &REFUNDS[..]].concat());
+    }
 }
 
 fn a_wait_ends_when_nobody_can_answer_any_more() {

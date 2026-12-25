@@ -78,7 +78,7 @@ senpai task wait 4 --work shop-checkout    # {"version": "1", "work": …, "task
 - Exit 0 prints the answer and sets the task to `doing`. Exit 2 is no answer: read stderr. After a timeout, run
   it again or leave the question for a later session. Never take a missing answer for a yes.
 - When you continue a task that says `answered`, or the user says that they answered, run `task wait` first:
-  it prints the answer at once. An answer that nobody read stops a `task set` with a new question.
+  it prints the answer at once. An answer that nobody read stops a `task set` with a new question, and a `work close`.
 - An answer approves no plan and no diff. A review that the user requested still needs `senpai review`.
 
 End or pause a work only when the user decided it:

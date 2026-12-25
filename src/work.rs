@@ -836,6 +836,11 @@ fn work_close(argv: &[String]) -> Outcome<Reply> {
             return Err(format!("the work still has open tasks:{open}\nFinish them, set them to later, or close it with --outcome dropped."));
         }
     }
+    for (task_id, task) in work.ids()?.into_iter().filter_map(|task_id| Some((task_id, work.task(task_id).ok()?))) {
+        if Question::read(&work, task_id, &task).is_ok_and(|question| question.has_unread_answer()) {
+            return Err(Question::unread_refusal(task_id, id));
+        }
+    }
     let answers = answers(&args, &rules.close_questions)?;
     let reason = note.as_ref().map(|note| format!(": {note}")).unwrap_or_default();
     let mut entry = Object::new().with("ts", os::utc_timestamp()).with("text", format!("Closed as {outcome}{reason}"));
@@ -943,8 +948,8 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     let mut task = work.task(task_id)?;
     let mut question = Question::read(&work, task_id, &task)?;
     let asks_anew = ASKING_FIELDS.iter().any(|name| args.option(name).is_some());
-    if asks_anew && question.is_answered(&task) {
-        return Err(format!("the user answered task {task_id}, and nobody read it yet; run `senpai task wait {task_id} --work {id}` first"));
+    if asks_anew && question.has_unread_answer() {
+        return Err(Question::unread_refusal(task_id, &id));
     }
     if let Some(name) = args.option("--name") {
         task.name = one_line("name", name)?;
@@ -1060,7 +1065,7 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
         if let Some(due) = &question.due {
             text.push_str(&format!("      due: {}\n", os::parse_utc(due).map_or(due.clone(), os::local_minute)));
         }
-        if question.is_answered(task) {
+        if question.has_unread_answer() {
             text.push_str(&format!("      answered: `senpai task wait {id}` prints it\n"));
         }
     }

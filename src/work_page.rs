@@ -220,7 +220,7 @@ fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
     let mut value = task_value(&work, id, &task)?;
     let question = Question::read(&work, id, &task)?;
     let can_answer = task.waits_for_me() && work.state() != "closed";
-    let reader = question.is_answered(&task).then(|| question::reader(&work.id, id)).flatten();
+    let reader = question.has_unread_answer().then(|| question::reader(&work.id, id)).flatten();
     value.insert("question", can_answer.then(|| question.key(&task)).into());
     value.insert("reader", reader.into());
     value.insert("answer", question.answer.map(|answer| answer.value()).into());

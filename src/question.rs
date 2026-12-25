@@ -133,8 +133,14 @@ impl Question {
         os::write_atomic(&path, (json::dumps(&Value::Object(value), json::DEFAULT) + "\n").as_bytes())
     }
 
-    pub(crate) fn is_answered(&self, task: &Task) -> bool {
-        task.waits_for_me() && self.answer.is_some()
+    /// True also when the task does not wait any more: a `task wait` that was killed, or an older
+    /// senpai, can leave it so.
+    pub(crate) fn has_unread_answer(&self) -> bool {
+        self.answer.as_ref().is_some_and(|answer| !answer.is_read())
+    }
+
+    pub(crate) fn unread_refusal(id: u32, work: &str) -> String {
+        format!("the user answered task {id}, and nobody read it yet; run `senpai task wait {id} --work {work}` first")
     }
 
     /// What an answer must name, so that it never answers a question that the person did not see.
@@ -296,7 +302,7 @@ fn take_answer(work_id: &str, id: u32, has_waited: bool) -> Outcome<Option<Answe
     }
     let mut task = work.task(id)?;
     let mut question = Question::read(&work, id, &task)?;
-    let Some(mut answer) = question.answer.take().filter(|_| task.waits_for_me() || task.status == "doing") else {
+    let Some(mut answer) = question.answer.take().filter(|answer| task.status == "doing" || !answer.is_read()) else {
         let asks = task.waits_for_me();
         return if asks { Ok(None) } else { Err(format!("task {id} does not wait for the user; ask with `senpai task set {id} --status waiting --waits me --note TEXT`")) };
     };
@@ -328,7 +334,7 @@ pub(crate) fn wait(argv: &[String]) -> Outcome<Reply> {
     let work_id = args.work()?;
     let starter = Starter::find();
     let limit = reviewer::resolve_timeout().map_err(|e| e.message())?;
-    let deadline = limit.map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    let deadline = limit.and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
     let folder = Store::open_existing()?.map(|store| store.work(&work_id)).transpose()?.map(|work| work.question_path(id));
     let folder = folder.ok_or_else(|| format!("no work {work_id:?}; `senpai work new` creates one"))?;
     let tasks = folder.parent().ok_or("a task has a folder")?;

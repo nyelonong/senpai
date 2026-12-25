@@ -1305,8 +1305,28 @@ async function redrawAnswer() {
   hold();
 }
 
-function changeAnswer(key, isOn) {
+const readDraft = key => {
+  try { return JSON.parse(sessionStorage.getItem("senpai-answer " + key)); } catch { return null; }
+};
+
+function keepDraft(key, draft) {
+  try {
+    if (draft) sessionStorage.setItem("senpai-answer " + key, JSON.stringify(draft));
+    else sessionStorage.removeItem("senpai-answer " + key);
+  } catch {}
+}
+
+function forgetForm(key) {
   answerForms.delete(key);
+  keepDraft(key, null);
+}
+
+function hasDraft(pick) {
+  return Boolean(answerForms.get(pick?.replace(/^#(\/you\/)?/, ""))?.draft());
+}
+
+function changeAnswer(key, isOn) {
+  forgetForm(key);
   if (isOn) changingAnswers.add(key);
   else changingAnswers.delete(key);
   redrawAnswer();
@@ -1316,16 +1336,19 @@ async function sendAnswer(form, task, option) {
   const key = answerKey(task);
   form.error.textContent = "";
   form.isSending = true;
+  form.sent = null;
   form.show();
-  const {problem} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
+  const {problem, status, notSent} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
   form.isSending = false;
   form.show();
   if (problem) {
+    form.why = status || notSent ? capital(problem) : "";
+    form.sent = {option};
     form.error.textContent = capital(problem);
     shown.body = null;
     return;
   }
-  answerForms.delete(key);
+  forgetForm(key);
   changingAnswers.delete(key);
   toast("Answer saved.");
   const here = route();
@@ -1337,10 +1360,10 @@ async function sendAnswer(form, task, option) {
 const askingLines = task => [task.note ? el("p", "", task.note) : null,
   task.why ? el("p", "best", el("b", "", "Recommended: " + task.choices[0] + "."), " " + task.why) : null];
 
-function newAnswerForm(task, typed, hasChanged) {
+function newAnswerForm(task, typed, notice) {
   const {choices, answer} = task;
   const key = answerKey(task);
-  if (PHONE && !ACTS) return {question: task.question, isTyped: () => false, node: el("section", "card ask", ...askingLines(task),
+  if (PHONE && !ACTS) return {question: task.question, draft: () => null, node: el("section", "card ask", ...askingLines(task),
     choices.length > 1 ? el("ul", "", ...choices.map(choice => el("li", "", choice))) : null, el("p", "", ONLY_LOOKS))};
   const text = el("textarea");
   const error = el("p", "error");
@@ -1353,19 +1376,21 @@ function newAnswerForm(task, typed, hasChanged) {
   text.dataset.key = "answer " + key;
   text.setAttribute("aria-label", "Answer");
   error.setAttribute("role", "alert");
-  if (hasChanged) error.textContent = "This question changed while you were writing, so nothing was sent. Read it again.";
+  error.textContent = notice;
   const picks = isAction ? [] : choices.map(choice => button(choice, () => {
     chosen = chosen === choice ? null : choice;
     form.show();
   }));
-  const main = button(isAction ? choices[0] : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
+  const main = button(isAction ? choices[0] : typed && notice ? "Send it anyway" : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
   main.className = "primary";
   const note = isAction ? quietButton("Send only the note", () => sendAnswer(form, task, null)) : null;
   const keep = answer ? quietButton("Keep my answer", () => changeAnswer(key, false)) : null;
   const form = {
-    question: task.question, text, error, isSending: false,
-    isTyped: () => Boolean(text.value.trim()) && text.value !== before,
-    isSaved: saved => saved?.text === text.value.trim(),
+    question: task.question, text, error, isSending: false, sent: null, why: "",
+    draft() {
+      const isTyped = Boolean(text.value.trim()) && text.value !== before;
+      return isTyped || form.sent ? {question: task.question, text: text.value, option: form.sent?.option || null} : null;
+    },
     show() {
       const hasText = Boolean(text.value.trim());
       for (const node of [...picks, note, keep, text].filter(Boolean)) node.disabled = form.isSending;
@@ -1374,7 +1399,10 @@ function newAnswerForm(task, typed, hasChanged) {
       if (note) note.hidden = !hasText;
     },
   };
-  text.addEventListener("input", form.show);
+  text.addEventListener("input", () => {
+    form.show();
+    keepDraft(key, form.draft());
+  });
   form.show();
   form.node = el("section", "card ask", ...askingLines(task), picks.length ? el("div", "answers", ...picks) : null, text, error,
     el("div", "choices", keep, note, main), PHONE ? el("p", "face", "Face ID, because an agent acts on it.") : null);
@@ -1396,19 +1424,34 @@ function answerCard(task) {
     canChange ? el("div", "choices", quietButton("Change answer", () => changeAnswer(key, true))) : null);
 }
 
-const unsentCard = text => el("section", "card ask", el("p", "best", el("b", "", "Your answer was not sent."), " This task does not wait for it any more. You wrote:"), handOver(text, "Answer"));
+function unsentCard(key, {option, text}, why) {
+  const discard = quietButton("Discard", () => {
+    forgetForm(key);
+    redrawAnswer();
+  });
+  return el("section", "card ask", el("p", "best", el("b", "", "Your answer was not sent."), " " + (why || "This task does not wait for it any more.") + " You answered:"),
+    handOver([option, text].filter(Boolean).join("\n"), "Answer"), el("div", "choices", discard));
+}
+
+const isSaved = (draft, answer) => Boolean(draft && answer) && draft.text.trim() === answer.text && (!draft.option || draft.option === answer.option);
 
 function answerParts(task) {
   const key = answerKey(task);
+  if (answerForms.get(key)?.isSending) return [answerForms.get(key).node];
+  if (isSaved(answerForms.get(key)?.draft() || readDraft(key), task.answer)) forgetForm(key);
   const form = answerForms.get(key);
-  if (form?.isSending) return [form.node];
-  const typed = form?.isTyped() && !form.isSaved(task.answer) ? form.text.value : undefined;
+  const draft = form ? form.draft() : readDraft(key);
+  if (draft && draft.question === task.question) changingAnswers.add(key);
   if (task.question && (task.group === "you" || changingAnswers.has(key))) {
-    if (form?.question !== task.question) answerForms.set(key, newAnswerForm(task, typed, Boolean(typed || form?.error?.textContent)));
+    if (form?.question === task.question) return [form.node];
+    const isOther = draft && draft.question !== task.question;
+    const notice = !isOther ? "" : form?.sent && !form.why ? "This question changed, and your last answer maybe arrived. Read it again."
+      : "This question changed while you were writing, so nothing was sent. Read it again.";
+    answerForms.set(key, newAnswerForm(task, draft?.text, notice));
     return [answerForms.get(key).node];
   }
   changingAnswers.delete(key);
-  return [typed ? unsentCard(typed) : null, task.answer ? answerCard(task) : null].filter(Boolean);
+  return [draft ? unsentCard(key, draft, form?.why) : null, task.answer ? answerCard(task) : null].filter(Boolean);
 }
 
 function taskView(task) {
@@ -1513,7 +1556,7 @@ const pickOf = here => here.document ? "#/" + documentAddress(here.document) : h
 function opened(here, moved) {
   if (isPicked(here) || !isWide.matches || !["you", "work", "documents"].includes(here.place)) return here;
   const rows = [...list.querySelectorAll("[data-pick]")].filter(node => isPicked(pageRoute(node.dataset.pick)));
-  const isKept = !moved && rows.some(node => node.dataset.pick === shown.pick);
+  const isKept = !moved && (rows.some(node => node.dataset.pick === shown.pick) || hasDraft(shown.pick));
   const pick = isKept ? shown.pick : (rows.find(node => node.checkVisibility()) || rows[0])?.dataset.pick;
   return pick ? pageRoute(pick) : here;
 }
@@ -1673,20 +1716,23 @@ async function detailOf(open) {
   const data = JSON.parse(body);
   const shownParts = () => isText ? attachedView(data) : open.file ? otherFileView(data, open.file) : taskView(data);
   const parts = () => status === 200 ? shownParts() : [link("back", "#" + open.work + (open.file ? "/" + open.task : ""), "‹ Back"), el("p", "none", data.error)];
-  return {body: JSON.stringify({...data, waiting: 0}), parts};
+  return {body: JSON.stringify({...data, waiting: 0}), parts, question: data.question};
 }
 
 function showDetail(open, answer, {hash, listBody, moved}) {
   const pick = viewOf(open);
   const isNew = shown.pick !== pick;
   const before = shown.body;
+  const isAskedAnew = !isNew && shown.question !== answer.question;
   const isOpenedByPerson = moved && isPicked(pageRoute(hash));
-  shown = {key: hash, list: listBody, pick, body: answer.body};
+  shown = {key: hash, list: listBody, pick, body: answer.body, question: answer.question};
   if (isOpenedByPerson) release();
   if (isNew || before !== answer.body) {
     draw(app, answer.parts(), isNew);
     app.querySelectorAll(".diagram").forEach(box => box.closest(".reading") ? drawWhenNear(box) : drawDiagram(box));
     if (!isOpenedByPerson && (isNew || open.item)) hold();
+    // An inert field would lose the cursor of a person who types.
+    else if (isAskedAnew) hold(".ask button");
   }
   retellAgesWithoutRedraw();
   finish(moved, isNew);
@@ -1710,9 +1756,9 @@ function release() {
 }
 
 // A second press that was meant for the item before must not reach the one that replaced it.
-function hold() {
+function hold(what = ":scope>:not(:has(h1)),.question>:not(h1)") {
   release();
-  held = [...app.querySelectorAll(":scope>:not(:has(h1)),.question>:not(h1)")];
+  held = [...app.querySelectorAll(what)];
   for (const node of held) node.inert = true;
   holding = setTimeout(release, HOLD_MS);
 }

@@ -1382,7 +1382,7 @@ function fakeShopPage(hash, isWide = true) {
     documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
-    showPlaces() {}, mark() {}, draw() {}, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
+    showPlaces() {}, mark() {}, draw() {}, hasDraft: () => false, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
     showPrograms: () => opened.push('running'), showDetail: open => opened.push(open.item || open.task || open.place)});
   vm.runInContext(part('const route = ', 'function showProblem(') + part('async function detailOf(', 'function showDetail('), context);
   const settle = () => new Promise(resolve => setTimeout(resolve));
@@ -1885,10 +1885,58 @@ test('words that you typed stay when the question changes or closes', () => {
   assert.match(textOf(changed[2]), /changed while you were writing/);
   const closed = page.taskView(askedTask({group: 'doing', question: null}));
   assert.match(textOf(closed[2]), /was not sent.*Ask the buyer/);
-  assert.deepEqual(labelsIn(closed), ['Copy']);
+  assert.deepEqual(labelsIn(closed), ['Copy', 'Discard']);
   const quiet = listPage();
   quiet.taskView(askedTask());
   assert.doesNotMatch(textOf(quiet.taskView(askedTask({question: 'q2'}))[2]), /changed while/, 'nothing was typed');
+});
+
+const answerPage = reply => {
+  const page = listPage({send: async () => reply, toast() {}, history: {replaceState() {}}, refresh: async () => {}, hold() {}});
+  vm.runInContext('var shown = {pick: ""}', page);
+  return page;
+};
+const pressIn = async (parts, label) => {
+  buttonsIn(parts).find(node => textOf(node) === label).listeners.click();
+  await new Promise(setImmediate);
+};
+const refusedAt = {problem: 'this task got another answer in the meantime', status: 409};
+
+test('an answer that was refused stays on the page, also a lone choice', async () => {
+  const page = answerPage(refusedAt);
+  const parts = page.taskView(askedTask());
+  await pressIn(parts, 'Credit');
+  await pressIn(parts, 'Send answer');
+  const other = page.taskView(askedTask({group: 'answered', question: 'q2', answer: {option: 'Card', text: '', at: new Date().toISOString(), read: null}}));
+  assert.match(textOf(other[2]), /was not sent.*got another answer.*Credit/);
+  assert.match(textOf(other[3]), /Your answer.*Card/);
+  await pressIn(other, 'Discard');
+  assert.doesNotMatch(textOf(page.taskView(askedTask({group: 'answered', question: 'q2', answer: {option: 'Card', text: '', at: new Date().toISOString(), read: null}}))[2]), /was not sent/);
+});
+
+test('an answer whose reply was lost does not fill the next question', async () => {
+  const page = answerPage({problem: 'the service did not answer'});
+  const parts = page.taskView(askedTask({choices: [], why: null}));
+  const field = all(parts, node => node.tag === 'textarea')[0];
+  field.value = 'The blue one';
+  await pressIn(parts, 'Send answer');
+  const read = {option: null, text: 'The blue one', at: new Date().toISOString(), read: {by: 'Pi', at: new Date().toISOString()}};
+  assert.doesNotMatch(textOf(page.taskView(askedTask({group: 'doing', question: null, answer: read}))[2]), /was not sent/);
+  assert.equal(all(page.taskView(askedTask({choices: [], why: null, question: 'q3'})), node => node.tag === 'textarea')[0].value, '');
+});
+
+test('words for a changed question wait for a button that says so, and stay in the tab', () => {
+  const kept = new Map();
+  const sessionStorage = {getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)};
+  const page = listPage({sessionStorage});
+  const field = all(page.taskView(askedTask()), node => node.tag === 'textarea')[0];
+  field.value = 'Ask the buyer';
+  field.listeners.input();
+  assert.equal(page.hasDraft('#/you/shop/4'), true, 'the task stays open while it holds words');
+  const again = listPage({sessionStorage}).taskView(askedTask());
+  assert.equal(all(again, node => node.tag === 'textarea')[0].value, 'Ask the buyer');
+  assert.doesNotMatch(textOf(again[2]), /changed while/);
+  assert.deepEqual(labelsIn(listPage({sessionStorage}).taskView(askedTask({question: 'q2'}))), ['Card', 'Credit', 'Send it anyway']);
 });
 
 test('a direct link opens the group that holds its task, and a refresh leaves a closed one closed', async () => {

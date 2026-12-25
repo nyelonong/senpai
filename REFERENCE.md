@@ -485,9 +485,9 @@ sets the task to `doing`.
   while the task is `doing`, so an interrupted wait loses nothing.
 - It needs no service and opens no page. The system wakes it when a file of the work changes.
 - The first agent that reads an answer locks it. Until then the person can change it, and a `task set` that
-  would ask something else is refused. `task list --json` shows only the time of such an answer.
+  would ask something else, and a `work close`, are refused. `task list --json` shows only the time of such an answer.
 - An answer counts for the question that the person saw. When its name, note or choices changed
-  in the meantime, the page keeps the typed words and asks to read the question again.
+  in the meantime, the page keeps the typed words and asks to read the question again. Words that you did not send stay until you close the tab.
 - An answer is no approval of a review: it writes no ledger, and `verify` does not see it.
 - An older senpai still reads and changes the tasks, but does not know the deadline, the choices and the
   answer. When it changes the question, the choices and the answer to the old one do not count any more.
