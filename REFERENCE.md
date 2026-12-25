@@ -686,9 +686,10 @@ folders:
 - `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF, WebP or SVG, up to
   10 MB. `![[cup.png|300]]` makes it 300 pixels wide. An image loads when you scroll near it. One from the
   internet is not loaded: you see its address as a link. When the connection fails, the
-  image says **(not loaded)** and has a **Try again** button. An SVG that
-  draws one part inside another part again, holds another SVG, or has more than 100,000 shapes says
-  **(too complex to show)**, because it can freeze the page.
+  image says **(not loaded)** and has a **Try again** button. An SVG can
+  freeze the page, so only a simple one shows: shapes, text, gradients, arrows, clips, photos and parts
+  drawn again. One with a filter, mask, pattern, animation, web page (as Mermaid and draw.io write it)
+  or a style sheet with addresses says **(too complex to show)**, and so does a very large one.
 - The text of a document shows before a slow answer about its links. senpai looks up 2,000 links in
   one document, and each one after that says **(too many links)**.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have

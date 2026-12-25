@@ -129,7 +129,6 @@ fn without_ways_up(path: &Path) -> PathBuf {
 
 fn open_listed(folders: &Folders, asked: &Path, is_kind: fn(&str) -> bool) -> Option<Opened> {
     let plain = without_ways_up(asked);
-    // The answer, or the time it takes, would else tell what is outside.
     if !is_listed_as_written(&folders.listed, &plain) {
         return None;
     }

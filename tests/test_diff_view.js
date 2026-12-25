@@ -1734,7 +1734,7 @@ function fakeShopPage(hash, isWide = true) {
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
     list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
-    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readingOf: async () => ({key: '', done: Promise.resolve()}),
+    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readingOf: async () => undefined, hasOtherLinks: () => false,
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
     showPlaces() {}, mark() {}, draw() {}, hasDraft: () => false, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
@@ -2026,7 +2026,7 @@ test('a hidden page asks by the time since the last request, and says that it is
 
 test('an item that opened by itself takes no press at first', () => {
   const nodes = [{}, {}], timers = [];
-  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showPlace() {}, showSought() {}, drawDiagram() {},
+  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showPlace() {}, hasOtherLinks: () => false, showSought() {}, drawDiagram() {},
     setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
@@ -2805,9 +2805,9 @@ function foldersPage({sources, stopped = [], unread = [], documents = 3, phones 
 const cellsIn = nodes => plain(all(nodes, node => node.tag === 'tr').slice(1).map(row => row.children.map(cell => textOf(cell))));
 
 test('no two scripts of a page declare the same name', () => {
-  for (const [name, count] of [['work.html', 7], ['review-page.html', 3]]) {
+  for (const [name, count] of [['work.html', 8], ['review-page.html', 3]]) {
     const page = pageOf(name);
-    const scripts = {'send.js': 'SEND', 'lock.js': 'LOCK_SCRIPT', 'rail.js': 'RAIL', 'find.js': 'FIND', 'folders.js': 'FOLDERS', 'links.js': 'LINKS', 'work-state.js': 'STATE'};
+    const scripts = {'send.js': 'SEND', 'lock.js': 'LOCK_SCRIPT', 'rail.js': 'RAIL', 'find.js': 'FIND', 'folders.js': 'FOLDERS', 'svg.js': 'SVG', 'links.js': 'LINKS', 'work-state.js': 'STATE'};
     const parts = Object.keys(scripts).filter(part => page.includes('\n__SENPAI_' + scripts[part] + '__'));
     assert.equal(parts.length, count);
     const names = [...parts.map(pageOf), page].flatMap(script => [...script.matchAll(/^(?:(?:async )?function|const|let) (\w+)/gm)].map(([, name]) => name));
@@ -2964,11 +2964,11 @@ function linksPage(text, files = {}) {
   const lines = [], node = (tag, className, ...children) => ({tag, className, dataset: {}, classList: {add() {}}, children: children.filter(child => child !== null && child !== '')});
   const page = pageOf('work.html');
   const listeners = {};
-  const context = vm.createContext({URL, listeners, location: {hash: ''}, document: {addEventListener: (type, listener) => { listeners[type] = listener; }}, markdownit: require('../assets/vendor/markdown-it.min.js'), md: {renderer: {rules: {}}},
+  const context = vm.createContext({URL, listeners, location: {hash: ''}, addEventListener: (type, listener) => { listeners[type] = listener; }, document: {addEventListener: (type, listener) => { listeners[type] = listener; }}, markdownit: require('../assets/vendor/markdown-it.min.js'), md: {renderer: {rules: {}}},
     decoded: text => { try { return decodeURIComponent(text); } catch { return text; } }, folder: path => path.split('/').pop(), el: node,
     link: (className, href, ...children) => ({...node('a', className, ...children), href}), outside: anchor => ({...anchor, target: '_blank', rel: 'noopener noreferrer'}),
     scrollBackToSought() {}, ask: async address => { lines.push(address); return {status: files.status || 200, body: JSON.stringify({paths: files.paths || {}, notes: files.notes || {}})}; }});
-  vm.runInContext(page.match(/const documentAddress = .*\n/)[0] + page.match(/const isMarkdown = .*\n/)[0] + page.match(/function splitProperties\([\s\S]*?\n\}/)[0] + pageOf('links.js'), context);
+  vm.runInContext(page.match(/const documentAddress = .*\n/)[0] + page.match(/const isMarkdown = .*\n/)[0] + page.match(/function splitProperties\([\s\S]*?\n\}/)[0] + pageOf('svg.js') + pageOf('links.js'), context);
   const start = (isWanted = () => true) => context.readLinks('/home/ada/a b.md', {text, path: '/home/ada/a b.md'}, isWanted);
   const read = async isWanted => { const reading = start(isWanted); await reading.done; return reading; };
   return {asked: lines, context, start, read};
@@ -3073,16 +3073,30 @@ test('questions about links end when the person leaves, and have a limit for eac
 });
 
 test('a document that is open again asks again for the links that it did not get', async () => {
-  const {asked, context} = linksPage('');
-  Object.assign(context, {setTimeout, route: () => ({document: '/n/a.md'})});
-  const answer = {}, read = isShown => context.readingOf(answer, '/n/a.md', {text: '[b](b.md)', path: '/n/a.md'}, isShown);
+  const {asked, context} = linksPage('', {paths: {'b.md': {path: '/n/b.md'}}});
+  let address = {place: 'documents'};
+  Object.assign(context, {setTimeout, route: () => address});
+  const answer = {}, read = drawn => context.readingOf(answer, '/n/a.md', {text: '[b](b.md)', path: '/n/a.md'}, drawn);
   const {ask} = context;
   context.ask = async () => { throw new Error('no answer'); };
-  assert.equal((await read(false)).isStopped, true, 'the text still shows');
-  await assert.rejects(read(true), /no answer/, 'a text with links does not lose them');
-  context.ask = ask;
-  const whole = await read(true);
-  assert.deepEqual([whole.isStopped, asked.length, await read(true) === whole], [false, 1, true]);
+  const first = await read(null);
+  assert.equal(first.isStopped, true, 'the text still shows');
+  await assert.rejects(read(first), /no answer/);
+  context.ask = async () => ({status: 500, body: '{}'});
+  assert.equal(await read(first), first, 'an answer without links changes nothing');
+  let reply;
+  context.ask = async path => { await new Promise(go => { reply = go; }); return ask(path); };
+  const slow = [read(first), read(first)];
+  await new Promise(go => setTimeout(go));
+  reply();
+  const [whole, again] = await Promise.all(slow);
+  assert.deepEqual([whole === again, whole.isStopped, asked.length], [true, false, 1], 'a document that opened by itself has no address of its own');
+  assert.equal(context.hasOtherLinks(first, whole), true, 'the links are drawn');
+  assert.deepEqual([context.hasOtherLinks(whole, whole), context.hasOtherLinks(whole, {key: whole.key}), context.hasOtherLinks(undefined, undefined)], [false, false, false]);
+  assert.equal(await read(whole), whole);
+  context.ask = () => new Promise(() => {});
+  const waiting = {}, slowText = await context.readingOf(waiting, '/n/a.md', {text: '[b](b.md)', path: '/n/a.md'}, null);
+  assert.equal(await context.readingOf(waiting, '/n/a.md', {text: '[b](b.md)', path: '/n/a.md'}, slowText), slowText, 'a press on a heading does not wait for the links');
 });
 
 test('a note is found when the disk spells its name in another way', async () => {
@@ -3100,46 +3114,51 @@ function elementsOf(svg) {
   for (const [, closing, tag, inside, isEmpty, after] of ('<svg>' + svg + '</svg>').matchAll(/<(\/?)([\w:]+)((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>([^<]*)/g)) {
     if (closing) { open.pop(); continue; }
     const attributes = [...inside.matchAll(/([\w:-]+)="([^"]*)"/g)].map(([, name, value]) => ({localName: name.split(':').pop(), value: text(value)}));
-    const element = {localName: tag.split(':').pop(), id: attributes.find(({localName}) => localName === 'id')?.value || '', attributes, parentNode: open.at(-1), textContent: after};
+    const element = {localName: tag.split(':').pop(), id: attributes.find(({localName}) => localName === 'id')?.value || '', attributes, parentNode: open.at(-1), textContent: after, childNodes: [{nodeType: 3, data: after}]};
     elements.push(element);
     if (!isEmpty) open.push(element);
   }
   return elements;
 }
 
-test('an SVG that draws a part of a part again is too complex', () => {
+test('only an SVG that is known to be cheap is drawn', () => {
   const {context} = linksPage('');
-  const isTooMuch = svg => context.drawsTooMuch(elementsOf(svg));
-  const cup = '<g id="cup"><path/><path/></g>', twice = '<g id="two"><use href="#cup"/><use href="#cup"/></g>', pattern = '<pattern id="p"><rect/></pattern>';
+  const isPlain = svg => context.isPlainSvg(elementsOf(svg));
+  const cup = '<g id="cup"><path/><path/></g>', clip = '<clipPath id="c"><rect/></clipPath>', marker = '<marker id="m"><path/></marker>', stops = count => '<linearGradient id="g">' + '<stop/>'.repeat(count) + '</linearGradient>';
   for (const [name, svg] of Object.entries({
-    'nothing drawn again': '<rect fill="#123456"/><a href="#cup"><text/></a>',
+    'shapes and text': '<g transform="translate(4 4) rotate(9)"><rect fill="#123456" stroke="rgb(1, 2, 3)"/><a href="https://shop.example"><text>Cups (big)</text></a></g>',
     'one part, many times': cup + '<use href="#cup"/><use xlink:href="#cup"/>'.repeat(200),
-    'a gradient in a part': '<linearGradient id="a" href="#b"/><linearGradient id="b"><stop/></linearGradient><g id="cup"><path fill="url(#a)"/></g><use href="#cup"/>',
-    'arrows and a clip': '<marker id="m"><path/></marker><clipPath id="c"><rect/></clipPath><g clip-path="url(#c)"><path marker-end="url(#m)"/></g>',
-    'a font and a photo': '<style>@font-face{src:url(data:font/woff2;base64,AA)} .a{fill:url(#g)}</style><linearGradient id="g"/><image href="data:image/png;base64,AA"/>',
-  })) assert.equal(isTooMuch(svg), false, name);
+    'gradients': '<linearGradient id="a" href="#b"/><linearGradient id="b"><stop/></linearGradient><g id="cup"><path fill="url(#a)"/></g><use href="#cup"/>',
+    'arrows and a clip': marker + clip + '<g clip-path="url(#c)"><path marker-end="url(#m)"/><path style="marker-start:url(&#x22;#m&#x22;)"/></g>',
+    'a plain style sheet': '<style>*{stroke-linejoin: round; stroke-linecap: butt} .a, .b-2{fill:#123}</style><path class="a"/>',
+    'a photo': '<image href="data:image/png;base64,AA"/>',
+    'dashes': '<path stroke-dasharray="5, 2" d="M0 0C600 0 0 400 600 300"/>'.repeat(2000),
+    'the notes of an editor': '<g data-cell="url(#x" aria-label="var(--a)" content="&#x3c;graph\\"><path/></g>',
+  })) assert.equal(isPlain(svg), true, name);
   for (const [name, svg] of Object.entries({
-    'a use of a use': cup + twice + '<use href="#two"/>',
+    'a use of a use': cup + '<g id="two"><use href="#cup"/><use href="#cup"/></g><use href="#two"/>',
     'itself': '<g id="a"><use href="#a"/></g>',
-    'the first element': '<g id="cup"><use href="#cup"/></g>',
-    'a use in a pattern': cup + '<pattern id="p"><use href="#cup"/></pattern><rect fill="url(#p)"/>',
-    'a pattern in a mask': pattern + '<mask id="m"><rect fill="url( &#x27;#p&#x27; )"/></mask><rect mask="url(#m)"/>',
-    'a marker in a marker': '<marker id="a"><path/></marker><marker id="b"><path style="marker-end:url(#a)"/></marker><path marker-start="url(#b)"/>',
-    'a filter that draws a part with a filter': '<filter id="a"/><g id="g"><path filter="url(#a)"/></g><filter id="b"><feImage href="#g"/></filter>',
-    'a fill from around the part': pattern + '<g fill="url(#p)"><g id="cup"><path/></g></g><use href="#cup"/>',
-    'an address in other letters': cup + '<g id="two"><use href="&#x23;c%75p"/></g><use href=" #two"/>',
-    'an address without an end': pattern + '<g id="g"><rect fill="url(#p"/></g><use href="#g"/>',
-    'an escape': pattern + '<rect fill="\\75rl(#p)"/>',
-    'a style sheet': pattern + '<style>rect{fill:url(#p)}</style>',
-    'a style sheet inside an address': '<style>@import "data:text/css,a{}"</style>',
-    'a variable': pattern + '<g style="--a: url(#p)"/>',
-    'an animation': pattern + '<rect><set attributeName="fill" to="url(#p)"/></rect>',
-    'an animated address': cup + '<use><animate attributeName="xlink:href" to="#cup"/></use>',
-    'an SVG inside': '<image href="da\nta:image/svg+xml;base64,AA"/>',
-    'many copies': '<g id="cup">' + '<path/>'.repeat(400) + '</g>' + '<use href="#cup"/>'.repeat(300),
-    'many copies of a fill': '<pattern id="p">' + '<rect/>'.repeat(400) + '</pattern><g fill="url(#p)">' + '<rect/>'.repeat(300) + '</g>',
-    'many gradients': '<linearGradient id="a">' + '<stop/>'.repeat(3000) + '</linearGradient><g id="cup"><path fill="url(#a)"/></g><use href="#cup"/>',
-  })) assert.equal(isTooMuch(svg), true, name);
+    'a clip in a part': clip + '<g id="cup"><path clip-path="url(#c)"/></g><use href="#cup"/>',
+    'arrows from around the part': marker + '<g marker-end="url(#m)"><g id="cup"><path/></g></g><use href="#cup"/>',
+    'a pattern': '<pattern id="p"><rect/></pattern><rect fill="url(#p)"/>',
+    'a mask': '<mask id="m"><rect/></mask>', 'a filter': '<filter id="f"/>', 'a page inside': '<foreignObject/>', 'an animation': '<rect><animate/></rect>', 'a script': '<script/>',
+    'an unusual space in a name': '<g id="a\u00a0"/><use href="#a\u00a0"/>',
+    'an escape in a name': '<g id="a"/><use href="#%61"/>',
+    'a line end in a name': '<g id="ab"/><use href="#a&#xa;b"/>',
+    'an address without an end': clip + '<g clip-path="url(#c"/>',
+    'another file': '<rect fill="url(b.svg#c)"/>',
+    'an escape in a style': clip + '<rect clip-path="\\75rl(#c)"/>',
+    'a variable': '<g style="--a: red"/>', 'its use': '<g fill="var(--a)"/>', 'an inherited clip': '<g style="clip-path:inherit"/>',
+    'arrows on each point': marker + '<path marker-mid="url(#m)"/>', 'the same in a style': marker + '<path style="marker:url(#m)"/>',
+    'an address in a style sheet': '<style>rect{fill:url(#p)}</style>', 'another style sheet': '<style>@import "data:text/css,a"</style>', 'rules in rules': '<style>g{& &{fill:red}}</style>', 'a style sheet in parts': '<style>a{}<x/></style>',
+    'an SVG inside': '<image href="data:image/svg+xml;base64,AA"/>', 'a photo outside': '<image href="https://shop.example/a.png"/>',
+    'copies of many shapes': '<g id="cup">' + '<path/>'.repeat(400) + '</g>' + '<use href="#cup"/>'.repeat(700),
+    'copies of a long line': '<path id="cup" d="' + 'M9 9'.repeat(5000) + '"/>' + '<use href="#cup"/>'.repeat(300),
+    'copies of a long text': '<text id="cup">' + 'cup '.repeat(5000) + '</text>' + '<use href="#cup"/>'.repeat(300),
+    'long gradients': stops(2000) + '<rect fill="url(#g)"/>'.repeat(6000),
+    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
+    'many rules': '<style>' + '*{fill:red}'.repeat(5000) + '</style>' + '<path/>'.repeat(5000),
+  })) assert.equal(isPlain(svg), false, name);
 });
 
 test('the link back names what Back opens', () => {
@@ -3166,6 +3185,19 @@ test('the link back names what Back opens', () => {
   assert.equal(show('Lids'), '‹ b eans', 'two fast clicks: the document between them never showed');
   entries.pop();
   assert.equal(show('Beans'), '‹ Milk');
+
+  entries.splice(0, entries.length, {hash: '#/documents', state: null});
+  app.title = 'Paper cups';
+  context.showPlace({place: 'documents', document: '/n/cups.md'});
+  click('#/documents/n/cups.md#size');
+  assert.equal(show('Paper cups'), '‹ Paper cups', 'the first document opens without an address of its own');
+  click('#/documents/n/milk.md');
+  show('Milk');
+  click('#/documents/n/cups.md#size');
+  assert.equal(show('Paper cups'), '‹ Milk');
+  entries.length -= 2;
+  context.listeners.popstate();
+  assert.equal(app.back, '‹ Paper cups', 'two steps back can lead to the same address');
 });
 
 test('the address of a document can name a heading', () => {

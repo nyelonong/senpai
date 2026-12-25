@@ -293,6 +293,7 @@ __SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 __SENPAI_FIND__
 __SENPAI_FOLDERS__
+__SENPAI_SVG__
 __SENPAI_LINKS__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
@@ -1755,10 +1756,8 @@ async function detailOf(open) {
     const answer = await readOnce(viewOf(open), documentAddress(open.document));
     const data = JSON.parse(answer.body);
     if (answer.status !== 200) return {body: answer.body, parts: () => [backFromDocument(), el("p", "none", data.error)]};
-    const reading = data.reading = await readingOf(answer, open.document, data, shown.pick === viewOf(open) && shown.body?.startsWith(answer.body));
-    if (reading.key) return {body: answer.body + reading.key, parts: () => documentView(data)};
-    reading.done.then(() => { if (shown.body === answer.body) shown.body += reading.key; });
-    return {body: answer.body, parts: () => documentView(data)};
+    data.reading = await readingOf(answer, open.document, data, shown.pick === viewOf(open) && shown.body === answer.body ? shown.reading : null);
+    return {body: answer.body, reading: data.reading, parts: () => documentView(data)};
   }
   if (showsFolders(open)) return foldersDetail();
   if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
@@ -1779,9 +1778,10 @@ function showDetail(open, answer, {hash, listBody, moved}) {
   const before = shown.body;
   const isAskedAnew = !isNew && shown.question !== answer.question;
   const isOpenedByPerson = moved && isPicked(pageRoute(hash));
-  shown = {key: hash, list: listBody, pick, body: answer.body, question: answer.question};
+  const isChanged = isNew || before !== answer.body || hasOtherLinks(shown.reading, answer.reading);
+  shown = {key: hash, list: listBody, pick, body: answer.body, question: answer.question, reading: isChanged ? answer.reading : shown.reading};
   if (isOpenedByPerson) release();
-  if (isNew || before !== answer.body) {
+  if (isChanged) {
     draw(app, answer.parts(), isNew);
     app.querySelectorAll(".diagram").forEach(box => box.closest(".reading") ? drawWhenNear(box) : drawDiagram(box));
     if (!isOpenedByPerson && (isNew || open.item)) hold();
