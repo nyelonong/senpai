@@ -121,14 +121,19 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 [data-phone=""] .programs .choices{display:none}
 .programs .choices button{background:none;color:var(--muted)}
 .programs tr:hover .choices button,.programs tr:focus-within .choices button{background:var(--surface);color:var(--fg)}
+.programs.phones{table-layout:fixed}
 .phones td{height:52px}
+.phones td:first-child{font-weight:450}
+.phones .strong td:first-child{font-weight:600}
+.phones th:nth-child(1){width:23%}
+.phones th:nth-child(2){width:28%}
 .phones .wide.soft,.phones .in-use{white-space:nowrap}
-.phones .device{font-size:14px;font-weight:400;color:var(--muted)}
-.phones .red{font-size:13.5px;font-weight:400}
+.phones .device{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:400;color:var(--muted)}
+.phones .red{font-size:14px;font-weight:400}
 .new{margin-left:8px;font-size:13px;font-weight:650;color:var(--hot)}
 .in-use::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--ok);margin-right:7px;vertical-align:1px}
-.phones tr.asks td,.phones tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
-.phones .choices{flex-wrap:wrap;align-items:center}
+.phones tr.asks td,.phones tbody tr.asks:is(:hover,:focus-within) td{background:var(--hot-bg)}
+.phones .choices{flex-wrap:wrap;align-items:center;gap:8px}
 .phones .choices span{flex:1 1 200px;color:var(--muted)}
 .phones .asks .choices button{background:var(--surface);color:var(--fg)}
 .phones .asks .choices .out{background:var(--hot);color:var(--bg)}
@@ -185,6 +190,16 @@ code{font-family:var(--mono);font-size:.88em}
   .full .text>ul>li{break-inside:avoid}
 }
 @container (max-width:760px){
+  .phones,.phones tbody{display:block}
+  .phones tr{display:flex}
+  .phones td{flex:none;display:flex;flex-direction:column;justify-content:center;height:auto;min-height:52px}
+  .phones td:first-child{flex:1 1 0;display:block}
+  .phones .asks{flex-direction:column}
+  .phones .asks td{flex:none;display:block;min-height:0}
+  .phones .choices{justify-content:flex-end}
+  .phones .choices span{flex-basis:100%}
+  .phones .asks td:first-child{border-radius:10px 10px 0 0}
+  .phones .asks td:last-child{border-radius:0 0 10px 10px}
   .programs thead,.programs .wide{display:none}
   .programs small{display:block}
   .programs td,.programs .group th{padding-left:8px;padding-right:8px}
@@ -921,7 +936,7 @@ function askRow(name, title) {
   cancel.setAttribute("aria-describedby", text.id);
   const cell = el("td", "", el("div", "choices", text, out, cancel));
   cell.colSpan = 5;
-  const row = el("tr", "asks", el("td", "", ...title), cell);
+  const row = el("tr", "asks strong", el("td", "", ...title), cell);
   row.addEventListener("keydown", event => { if (event.key === "Escape" && !disconnecting.isSent) back(); });
   return row;
 }
@@ -933,8 +948,10 @@ function phoneRow(phone, data) {
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
   const ask = () => changeDisconnecting({name: phone.name, asked: Date.now(), problem: ""}, "cancel " + phone.name);
-  return el("tr", "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
-    el("td", "wide", device, el("div", "device", details)), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
+  const deviceLine = el("div", "device", details);
+  deviceLine.title = details;
+  return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
+    el("td", "wide", device, deviceLine), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
     PHONE ? null : el("td", "", el("div", "choices", phoneButton(phone.name, "disconnect", "Disconnect", ask))));
 }
@@ -942,8 +959,8 @@ function phoneRow(phone, data) {
 function phonesLead(phones) {
   const inUse = phones.filter(isInUse).length;
   if (!phones.length) return null;
-  if (PHONE) return el("p", "lead", "Disconnect a phone on your computer.");
-  return el("p", "lead", inUse ? inUse + (inUse === 1 ? " is" : " are") + " in use now." : "None is in use now.");
+  if (PHONE) return el("p", "", "Disconnect a phone on your computer.");
+  return el("p", "", inUse ? inUse + (inUse === 1 ? " is" : " are") + " in use now." : "None is in use now.");
 }
 
 function phonesView(data) {
@@ -956,7 +973,7 @@ function phonesView(data) {
   problem?.setAttribute("role", "alert");
   return [
     problem,
-    heading(phones.length ? count(phones.length, "phone") + " can open senpai" : "No phone can open senpai"), phonesLead(phones),
+    el("div", "head", heading(phones.length ? count(phones.length, "phone") + " can open senpai" : "No phone can open senpai"), phonesLead(phones)),
     phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
       el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : el("p", "none", nobody, el("code", "", command), "."),
     data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
@@ -969,7 +986,7 @@ let drawnPhones = "";
 function drawPhones(moved = false) {
   const {status, body} = phonesAnswer;
   const data = JSON.parse(body);
-  draw(app, status === 200 ? phonesView(data) : [heading("Phones"), el("p", "none", data.error)], moved);
+  draw(app, status === 200 ? phonesView(data) : [el("div", "head", heading("Phones")), el("p", "none", data.error)], moved);
 }
 
 function showPhones(answer, hash, moved) {
