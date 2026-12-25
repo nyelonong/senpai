@@ -53,7 +53,7 @@ Invoke the canonical client in the native gate subagent's foreground command.
 Do not generate launch scripts, PID files, shell redirection or detached commands.
 The native async run supplies ownership, waiting and cancellation; optional
 child-side progress messaging is not required. Set native run/tool deadlines
-longer than the client timeout (default 1800 seconds) plus preparation time.
+longer than the client timeout (default 3600 seconds) plus preparation time.
 
 `--recovery-dir` works with both `review` and `review-doc`. It is optional for
 manual callers and required by the delegated workflow. Supply a new or empty
