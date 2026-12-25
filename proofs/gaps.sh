@@ -26,6 +26,7 @@ sub=${3:-}
 if [ -n "${WHEN:-}" ] && [ ! -e "$ROOT/fired" ]; then
   case "$WHEN" in
     page) ps -o args= -p $PPID | grep -q html-review && hit=1 ;;
+    commit) [ "$sub" = commit ] || [ "$sub" = update-ref ] && hit=1 ;; # update-ref: the fix may not use git commit
     *) [ "$sub" = "$WHEN" ] && hit=1 ;;
   esac
 fi
@@ -35,6 +36,7 @@ if [ -n "${hit:-}" ]; then
 fi
 "$REAL_GIT" "$@"; code=$?
 [ -n "${hit:-}" ] && [ -e "$ROOT/after" ] && WHEN= PATH="${PATH#*:}" bash "$ROOT/after" >> "$ROOT/log" 2>&1
+[ -n "${hit:-}" ] && [ -n "${FAIL:-}" ] && exit 1
 exit $code
 WRAPPER
 chmod +x "$ROOT/bin/git"
@@ -179,6 +181,20 @@ SENPAI_INBOX=1 "$SENPAI" review --repo "$SHOP" --criterion price > "$ROOT/out" 2
 kill $service; wait $service 2> /dev/null
 [ $code = 0 ] && hit=1 || hit=0
 report "12 the client takes a decision that names another review from the service" $hit "review exit $code, nobody saw a page"
+
+new_shop; review
+FAIL=1 WHEN=commit commit; first=$?
+made=$(git_ rev-list --count HEAD); git_ reset -q --soft HEAD~1
+echo 'price 2' > "$SHOP/price"; commit; code=$?
+[ $made$code = 20 ] && hit=1 || hit=0
+report "13 git fails after it made the commit, the commit is undone, and the approval works again" $hit "first commit exit $first with $((made - 1)) commit made, second commit exit $code"
+
+new_shop
+git_ stash -q; git_ checkout -q -b other; git_ commit -q --allow-empty -m 'work of another person'; git_ checkout -q -; git_ stash pop -q
+review; git_ merge -q -s ours --no-commit other 2> /dev/null; commit; code=$?
+parents=$(git_ rev-list --parents -n 1 HEAD | wc -w)
+[ $code = 0 ] && [ $parents = 3 ] && hit=1 || hit=0
+report "14 a merge that is started after the approval gets into the commit" $hit "commit exit $code, parents: $((parents - 1)), the page showed no merge"
 
 echo; echo "$gaps open"
 [ $gaps = 0 ]

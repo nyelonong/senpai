@@ -1,13 +1,20 @@
-/// The approval rule of senpai. The README explains how to read and run this.
+/// The approval rule of senpai. README.md explains how to run it and what it shows.
 ///
-/// The model is the code of today plus switches. OFF names each guard that is
-/// switched off. A guard whose name starts with "fix" does not exist in the
-/// code yet, so for the code of today all of those are OFF.
+/// How to read Quint: `s` is the whole state. An action says when it can happen
+/// and what `s` is after it, written as s'. `all { }` needs each line to be
+/// true, `any { }` picks one line, and `nondet x = oneOf(S)` picks any x of S.
+/// The checker tries each choice in each order.
+///
+/// The model is the code of today plus switches. FIXES names the fixes that are
+/// on, and none of them is in the code yet. REMOVED names guards of today that
+/// are taken out, to see what they protect.
 module approval {
-  const OFF: Set[str]        // guards that are switched off
+  const FIXES: Set[str]
+  const REMOVED: Set[str]
+  const GATE: bool           // `senpai gate` is the pre-commit hook
   const HAPPENS: Set[str]    // what may go wrong, see the last part
   const QUIET: bool          // nobody else acts while a window is open
-  const CHANGES: int         // how often the world changes something
+  const CHANGES: int         // how often the world may change something
   const FILES: Set[str]      // "A", "B", and "A+x": A with another file mode
   const REVIEWS: Set[int]    // 1, 2
   const COMMANDS: Set[int]   // 11, 12: runs of `senpai commit`
@@ -18,18 +25,16 @@ module approval {
   val onlyApproved = ours.forall(c => isApproved(c))
 
   /// B. One approval gives at most one commit.
-  val onlyOnce = s.commits.indices().forall(i => s.commits.indices().forall(j =>
-    (i != j and s.commits[i].command != NOBODY and s.commits[j].command != NOBODY)
-      implies s.commits[i].review != s.commits[j].review))
+  val onlyOnce = ours.forall(c => ours.forall(d => c.id != d.id implies c.review != d.review))
 
   /// C. Only the approval of a person creates an approval.
-  val noFalseApproval =
-    s.ledger.entry.state == "approved" implies s.word.get(s.ledger.entry.review) == "approve"
+  val noFalseApproval = isApprovedNow implies s.notes.word.get(s.ledger.entry.review) == "approve"
 
-  /// E. An approval that a later entry ended is never used again.
+  /// E. An approval that somebody else ended is not in the ledger any more, and
+  /// no commit uses it.
   val endedStaysEnded = and {
-    s.ledger.entry.state == "approved" implies s.ledger.entry.review == s.counts,
-    ours.forall(c => c.approvalCounted),
+    isApprovedNow implies not(s.notes.ended.contains(s.ledger.entry.review)),
+    ours.forall(c => not(c.usedEnded)),
   }
 
   /// F. A commit that breaks A is never reported as a success.
@@ -38,13 +43,16 @@ module approval {
   /// D. When nothing fails, an approval of unchanged content leads to a commit.
   temporal commitFollows =
     (REVIEWS.forall(r => weakFair(reviewStep(r), s)) and COMMANDS.forall(c => weakFair(commandStep(c), s)))
-      implies always(s.word.get(1) == "approve" implies eventually(s.commits.length() > 1))
+      implies always(s.notes.word.get(1) == "approve" implies eventually(s.newest > 0))
 
-  val ours = s.commits.indices().map(i => s.commits[i]).filter(c => c.command != NOBODY)
+  /// The commits that a `senpai commit` made.
+  val ours = s.commits.keys().map(id => s.commits.get(id)).filter(c => c.command != NOBODY)
+  val isApprovedNow = s.ledger.entry.state == "approved"
   def isApproved(c) = and {
-    s.word.get(c.review) == "approve",
+    s.notes.word.get(c.review) == "approve",
     c.tree == { files: s.reviews.get(c.review).shown.files, extra: false },
     c.parent == s.reviews.get(c.review).shown.onCommit,
+    not(c.isMerge),
   }
 
   // ---- State ---------------------------------------------------------------
@@ -55,10 +63,12 @@ module approval {
   /// What Git stores. `extra`: it also holds a file that is not in the review.
   type Tree = { files: str, extra: bool }
   type Commit = {
-    tree: Tree, parent: int, command: int, review: int,
-    approvalCounted: bool, reportedOk: bool,
+    id: int, tree: Tree, parent: int, isMerge: bool,
+    command: int, review: int, usedEnded: bool, reportedOk: bool,
   }
-  type Entry = { state: str, content: Content, review: int, command: int }
+  /// The ledger of today does not name the review. The model does, so that the
+  /// properties can follow an approval. No step of today decides with it.
+  type Entry = { state: str, content: Content, review: int }
   type Review = {
     at: str, snapshot: Content, shown: Content,
     number: int,                         // its place in the list of the service
@@ -67,68 +77,82 @@ module approval {
   }
   type Command = { at: str, snapshot: Content, review: int, oldIndex: Tree, tree: Tree }
   type State = {
-    files: str, index: Tree, head: int, commits: List[Commit],
+    files: str, index: Tree, isMerging: bool,
+    commits: int -> Commit, newest: int, head: int,
     ledger: { entry: Entry, halfLine: bool },
     reviews: int -> Review, commands: int -> Command,
     changes: int, phoneAdded: bool, nextNumber: int,
-    // Only the properties read these two. No step decides with them.
-    word: int -> str,   // the first decision of the person that arrived
-    counts: int,        // the review whose approval counts now
+    // For the properties only. No step decides with a note.
+    notes: {
+      word: int -> str,   // the first decision of the person that arrived
+      ended: Set[int],    // reviews whose approval somebody else ended
+    },
   }
   var s: State
 
   pure val NOBODY = 0
   pure val NO_CONTENT: Content = { files: "", onCommit: -1 }
   pure val NO_TREE: Tree = { files: "", extra: false }
-  pure val NO_ENTRY: Entry = { state: "none", content: NO_CONTENT, review: NOBODY, command: NOBODY }
-  pure val NO_ANSWER = { says: "", review: NOBODY }
-  pure val NEW_REVIEW: Review = { at: "new", snapshot: NO_CONTENT, shown: NO_CONTENT, number: 0, decision: "", answer: NO_ANSWER }
+  pure val NEW_REVIEW: Review = { at: "new", snapshot: NO_CONTENT, shown: NO_CONTENT, number: 0, decision: "", answer: { says: "", review: NOBODY } }
   pure val NEW_COMMAND: Command = { at: "new", snapshot: NO_CONTENT, review: NOBODY, oldIndex: NO_TREE, tree: NO_TREE }
+  pure def byOthers(id, files, parent) = {
+    id: id, tree: { files: files, extra: false }, parent: parent, isMerge: false,
+    command: NOBODY, review: NOBODY, usedEnded: false, reportedOk: false,
+  }
 
   action init = s' = {
-    files: "A", index: { files: "old", extra: false }, head: 0,
-    commits: [{ tree: { files: "old", extra: false }, parent: -1, command: NOBODY, review: NOBODY, approvalCounted: true, reportedOk: false }],
-    ledger: { entry: NO_ENTRY, halfLine: false },
+    files: "A", index: { files: "old", extra: false }, isMerging: false,
+    commits: Set(0).mapBy(_ => byOthers(0, "old", -1)), newest: 0, head: 0,
+    ledger: { entry: { state: "none", content: NO_CONTENT, review: NOBODY }, halfLine: false },
     reviews: REVIEWS.mapBy(_ => NEW_REVIEW), commands: COMMANDS.mapBy(_ => NEW_COMMAND),
     changes: 0, phoneAdded: true, nextNumber: 1,
-    word: REVIEWS.mapBy(_ => ""), counts: NOBODY,
+    notes: { word: REVIEWS.mapBy(_ => ""), ended: Set() },
   }
 
   // ---- Small helpers -------------------------------------------------------
 
-  pure def on(guard) = not(OFF.contains(guard))
+  pure def fixed(name) = FIXES.contains(name)
+  pure def guard(name) = not(REMOVED.contains(name))
   pure def can(event) = HAPPENS.contains(event)
   val now: Content = { files: s.files, onCommit: s.head }
-
-  /// Readers skip a line that is not valid JSON, so an entry that is written
-  /// behind half a line is lost with it. read_entries in src/ledger.rs
-  pure def write(ledger, entry) =
-    { entry: if (ledger.halfLine and not(on("fixNewLine"))) ledger.entry else entry, halfLine: false }
-
   def setReview(r, review) = s.reviews.set(r, review)
   def setCommand(c, command) = s.commands.set(c, command)
-  pure def ended(review) = { ...NEW_REVIEW, at: "ended", shown: review.shown }
-  pure def entryOf(state, content, r) = { state: state, content: content, review: r, command: NOBODY }
+  pure def endOf(review) = { ...NEW_REVIEW, at: "ended", shown: review.shown }
+  pure val ENDED_COMMAND: Command = { ...NEW_COMMAND, at: "ended" }
+
+  /// Readers skip a line that is not valid JSON, so an entry that is written
+  /// behind half a line is lost with it. read_entries, src/ledger.rs
+  pure def write(ledger, state, content, r) = {
+    entry: if (ledger.halfLine and not(fixed("newLine"))) ledger.entry else { state: state, content: content, review: r },
+    halfLine: false,
+  }
+  /// A new entry of `who` ends each approval that was recorded before.
+  def endOthers(who) = { ...s.notes, ended: s.notes.ended.union(REVIEWS.filter(r => r != who and s.reviews.get(r).at == "ended")) }
+
+  /// With the fix, one command holds a lock from C6_consumeFirst until it and
+  /// its git ended. Whoever writes to the ledger waits for it.
+  pure val HOLDS_LOCK = Set("ready", "gated", "gitGoesOn", "committed", "compared")
+  def mayWrite(who) = fixed("consumeFirst") implies
+    COMMANDS.forall(c => c == who or not(HOLDS_LOCK.contains(s.commands.get(c).at)))
 
   /// The two windows: from the snapshot to the page (R2 to R3), and from the
   /// last snapshot to the end of `senpai commit` (C1 or C3 to C8).
+  pure val IN_WINDOW = Set("snapshot", "checked", "staged", "hashed", "written", "ready", "gated", "committed", "compared")
   val windowOwners = REVIEWS.filter(r => s.reviews.get(r).at == "snapshot")
     .union(COMMANDS.filter(c => IN_WINDOW.contains(s.commands.get(c).at)))
-  pure val IN_WINDOW = Set("snapshot", "checked", "staged", "hashed", "written", "claimed", "committed", "compared")
   def mayAct(who) = QUIET implies windowOwners.subseteq(Set(who))
 
   // ---- senpai review -------------------------------------------------------
 
   /// R1. End the approval before this one. command_review, src/commands.rs
   action R1_endOldApproval(r) = {
-    val review = s.reviews.get(r)
     val old = s.ledger.entry
     all {
-      review.at == "new", mayAct(r),
+      s.reviews.get(r).at == "new", mayAct(r), mayWrite(r),
       s' = { ...s,
-        reviews: setReview(r, { ...review, at: "started" }),
-        ledger: if (on("endOldApproval")) write(s.ledger, entryOf("superseded", old.content, old.review)) else s.ledger,
-        counts: NOBODY },
+        reviews: setReview(r, { ...NEW_REVIEW, at: "started" }),
+        ledger: if (guard("endOldApproval")) write(s.ledger, "superseded", old.content, old.review) else s.ledger,
+        notes: endOthers(r) },
     }
   }
 
@@ -145,7 +169,7 @@ module approval {
     val review = s.reviews.get(r)
     all {
       review.at == "snapshot", mayAct(r),
-      if (on("fixPage") and now != review.snapshot) failReview(r)
+      if (fixed("page") and now != review.snapshot) failReview(r)
       else s' = { ...s, reviews: setReview(r, { ...review, at: "built", shown: now }) },
     }
   }
@@ -159,27 +183,30 @@ module approval {
       nextNumber: s.nextNumber + 1 },
   }
 
-  /// R5 and R6. A decision arrives from the page of review r. The person can
-  /// send any decision at any time, twice, late, or from a page that is old,
-  /// so this covers messages that are repeated or delayed.
-  /// decide, src/html.rs; act_from_phone, src/inbox.rs; Session::decide, src/html.rs
+  /// R5 and R6. The page of review r sends a decision, and it reaches review
+  /// `target`. Example: the page of review 1 is old, the service started again,
+  /// and review 2 has the number of review 1 now. The person can send any
+  /// decision at any time, twice or late, so no message needs to be repeated
+  /// or delayed on its own.
+  /// decide and Session::decide, src/html.rs; act_from_phone, src/inbox.rs
   action R5_R6_decisionArrives(r, decision, isFromPhone, target) = {
     val page = s.reviews.get(r)
     val review = s.reviews.get(target)
     val hasAccess = isFromPhone implies s.phoneAdded
-    val isFirst = review.decision == "waiting"
     all {
       page.shown != NO_CONTENT,
-      if (on("token")) target == r else page.number == review.number or target == r,
-      on("phoneAccess") implies hasAccess,
-      isFirst or (not(on("firstWins")) and Set("approve", "changes").contains(review.decision)),
+      target == r or (not(guard("token")) and page.number == review.number),
+      guard("phoneAccess") implies hasAccess,
+      review.decision == "waiting" or (not(guard("firstWins")) and Set("approve", "changes").contains(review.decision)),
       s' = { ...s,
         reviews: setReview(target, { ...review, decision: decision }),
-        word: if (hasAccess and target == r and s.word.get(r) == "") s.word.set(r, decision) else s.word },
+        notes: if (hasAccess and target == r and s.notes.word.get(r) == "") { ...s.notes, word: s.notes.word.set(r, decision) } else s.notes },
     }
   }
 
-  /// R7. The service sends the result to the client, or it gets lost or damaged.
+  /// R7. The result comes to the client of review r. `from` is the review that
+  /// it is about: only a service with a fault sends the one of another review.
+  /// Without a service, or with a broken line, it is "missing" or "damaged".
   /// serve_connection and submit_review, src/inbox.rs
   action R7_resultComes(r, says, from) = {
     val review = s.reviews.get(r)
@@ -196,13 +223,13 @@ module approval {
   }
 
   /// R8. Only a complete result that the client understands counts.
-  /// parse_review_result, src/result.rs
+  /// submit_review, src/inbox.rs; parse_review_result, src/result.rs
   action R8_readResult(r) = {
     val review = s.reviews.get(r)
     val isDamaged = Set("missing", "damaged").contains(review.answer.says)
     all {
       review.at == "answered", mayAct(r),
-      if (or { isDamaged and on("strictResult"), on("fixReviewId") and review.answer.review != r }) failReview(r)
+      if (or { isDamaged and guard("strictResult"), fixed("reviewId") and review.answer.review != r }) failReview(r)
       else s' = { ...s, reviews: setReview(r, { ...review, at: "read",
         answer: { says: if (isDamaged) "approve" else review.answer.says, review: NOBODY } }) },
     }
@@ -214,7 +241,7 @@ module approval {
     val review = s.reviews.get(r)
     all {
       review.at == "read", mayAct(r),
-      if (review.answer.says == "approve" and on("compareAgain") and now != review.snapshot) failReview(r)
+      if (review.answer.says == "approve" and guard("compareAgain") and now != review.snapshot) failReview(r)
       else s' = { ...s, reviews: setReview(r, { ...review, at: "decided" }) },
     }
   }
@@ -223,21 +250,23 @@ module approval {
   /// R11, which tells the page how it ended, decides nothing and has no action.
   action R10_writeDecision(r) = {
     val review = s.reviews.get(r)
-    val isApproval = review.answer.says == "approve"
     all {
-      review.at == "decided", mayAct(r),
+      review.at == "decided", mayAct(r), mayWrite(r),
       s' = { ...s,
-        reviews: setReview(r, ended(review)),
-        ledger: write(s.ledger, entryOf(if (isApproval) "approved" else "rejected", review.snapshot, r)),
-        counts: if (isApproval) r else NOBODY },
+        reviews: setReview(r, endOf(review)),
+        ledger: write(s.ledger, if (review.answer.says == "approve") "approved" else "rejected", review.snapshot, r),
+        notes: endOthers(r) },
     }
   }
 
-  /// An error at any step writes an "error" entry. command_review, src/commands.rs
-  action failReview(r) = s' = { ...s,
-    reviews: setReview(r, ended(s.reviews.get(r))),
-    ledger: write(s.ledger, entryOf("error", NO_CONTENT, r)),
-    counts: NOBODY }
+  /// An error in R2 to R10 writes an "error" entry. command_review, src/commands.rs
+  action failReview(r) = all {
+    mayWrite(r),
+    s' = { ...s,
+      reviews: setReview(r, endOf(s.reviews.get(r))),
+      ledger: write(s.ledger, "error", NO_CONTENT, r),
+      notes: endOthers(r) },
+  }
 
   // ---- senpai commit -------------------------------------------------------
 
@@ -249,8 +278,8 @@ module approval {
 
   def entryAllows(content) = and {
     s.ledger.entry.review != NOBODY,
-    on("mustBeApproved") implies s.ledger.entry.state == "approved",
-    on("fingerprint") implies s.ledger.entry.content == content,
+    guard("mustBeApproved") implies isApprovedNow,
+    guard("fingerprint") implies s.ledger.entry.content == content,
   }
 
   /// C2. The newest entry must approve this content. A refused command can be
@@ -273,13 +302,15 @@ module approval {
     all {
       command.at == "projectChecks", mayAct(c),
       s' = { ...s, commands: setCommand(c,
-        if (on("checkAgain") and not(isSame)) NEW_COMMAND
-        else { ...command, at: "checked", review: if (on("checkAgain")) s.ledger.entry.review else command.review }) },
+        if (not(guard("checkAgain"))) { ...command, at: "checked" }
+        else if (isSame) { ...command, at: "checked", review: s.ledger.entry.review }
+        else NEW_COMMAND) },
     }
   }
 
-  /// C4, first half. Git stores the reviewed files. A Git filter can change
-  /// what it stores. Prepared::stage, src/commit.rs
+  /// C4, first half. Keep the old index, then Git stores the reviewed files. A
+  /// Git filter can change what it stores.
+  /// Prepared::new and Prepared::stage, src/commit.rs
   action C4_stage(c, stored) = {
     val command = s.commands.get(c)
     all {
@@ -291,7 +322,8 @@ module approval {
     }
   }
 
-  /// The hash leaves the file mode out. hash_working_path, src/snapshot.rs
+  /// This hash leaves the file mode out, and the commit of a submodule.
+  /// hash_working_path, src/snapshot.rs
   pure def bytes(files) = if (files == "A+x") "A" else files
 
   /// C4, second half. Hash the files again. Prepared::stage, src/commit.rs
@@ -299,7 +331,7 @@ module approval {
     val command = s.commands.get(c)
     all {
       command.at == "staged", mayAct(c),
-      if (on("hashAgain") and bytes(s.files) != bytes(command.snapshot.files)) failCommand(c)
+      if (guard("hashAgain") and bytes(s.files) != bytes(command.snapshot.files)) failCommand(c)
       else s' = { ...s, commands: setCommand(c, { ...command, at: "hashed" }) },
     }
   }
@@ -307,66 +339,91 @@ module approval {
   /// C5. Write the tree and check it. check_tree, src/commit.rs
   action C5_writeTree(c) = {
     val command = s.commands.get(c)
+    val isRefused = or {
+      guard("noExtraFile") and s.index.extra,
+      fixed("tree") and s.index.files != command.snapshot.files,
+    }
     all {
       command.at == "hashed", mayAct(c),
-      if (or { on("noExtraFile") and s.index.extra, on("fixTree") and s.index.files != command.snapshot.files }) failCommand(c)
+      if (isRefused) failCommand(c)
       else s' = { ...s, commands: setCommand(c, { ...command, at: "written", tree: s.index }) },
     }
   }
 
-  /// Fix for C8: check the ledger once more and write "consumed" before the
-  /// commit, both under one file lock.
+  /// Fix for C8, nothing today. Take the lock, look at the ledger once more, and
+  /// write "consumed" before the commit.
   action C6_consumeFirst(c) = {
     val command = s.commands.get(c)
     val entry = s.ledger.entry
+    val isReady = { ...s, commands: setCommand(c, { ...command, at: "ready" }) }
     all {
-      on("fixConsumeFirst"), command.at == "written", mayAct(c),
-      if (not(entryAllows(command.snapshot)) or entry.review != command.review) failCommand(c)
-      else s' = { ...s,
-        commands: setCommand(c, { ...command, at: "claimed" }),
-        ledger: write(s.ledger, { ...entry, state: "consumed", command: c }),
-        counts: NOBODY },
+      command.at == "written", mayAct(c), mayWrite(c),
+      if (not(fixed("consumeFirst"))) s' = isReady
+      else if (not(entryAllows(command.snapshot)) or entry.review != command.review) failCommand(c)
+      else s' = { ...isReady, ledger: write(s.ledger, "consumed", entry.content, entry.review) },
     }
   }
 
-  /// C6. Git commits the index as it is at this moment, on the HEAD of this
-  /// moment. With the gate as pre-commit hook, the index must be the tree of C5.
-  /// With "fixExactCommit" it commits the tree of C5, and moves HEAD only from
-  /// the commit that was compared. Prepared::commit and command_gate, src/commit.rs
-  action C6_commit(c) = {
+  /// C6, the hook. The index must be the tree of C5. Git reads the index again
+  /// after its hooks. command_gate, src/commit.rs
+  action C6_gate(c) = {
     val command = s.commands.get(c)
-    val tree = if (on("fixExactCommit")) command.tree else s.index
+    all {
+      command.at == "ready", mayAct(c),
+      if (GATE and not(fixed("exactCommit")) and s.index != command.tree) failCommand(c)
+      else s' = { ...s, commands: setCommand(c, { ...command, at: "gated" }) },
+    }
+  }
+
+  /// C6, the commit. `git commit` takes the index, HEAD and an open merge as they
+  /// are at this moment, and another hook can change the index (`fromHook`). The
+  /// fix commits the tree of C5 with one parent, and moves HEAD only from the
+  /// commit that was compared. Prepared::commit, src/commit.rs
+  action C6_commit(c, fromHook) = {
+    val command = s.commands.get(c)
+    val isExact = fixed("exactCommit")
+    val tree = if (isExact) command.tree else { ...s.index, files: fromHook }
     val isRefused = or {
-      on("gateHook") and s.index != command.tree and not(on("fixExactCommit")),
-      on("fixExactCommit") and s.head != command.snapshot.onCommit,
-      tree == s.commits[s.head].tree,  // Git: nothing to commit
+      isExact and s.head != command.snapshot.onCommit,
+      not(s.isMerging and not(isExact)) and tree == s.commits.get(s.head).tree,  // nothing to commit
     }
     all {
-      command.at == if (on("fixConsumeFirst")) "claimed" else "written", mayAct(c),
-      if (isRefused) failCommand(c)
+      Set("gated", "gitGoesOn").contains(command.at), mayAct(c),
+      fromHook == s.index.files or (can("hook") and not(isExact)),
+      if (isRefused and command.at == "gitGoesOn") s' = { ...s, commands: setCommand(c, ENDED_COMMAND) }
+      else if (isRefused) failCommand(c)
       else s' = { ...s,
-        commits: s.commits.append({
-          tree: tree, parent: s.head, command: c, review: command.review, reportedOk: false,
-          approvalCounted: command.at == "claimed" or s.counts == command.review }),
-        head: s.commits.length(),
-        commands: setCommand(c, { ...command, at: "committed" }) },
+        commits: s.commits.put(s.newest + 1, {
+          id: s.newest + 1, tree: tree, parent: s.head, isMerge: s.isMerging and not(isExact),
+          command: c, review: command.review, reportedOk: false,
+          usedEnded: s.notes.ended.contains(command.review) }),
+        newest: s.newest + 1, head: s.newest + 1,
+        isMerging: s.isMerging and isExact,
+        commands: setCommand(c, if (command.at == "gitGoesOn") ENDED_COMMAND else { ...command, at: "committed" }) },
     }
   }
 
   /// C7. Compare the commit with the tree of C5. A difference is an error that
-  /// names the commit. Prepared::commit, src/commit.rs
+  /// names the commit. Today this reads what HEAD is now. With "reportParent" it
+  /// looks at the commit that C6 made, also at its parent. Prepared::commit, src/commit.rs
   action C7_compareCommit(c) = {
     val command = s.commands.get(c)
-    val i = s.commits.indices().filter(i => s.commits[i].command == c).fold(0, (_, i) => i)
-    val commit = s.commits[i]
-    val isOk = and {
-      on("compareCommit") implies commit.tree == command.tree,
-      on("fixReportParent") implies commit.parent == command.snapshot.onCommit,
-    }
+    val mine = s.commits.keys().filter(id => s.commits.get(id).command == c)
+    val seen = if (fixed("reportParent")) mine else Set(s.head)
+    val isOk = seen.forall(id => {
+      val commit = s.commits.get(id)
+      and {
+        guard("compareCommit") implies commit.tree == command.tree,
+        fixed("reportParent") implies commit.parent == command.snapshot.onCommit and not(commit.isMerge),
+      }
+    })
     all {
       command.at == "committed", mayAct(c),
       s' = { ...s,
-        commits: s.commits.replaceAt(i, { ...commit, reportedOk: isOk }),
+        commits: s.commits.keys().mapBy(id => {
+          val commit = s.commits.get(id)
+          if (mine.contains(id)) { ...commit, reportedOk: isOk } else commit
+        }),
         commands: setCommand(c, { ...command, at: "compared" }) },
     }
   }
@@ -374,48 +431,46 @@ module approval {
   /// C8. The approval is used up. command_commit, src/commit.rs
   action C8_consume(c) = {
     val command = s.commands.get(c)
-    val isWritten = on("consume") and not(on("fixConsumeFirst"))
     all {
       command.at == "compared", mayAct(c),
       s' = { ...s,
-        commands: setCommand(c, { ...NEW_COMMAND, at: "ended" }),
-        ledger: if (isWritten) write(s.ledger, entryOf("consumed", command.snapshot, command.review)) else s.ledger,
-        counts: if (on("fixConsumeFirst")) s.counts else NOBODY },
+        commands: setCommand(c, ENDED_COMMAND),
+        ledger: if (guard("consume") and not(fixed("consumeFirst"))) write(s.ledger, "consumed", command.snapshot, command.review) else s.ledger },
     }
   }
 
-  /// Before the commit, a failure puts the old index back, and the approval
-  /// stays. Prepared::restore, src/commit.rs
+  /// A failure before the commit puts the old index back, and the approval
+  /// stays. With consumeFirst it writes the approval again.
+  /// Prepared::restore, src/commit.rs
   action failCommand(c) = {
     val command = s.commands.get(c)
-    val isOurs = command.at == "claimed" and s.ledger.entry.command == c
+    val isConsumed = fixed("consumeFirst") and Set("ready", "gated").contains(command.at)
     s' = { ...s,
       index: command.oldIndex,
-      commands: setCommand(c, { ...NEW_COMMAND, at: "ended" }),
-      ledger: if (isOurs) write(s.ledger, entryOf("approved", command.snapshot, command.review)) else s.ledger,
-      counts: if (isOurs) command.review else s.counts }
+      commands: setCommand(c, ENDED_COMMAND),
+      ledger: if (isConsumed) write(s.ledger, "approved", command.snapshot, command.review) else s.ledger }
   }
 
   // ---- What can go wrong ---------------------------------------------------
 
-  action worldChanges = all {
-    s.changes < CHANGES, mayAct(NOBODY),
-    any {
-      all { can("edit"), nondet f = oneOf(FILES); all { f != s.files, change({ ...s, files: f }) } },
-      all { can("index"), nondet f = oneOf(FILES); change({ ...s, index: { ...s.index, files: f } }) },
-      all { can("index"), change({ ...s, index: { ...s.index, extra: true } }) },
-      all { can("otherCommit"), nondet f = oneOf(FILES); change({ ...s,
-        commits: s.commits.append({ tree: { files: f, extra: false }, parent: s.head, command: NOBODY, review: NOBODY, approvalCounted: true, reportedOk: false }),
-        head: s.commits.length() }) },
-      all { can("undo"), nondet i = oneOf(s.commits.indices()); all { i < s.head, change({ ...s, head: i }) } },
-      all { can("revoke"), change({ ...s, counts: NOBODY,
-        ledger: write(s.ledger, { ...s.ledger.entry, state: "superseded" }) }) },
-      all { can("removePhone"), s.phoneAdded, change({ ...s, phoneAdded: false }) },
-    },
+  /// Editors, agents, another person and other Git commands.
+  action change(event, after) = all {
+    can(event), s.changes < CHANGES, mayAct(NOBODY), after != s,
+    s' = { ...after, changes: s.changes + 1 },
   }
-  action change(after) = s' = { ...after, changes: s.changes + 1 }
-
-  pure val DONE = Set("new", "ended")
+  action filesChange(f) = change("edit", { ...s, files: f })
+  action indexChanges(f) = change("index", { ...s, index: { ...s.index, files: f } })
+  action otherFileIsStaged = change("index", { ...s, index: { ...s.index, extra: true } })
+  action otherCommit(f) = change("otherCommit", { ...s,
+    commits: s.commits.put(s.newest + 1, byOthers(s.newest + 1, f, s.head)), newest: s.newest + 1, head: s.newest + 1 })
+  action commitIsUndone = change("undo", { ...s, head: s.commits.get(s.head).parent })
+  action mergeStarts = change("merge", { ...s, isMerging: true })
+  action phoneIsRemoved = change("removePhone", { ...s, phoneAdded: false })
+  action revoke = all {
+    mayWrite(NOBODY),
+    change("revoke", { ...s, notes: endOthers(NOBODY),
+      ledger: write(s.ledger, "superseded", s.ledger.entry.content, s.ledger.entry.review) }),
+  }
 
   /// The page closes, a time limit ends, or the client goes away.
   /// begin_close and end_at_limits, src/html.rs; on_disconnect, src/inbox.rs
@@ -428,35 +483,50 @@ module approval {
   /// run_service, src/inbox.rs
   action serviceStops = all {
     can("serviceStops"),
-    s' = { ...s, nextNumber: 1, reviews: s.reviews.keys().mapBy(r => {
+    s' = { ...s, nextNumber: 1, reviews: REVIEWS.mapBy(r => {
       val review = s.reviews.get(r)
       if (review.decision == "") review else { ...review, decision: "lost" }
     }) },
   }
 
   action reviewFails(r) = all {
-    can("error"), not(DONE.contains(s.reviews.get(r).at)), mayAct(r), failReview(r),
-  }
-  action commandFails(c) = all {
-    can("error"), Set("staged", "hashed", "written", "claimed").contains(s.commands.get(c).at), failCommand(c),
+    can("error"), not(Set("new", "ended").contains(s.reviews.get(r).at)), mayAct(r), failReview(r),
   }
 
-  /// kill -9 or a power cut. `isWriting`: it leaves half a line in the ledger.
+  /// An error after the commit skips C8, and today the approval stays.
+  /// Prepared::commit and command_commit, src/commit.rs
+  action commandFails(c) = {
+    val command = s.commands.get(c)
+    all {
+      can("error"), mayAct(c),
+      any {
+        all { Set("staged", "hashed", "written", "ready", "gated").contains(command.at), failCommand(c) },
+        all { Set("committed", "compared").contains(command.at), not(QUIET), s' = { ...s, commands: setCommand(c, ENDED_COMMAND) } },
+      },
+    }
+  }
+
+  /// kill -9. `isWriting`: it leaves half a line in the ledger.
   action reviewIsKilled(r, isWriting) = {
     val review = s.reviews.get(r)
     all {
       can("kill"), review.at != "ended",
-      if (isWriting) can("halfLine") and Set("new", "decided").contains(review.at) else review.at != "new",
-      s' = { ...s, reviews: setReview(r, ended(review)), ledger: { ...s.ledger, halfLine: s.ledger.halfLine or isWriting } },
+      if (isWriting) can("halfLine") and mayWrite(r) and Set("new", "decided").contains(review.at) else review.at != "new",
+      s' = { ...s, reviews: setReview(r, endOf(review)), ledger: { ...s.ledger, halfLine: s.ledger.halfLine or isWriting } },
     }
   }
+
+  /// A git that runs already can go on and commit without senpai.
   action commandIsKilled(c, isWriting) = {
     val at = s.commands.get(c).at
+    val writesAt = if (fixed("consumeFirst")) "written" else "compared"
     all {
-      can("kill"), not(DONE.contains(at)),
-      IN_WINDOW.contains(at) and QUIET implies can("killInWindow"),
-      isWriting implies and { can("halfLine"), at == if (on("fixConsumeFirst")) "written" else "compared" },
-      s' = { ...s, commands: setCommand(c, { ...NEW_COMMAND, at: "ended" }), ledger: { ...s.ledger, halfLine: s.ledger.halfLine or isWriting } },
+      can("kill"), not(Set("new", "ended").contains(at)),
+      QUIET implies not(IN_WINDOW.contains(at)),
+      isWriting implies (can("halfLine") and at == writesAt and mayWrite(c)),
+      s' = { ...s,
+        commands: setCommand(c, if (at == "gated") { ...s.commands.get(c), at: "gitGoesOn" } else ENDED_COMMAND),
+        ledger: { ...s.ledger, halfLine: s.ledger.halfLine or isWriting } },
     }
   }
 
@@ -477,7 +547,10 @@ module approval {
     C3_checkApprovalAgain(c),
     nondet stored = oneOf(FILES)
     C4_stage(c, stored),
-    C4_hashAgain(c), C5_writeTree(c), C6_consumeFirst(c), C6_commit(c), C7_compareCommit(c), C8_consume(c),
+    C4_hashAgain(c), C5_writeTree(c), C6_consumeFirst(c), C6_gate(c),
+    nondet fromHook = oneOf(FILES.union(Set("old")))
+    C6_commit(c, fromHook),
+    C7_compareCommit(c), C8_consume(c),
   }
 
   action step = any {
@@ -498,6 +571,9 @@ module approval {
       nondet isWriting = oneOf(Bool)
       commandIsKilled(c, isWriting),
     },
-    worldChanges, serviceStops,
+    nondet f = oneOf(FILES)
+    any { filesChange(f), indexChanges(f), otherCommit(f) },
+    otherFileIsStaged, all { s.head > 0, commitIsUndone }, mergeStarts, phoneIsRemoved, revoke,
+    serviceStops,
   }
 }
