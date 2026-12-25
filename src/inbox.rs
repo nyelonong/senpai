@@ -1796,7 +1796,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
                 inbox.open_page = page.or(inbox.open_page);
             }
             let phones = (base_path == "/").then(phone_page::summary);
-            work_page::serve_works(request, service.items_value(true), phones);
+            work_page::serve_works(request, service.items_value(true), phones, visitor);
         }
         (tiny_http::Method::Get, ["api", "find", words]) => work_page::serve_find(request, words),
         (tiny_http::Method::Get, ["api", "works", work, task]) => {

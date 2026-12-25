@@ -11,7 +11,7 @@ use crate::pystr::PyStr;
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, work_rules, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
 use crate::question::{self, Question};
-use crate::{agents, html, inbox, keys, ledger, os, request, running, work_state};
+use crate::{agents, documents, html, inbox, keys, ledger, os, request, running, work_state};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
@@ -46,7 +46,7 @@ pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: 
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>) {
+pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>, visitor: html::Visitor) {
     let waiting = items.as_array().map_or(0, |items| items.len());
     let works = root().and_then(|root| {
         let shown = |id: String| {
@@ -63,6 +63,9 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Opt
     }
     if let Some(phones) = phones {
         answer.insert("phones", Value::Object(phones));
+    }
+    if visitor != html::Visitor::Computer {
+        answer.insert("documents", documents::has_folders().into());
     }
     if let Ok(rules) = work_rules() {
         if let Some(max) = rules.max_active {

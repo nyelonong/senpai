@@ -96,15 +96,15 @@ impl Visitor {
 pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
+    let until_there_are_folders = match visitor {
+        Visitor::Phone => " hidden",
+        Visitor::Computer => " data-empty",
+    };
     format!(
         "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
-        match visitor {
-            _ if documents::has_folders() => link("documents", "/documents", "Documents", ""),
-            Visitor::Phone => String::new(),
-            Visitor::Computer => link("documents", "/documents", "Documents", " data-empty"),
-        },
+        link("documents", "/documents", "Documents", if documents::has_folders() { "" } else { until_there_are_folders }),
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }

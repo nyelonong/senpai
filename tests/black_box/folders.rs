@@ -353,10 +353,11 @@ fn a_person_knows_how_much_a_folder_lists_before_it_is_added() {
 fn the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page() {
     let shop = Shop::new("");
     let tablet = shop.phones.add("tablet");
-    let link = |page: Response| page.text().split("<a data-place=\"documents\" href=\"#/documents\"").nth(1).and_then(|rest| Some(rest.split('>').next()?.to_string()));
+    let link = |page: Response| page.text().split("<a data-place=\"documents\" href=\"#/documents\"").nth(1).and_then(|rest| Some(rest.split('>').next()?.to_string())).unwrap();
     let on_computer = || link(shop.get("/"));
-    let on_phone = || link(shop.phones.get(&tablet, "/"));
-    let (empty, some) = ((Some(" data-empty".to_string()), None), (Some(String::new()), Some(String::new())));
+    let on_phone = || (link(shop.phones.get(&tablet, "/")), shop.phones.get(&tablet, "/api/works").json()["documents"].clone());
+    let empty = (" data-empty".to_string(), (" hidden".to_string(), json!(false)));
+    let some = (String::new(), (String::new(), json!(true)));
     assert_eq!((on_computer(), on_phone()), empty);
     assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
     assert_eq!((on_computer(), on_phone()), some);

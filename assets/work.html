@@ -1820,7 +1820,7 @@ const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (te
 
 function openJump() {
   if (document.getElementById("jump")) return;
-  const documentsLink = document.querySelector(".rail>[data-place=documents]");
+  const documentsLink = document.querySelector(".rail>[data-place=documents]:not([hidden])");
   const hasDocuments = Boolean(documentsLink) && !("empty" in documentsLink.dataset);
   const words = el("input");
   words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");

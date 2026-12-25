@@ -17,6 +17,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_look_from_a_phone_changes_nothing_on_the_computer", a_look_from_a_phone_changes_nothing_on_the_computer),
     ("the_two_doors_do_not_share_a_key", the_two_doors_do_not_share_a_key),
     ("a_damaged_list_of_phones_lets_nobody_in", a_damaged_list_of_phones_lets_nobody_in),
+    ("a_strange_phone_does_not_open_a_review", a_strange_phone_does_not_open_a_review),
     ("a_failed_setup_leaves_nothing", a_failed_setup_leaves_nothing),
     ("a_computer_with_a_new_name_needs_a_new_setup", a_computer_with_a_new_name_needs_a_new_setup),
     ("a_removal_waits_for_other_changes", a_removal_waits_for_other_changes),
@@ -439,6 +440,27 @@ fn a_look_from_a_phone_changes_nothing_on_the_computer() {
     assert!(shown.contains("open http://"), "the inbox on a phone is not the one on the computer: {shown}");
     review.kill().unwrap();
     review.wait().unwrap();
+}
+
+fn a_strange_phone_does_not_open_a_review() {
+    let phones = Phones::new();
+    let lost = phones.add("lost");
+    assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
+    let desk = &phones.service.desk;
+    let note = desk.tmp.path().join("plan.md");
+    write(&note, "# Plan\n");
+    let mut command = desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]);
+    command.arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html").env(NO_BROWSER_ENV, "1").env(IDLE_ENV, "2");
+    let review = spawn(&mut command);
+    let key = phones.service.sign_in();
+    let path = wait_for(10.0, "the review", || {
+        phones.service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    for cookie in ["", &lost] {
+        assert!(phones.get(cookie, &path).text().contains("Add this phone"));
+        assert_eq!(phones.get(cookie, &format!("{path}api/doc")).status, 401);
+    }
+    assert_ne!(finish(review, 15).code, EXIT_OK, "nobody opened it, so it ends");
 }
 
 fn a_failed_setup_leaves_nothing() {

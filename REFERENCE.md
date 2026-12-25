@@ -963,9 +963,10 @@ shows a number from 10 to 99. The computer shows the same number with the device
 
 A phone that you added gets in with the key in its cookie, and asks for no password.
 
-- It reads what the page of the computer shows, but not a document with a secret in it. It decides
-  reviews, asks about them, answers questions and tasks, changes the state of a work, and stops or
-  keeps programs. It cannot add or remove a phone, or change the folders of the documents.
+- It reads what the page of the computer shows. An attached Markdown file or a document under
+  **Documents** with text that looks like a key is not sent to it; a review shows all its text. It
+  decides reviews, asks about them, answers questions and tasks, changes the state of a work, and stops
+  or keeps programs. It cannot add or remove a phone, or change the folders of the documents.
 - An action needs the `Origin` of the page itself and the header `Senpai-Page`. A page of another
   site, a page on another port, an attached file and a form cannot send both. No other page can show
   senpai in a frame or read its answers.

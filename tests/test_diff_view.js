@@ -1107,6 +1107,18 @@ test('a phone that was removed goes to the page that adds it, and loses no typed
   assert.deepEqual(computer.moves, []);
 });
 
+test('a phone page that stays open gets the Documents link with the first folder', () => {
+  const node = more => ({querySelector: () => null, append() {}, setAttribute() {}, removeAttribute() {}, ...more});
+  const links = ['you', 'documents', 'phones'].map(place => node({dataset: {place}, hidden: place !== 'you'}));
+  const context = vm.createContext({document: {querySelectorAll: () => links, createElement: () => node(), getElementById: () => ({replaceChildren() {}})}});
+  vm.runInContext(pageOf('rail.js'), context);
+  const isHidden = documents => {
+    context.showRail({works: [], items: [], agents: [], ...documents}, '', {place: 'you'});
+    return links[1].hidden;
+  };
+  assert.deepEqual([isHidden({documents: false}), isHidden({documents: true}), isHidden({}), isHidden({documents: false})], [true, false, false, true]);
+});
+
 test('the page of the computer sends as before', async () => {
   const {calls, post} = sender({});
   await post('api/answer', '{}', {credentials: 'omit'});

@@ -154,6 +154,7 @@ function showRail(data, base, route) {
   if (!data) return;
   showNumber(railLinks.find(link => link.dataset.place === "you"), waitingCount(data), true);
   showPhonesLink(railLinks.find(link => link.dataset.place === "phones"), data.phones);
+  if ("documents" in data) railLinks.find(link => link.dataset.place === "documents").hidden = !data.documents;
   const heading = (text, to) => {
     const title = document.createElement("h2");
     title.append(to ? railLink(to, text, route.place === "works") : text);
