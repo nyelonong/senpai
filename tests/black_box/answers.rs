@@ -1,3 +1,4 @@
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::Duration;
 
@@ -372,10 +373,12 @@ fn the_page_gets_choices_and_question_from_one_look() {
     let mut change = Command::new("/bin/sh")
         .args(["-c", "cat \"$1\" >\"$3\"; cat \"$2\" >\"$3\"", "change"])
         .args([&old, &new, &file])
+        .process_group(0)
         .spawn()
         .unwrap();
     let raced = page.task();
-    let _ = change.kill();
+    // SAFETY: the group holds only this shell and its `cat`, which outlives the shell alone.
+    unsafe { libc::kill(-(change.id() as i32), libc::SIGKILL) };
     let _ = change.wait();
     assert_eq!((&raced["choices"], &raced["question"]), (&shown["choices"], &shown["question"]));
 }
