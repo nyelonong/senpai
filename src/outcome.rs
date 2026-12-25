@@ -1,17 +1,18 @@
-//! What the client did with an approval, so a page never says "Approved." too
-//! early. The client tells the service only after it has recorded or refused
-//! the approval. Nothing here decides anything.
+//! What the client did with a decision, so a page never says "Approved." or
+//! "Changes requested." too early. The client tells the service only after it
+//! has recorded or refused the decision. Nothing here decides anything.
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::json::{Object, Value};
+use crate::ledger::APPROVING_DECISION;
 use crate::pystr::PyStr;
 use crate::{commands, html, inbox, ledger, reviewer};
 
-pub(crate) const ENDED_OP: &str = "approval-ended";
-pub(crate) const ASK_OP: &str = "approval";
+pub(crate) const ENDED_OP: &str = "review-ended";
+pub(crate) const ASK_OP: &str = "outcome";
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 const KEPT: Duration = Duration::from_secs(600);
 
@@ -20,7 +21,8 @@ struct Waiting {
     review_id: Value,
     /// A caller can give two reviews the same id, but two running clients never share a pid.
     client: Value,
-    approved_at: Option<Instant>,
+    decided_at: Option<Instant>,
+    is_approval: bool,
     answer: Option<Object>,
 }
 
@@ -29,14 +31,14 @@ fn state(name: &str) -> Object {
 }
 
 #[derive(Default)]
-pub(crate) struct Approvals {
+pub(crate) struct Outcomes {
     waiting: Mutex<Vec<Waiting>>,
     told: Condvar,
 }
 
-impl Approvals {
+impl Outcomes {
     fn lock(&self) -> MutexGuard<'_, Vec<Waiting>> {
-        self.waiting.lock().expect("approvals")
+        self.waiting.lock().expect("outcomes")
     }
 
     /// `message` is the submission. One without `client` comes from a program
@@ -45,26 +47,25 @@ impl Approvals {
         let field = |key: &str| message.get(key).cloned().unwrap_or(Value::Null);
         let client = field("client");
         let answer = (client == Value::Null).then(|| state("unknown"));
-        self.lock().push(Waiting { token: token.into(), review_id: field("review_id"), client, approved_at: None, answer });
+        self.lock().push(Waiting { token: token.into(), review_id: field("review_id"), client, decided_at: None, is_approval: false, answer });
     }
 
-    pub(crate) fn decided(&self, token: &str, is_approval: bool) {
+    pub(crate) fn decided(&self, token: &str, decision: &str) {
         let mut waiting = self.lock();
+        waiting.retain(|own| own.decided_at.is_none_or(|at| at.elapsed() < KEPT) && (decision != "cancelled" || own.token != token));
         if let Some(own) = waiting.iter_mut().find(|own| own.token == token) {
-            own.approved_at = Some(Instant::now());
+            own.decided_at = Some(Instant::now());
+            own.is_approval = decision == APPROVING_DECISION;
         }
-        waiting.retain(|own| match own.approved_at {
-            Some(at) => at.elapsed() < KEPT && (is_approval || own.token != token),
-            None => true,
-        });
     }
 
     pub(crate) fn end(&self, message: &Object) {
         let is_same = |own: &Waiting| Some(&own.client) == message.get("client") && Some(&own.review_id) == message.get("review_id");
         // A client that runs its reviewer twice takes the result of the last run.
-        if let Some(own) = self.lock().iter_mut().rev().find(|own| own.approved_at.is_some() && own.answer.is_none() && is_same(own)) {
+        if let Some(own) = self.lock().iter_mut().rev().find(|own| own.decided_at.is_some() && own.answer.is_none() && is_same(own)) {
             own.answer = Some(match message.get("state") {
-                Some(name) if name.is_str("recorded") => state("recorded"),
+                Some(name) if name.is_str("recorded") && message.get("approved") == Some(&Value::Bool(own.is_approval)) => state("recorded"),
+                Some(name) if name.is_str("recorded") => state("unknown"),
                 _ => state("refused").with("reason", message.get("reason").cloned()),
             });
             self.told.notify_all();
@@ -81,7 +82,7 @@ impl Approvals {
         loop {
             match find(&waiting, token, asked_at) {
                 Ok(answer) => return answer,
-                Err(left) => waiting = self.told.wait_timeout(waiting, left).expect("approvals").0,
+                Err(left) => waiting = self.told.wait_timeout(waiting, left).expect("outcomes").0,
             }
         }
     }
@@ -92,7 +93,7 @@ fn find(waiting: &[Waiting], token: &str, asked_at: Instant) -> std::result::Res
     if let Some(answer) = &own.answer {
         return Ok(answer.clone());
     }
-    match ANSWER_WAIT.saturating_sub(own.approved_at.unwrap_or(asked_at).elapsed()) {
+    match ANSWER_WAIT.saturating_sub(own.decided_at.unwrap_or(asked_at).elapsed()) {
         Duration::ZERO => Ok(state("unknown")),
         left => Err(left),
     }
@@ -120,8 +121,7 @@ fn reason(error: &Error) -> &'static str {
 /// Never waits for the service: the result of the command does not depend on it.
 pub(crate) fn tell(review_id: &PyStr, outcome: &Result<i32>) {
     let message = match outcome {
-        Ok(crate::EXIT_OK) => state("recorded"),
-        Ok(_) => return,
+        Ok(code) => state("recorded").with("approved", *code == crate::EXIT_OK),
         Err(error) => state("refused").with("reason", reason(error)),
     };
     inbox::notify_service(ENDED_OP, message.with("review_id", review_id).with("client", std::process::id()));
@@ -132,15 +132,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_answer_belongs_to_the_newest_approval_of_a_client() {
-        let approvals = Approvals::default();
+    fn the_answer_belongs_to_the_newest_decision_of_a_client() {
+        let outcomes = Outcomes::default();
         let review = Object::new().with("client", 7).with("review_id", "r1");
         for token in ["first", "second"] {
-            approvals.add(token, &review);
-            approvals.decided(token, true);
+            outcomes.add(token, &review);
+            outcomes.decided(token, "approve");
         }
-        approvals.end(&review.with("state", "recorded"));
-        let answers = ["first", "second"].map(|token| approvals.now(token));
+        outcomes.end(&review.with("state", "recorded").with("approved", true));
+        let answers = ["first", "second"].map(|token| outcomes.now(token));
         assert_eq!(answers, [state("waiting"), state("recorded")]);
+    }
+
+    #[test]
+    fn a_record_of_the_other_decision_confirms_nothing() {
+        for (decision, approved) in [("approve", false), ("request-changes", true)] {
+            let outcomes = Outcomes::default();
+            let review = Object::new().with("client", 7).with("review_id", "r1");
+            outcomes.add("one", &review);
+            outcomes.decided("one", decision);
+            outcomes.end(&review.with("state", "recorded").with("approved", approved));
+            assert_eq!(outcomes.now("one"), state("unknown"), "{decision}");
+        }
     }
 }

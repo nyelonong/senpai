@@ -42,6 +42,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_approval_that_cannot_be_recorded_is_refused_on_the_page", an_approval_that_cannot_be_recorded_is_refused_on_the_page),
     ("an_approval_whose_client_died_is_never_recorded", an_approval_whose_client_died_is_never_recorded),
     ("a_reviewer_without_a_client_never_says_approved", a_reviewer_without_a_client_never_says_approved),
+    ("recorded_changes_reach_the_page", recorded_changes_reach_the_page),
+    ("changes_requested_on_changed_code_still_count", changes_requested_on_changed_code_still_count),
+    ("changes_that_cannot_be_recorded_are_refused_on_the_page", changes_that_cannot_be_recorded_are_refused_on_the_page),
+    ("changes_whose_client_died_are_never_recorded", changes_whose_client_died_are_never_recorded),
     ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
     ("a_stuck_service_does_not_hold_the_command", a_stuck_service_does_not_hold_the_command),
     ("the_page_never_shows_the_output_of_the_reviewer", the_page_never_shows_the_output_of_the_reviewer),
@@ -747,7 +751,7 @@ fn decision_after_the_review_ended_is_refused() {
 
 fn answer_to_approval(url: &str, place: &str) -> Value {
     assert_eq!(post_status(&format!("{url}api/{place}"), &approve()), 204);
-    get_json(&format!("{url}api/approval"))
+    get_json(&format!("{url}api/outcome"))
 }
 
 fn a_recorded_approval_reaches_the_page() {
@@ -758,7 +762,7 @@ fn a_recorded_approval_reaches_the_page() {
     let newest = ledger(&root).last().cloned().expect("an entry");
     assert_eq!((newest["state"].clone(), newest["decision"].clone()), (json!("approved"), json!("approve")));
     assert_eq!(process.finish().0, EXIT_OK);
-    assert_eq!(get_json(&format!("{url}api/approval")), json!({"state": "recorded"}), "a second look says the same");
+    assert_eq!(get_json(&format!("{url}api/outcome")), json!({"state": "recorded"}), "a second look says the same");
 }
 
 fn an_approval_of_changed_code_is_refused_on_the_page() {
@@ -808,7 +812,62 @@ fn an_approval_whose_client_died_is_never_recorded() {
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     process.kill();
     process.communicate();
-    assert_eq!(case.call(json!({"op": "approval", "key": key})), json!({"state": "waiting"}));
+    assert_eq!(case.call(json!({"op": "outcome", "key": key})), json!({"state": "waiting"}));
+}
+
+fn request_changes() -> Value {
+    json!({"decision": "request-changes", "annotations": [{"text": "Sell mugs instead", "target": {"scope": "review"}}]})
+}
+
+fn answer_to_changes(url: &str, place: &str) -> Value {
+    assert_eq!(post_status(&format!("{url}api/{place}"), &request_changes()), 204);
+    get_json(&format!("{url}api/outcome"))
+}
+
+fn recorded_changes_reach_the_page() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    assert_eq!(answer_to_changes(&url, "decision"), json!({"state": "recorded"}));
+    assert_eq!(ledger(&root).last().expect("an entry")["annotations"][0]["text"], "Sell mugs instead");
+    assert_eq!(process.finish().0, EXIT_NOT_APPROVED);
+}
+
+fn changes_requested_on_changed_code_still_count() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    write(&root.join("notes.txt"), "one\nthree\n");
+    assert_eq!(answer_to_changes(&url, "decision"), json!({"state": "recorded"}));
+    let (code, result, _) = process.finish();
+    assert_eq!(code, EXIT_NOT_APPROVED);
+    assert_eq!(result.expect("a result")["annotations"][0]["text"], "Sell mugs instead");
+}
+
+fn changes_that_cannot_be_recorded_are_refused_on_the_page() {
+    let case = Case::new();
+    let plan = case.temp().join("plan.md");
+    write(&plan, "# Plan\n");
+    let url_file = case.temp().join("plan.url");
+    let mut process = case.start(&["review-doc", "--criterion", "approve the plan", "--doc", plan.to_str().unwrap()], Some(&url_file));
+    let url = wait_for_line(&url_file, 10.0);
+    let ledger = case.temp().join(LEDGER_NAME);
+    std::fs::remove_file(&ledger).unwrap();
+    std::fs::create_dir(&ledger).unwrap();
+    let answer = answer_to_changes(&url, "doc-decision");
+    assert_eq!(answer, json!({"state": "refused", "reason": "The approval ledger could not be written. The details are in the terminal of your agent."}));
+    assert_eq!(process.finish().0, EXIT_ERROR);
+}
+
+fn changes_whose_client_died_are_never_recorded() {
+    let case = Case::new();
+    let (mut process, url) = case.review(&case.repo("one"));
+    let key = split_url(&url).1.trim_matches('/').to_string();
+    process.signal(libc::SIGSTOP);
+    assert_eq!(post_status(&format!("{url}api/decision"), &request_changes()), 204);
+    process.kill();
+    process.communicate();
+    assert_eq!(case.call(json!({"op": "outcome", "key": key})), json!({"state": "waiting"}));
 }
 
 fn a_reviewer_without_a_client_never_says_approved() {
@@ -827,7 +886,7 @@ fn an_answer_from_a_replaced_binary_keeps_the_service() {
     let case = Case::new();
     let inbox = case.inbox_url();
     let mut stream = std::os::unix::net::UnixStream::connect(case.home.join("senpai.sock")).unwrap();
-    stream.write_all(b"[\"approval-ended\",{\"state\":\"recorded\"}]\n").unwrap();
+    stream.write_all(b"[\"review-ended\",{\"state\":\"recorded\"}]\n").unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert_eq!((answer.as_str(), case.inbox_url()), ("", inbox));
@@ -889,7 +948,7 @@ fn the_answer_never_stops_a_service_of_another_build() {
     let mut line = String::new();
     std::io::BufReader::new(listener.accept().unwrap().0).read_line(&mut line).unwrap();
     let message: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!((&message[0], &message[1]["state"]), (&json!("approval-ended"), &json!("refused")), "{line}");
+    assert_eq!((&message[0], &message[1]["state"]), (&json!("review-ended"), &json!("refused")), "{line}");
 }
 
 fn home_owned_by_another_user_is_refused() {

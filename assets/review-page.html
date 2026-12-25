@@ -620,6 +620,8 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
 [data-phone] :is(#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
+#overlay-comments{margin:0; max-width:min(100%,72ch); max-height:45vh; overflow:auto; background:var(--sunken); border-radius:12px; padding:14px 16px;
+  font-size:14px; font-weight:400; line-height:1.55; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere}
 #overlay-more{margin:0; max-width:44ch; font-size:15px; font-weight:400; line-height:1.55; overflow-wrap:anywhere}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
@@ -740,7 +742,7 @@ __SENPAI_MENU__
     <div class="acts" id="dialog-acts"></div>
   </div>
 </div>
-<div id="overlay" role="status" hidden><span id="overlay-title">Decision sent. You can close this tab.</span><p id="overlay-more" hidden></p><a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
+<div id="overlay" role="status" hidden><span id="overlay-title">Decision sent. You can close this tab.</span><p id="overlay-more" hidden></p><pre id="overlay-comments" tabindex="0" aria-label="Your comments" hidden></pre><button id="overlay-copy" type="button" hidden>Copy comments</button><a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
@@ -850,8 +852,8 @@ async function sendDecision(decision) {
   }
   state.submitted = true;
   dropDraft();
-  if (decision === "approve") await followApproval();
-  else leave(decision === "cancelled" ? "Review cancelled." : "Changes requested.");
+  if (decision === "cancelled") leave("Review cancelled.");
+  else await followDecision(DECISION_WORDS[decision], annotations);
   return true;
 }
 
@@ -873,27 +875,56 @@ function leave(said) {
 }
 
 // The service itself waits at most 30 seconds.
-const APPROVAL_MS = 40000;
+const OUTCOME_MS = 40000;
 
-async function askApproval() {
+async function askOutcome() {
   try {
-    const response = await fetch(boot.url + "api/approval", {cache: "no-store", credentials: PHONE ? "same-origin" : "omit", signal: AbortSignal.timeout(APPROVAL_MS)});
+    const response = await fetch(boot.url + "api/outcome", {cache: "no-store", credentials: PHONE ? "same-origin" : "omit", signal: AbortSignal.timeout(OUTCOME_MS)});
     if (response.ok) return await response.json();
   } catch {}
   return {state: "unknown"};
 }
 
-async function followApproval() {
-  showOverlay("Approval sent", "It counts after a last check that nothing changed.");
-  const answer = await askApproval();
+const DECISION_WORDS = {
+  "approve": {
+    sent: "Approval sent", untilThen: "It counts after a last check that nothing changed.", recorded: "Approved.",
+    refused: "Not approved", afterRefusal: "Your agent knows this and can open a new review.",
+    unknown: "No answer came back, so this page cannot tell if your approval counts. Ask your agent.",
+  },
+  "request-changes": {
+    sent: "Request sent", untilThen: "It counts after your agent's command has recorded it.", recorded: "Changes requested.",
+    refused: "Request failed", afterRefusal: "Your agent may not have your comments. Copy them and give them to your agent.",
+    unknown: "No answer came back, so this page cannot tell if your agent has your comments. Copy them to be safe.",
+  },
+};
+
+async function followDecision(words, annotations) {
+  showOverlay(words.sent, words.untilThen);
+  const answer = await askOutcome();
   if (answer.state === "recorded") {
-    showOverlay("Approved. You can close this tab.");
-    leave("Approved.");
-  } else if (answer.state === "refused") {
-    showOverlay("Not approved", (answer.reason ? answer.reason + " " : "") + "Your agent knows this and can open a new review.");
-  } else {
-    showOverlay("Approval sent, not confirmed", "No answer came back, so this page cannot tell if your approval counts. Ask your agent.");
+    showOverlay(words.recorded + " You can close this tab.");
+    leave(words.recorded);
+    return;
   }
+  if (answer.state === "refused") showOverlay(words.refused, (answer.reason ? answer.reason + " " : "") + words.afterRefusal);
+  else showOverlay(words.sent + ", not confirmed", words.unknown);
+  keepComments(annotations);
+}
+
+function keepComments(annotations) {
+  if (!annotations.length) return;
+  const text = annotations.map((note) => (note.target.repository ? note.target.repository + "/" : "") + threadLocation(note.target) + "\n" + note.text).join("\n\n");
+  el("overlay-comments").textContent = text;
+  el("overlay-comments").hidden = el("overlay-copy").hidden = false;
+  el("overlay-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      el("overlay-copy").textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(el("overlay-comments"));
+      el("overlay-copy").textContent = "Not copied. Copy the selected text yourself.";
+    }
+  };
 }
 
 // Every tab with this review shares the draft: a tab that knows nothing of an

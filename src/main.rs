@@ -7,7 +7,6 @@
 mod address;
 mod agent_checks;
 mod agents;
-mod approval;
 mod cli;
 mod commands;
 mod commit;
@@ -31,6 +30,7 @@ mod lint_comments;
 mod lint_docs;
 mod markdown;
 mod os;
+mod outcome;
 mod passkey;
 mod phone;
 mod phone_page;
@@ -269,7 +269,7 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review(git, &request, &launcher_name, launcher, timeout, recovery, directory)
         });
-        approval::tell(&request.review_id, &outcome);
+        outcome::tell(&request.review_id, &outcome);
         return outcome;
     }
     let repositories = if let Some(json) = args.value("--json") {
@@ -308,7 +308,7 @@ fn dispatch_document(args: &Args, git: &dyn Git, launcher: &mut dyn commands::La
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review_doc(git, &request, &launcher_name, launcher, timeout, recovery)
         });
-        approval::tell(&request.review_id, &outcome);
+        outcome::tell(&request.review_id, &outcome);
         return outcome;
     }
     // verify and consume need the criterion the approval was recorded with,

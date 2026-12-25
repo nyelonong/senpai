@@ -245,11 +245,11 @@ fn a_review_that_ended_answers_without_a_key() {
     });
     let approve = || service.call("POST", &service.host(), &format!("{path}api/doc-decision"), None, &[], r#"{"decision":"approve","annotations":[]}"#);
     assert_eq!(approve().status, 204);
-    assert_eq!(service.get(&format!("{path}api/approval"), None).json(), json!({"state": "recorded"}));
+    assert_eq!(service.get(&format!("{path}api/outcome"), None).json(), json!({"state": "recorded"}));
     assert_eq!(finish(review, 15).code, EXIT_OK);
     let late = approve();
     assert!(late.status == 409 && late.text().contains("no longer waiting"), "{} {}", late.status, late.text());
-    assert_eq!(service.get("/wrong/api/approval", None).json(), json!({"state": "unknown"}));
+    assert_eq!(service.get("/wrong/api/outcome", None).json(), json!({"state": "unknown"}));
 }
 
 fn a_sign_in_survives_a_restart() {

@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::json::{Object, Value};
 use crate::pystr::PyStr;
@@ -39,7 +39,7 @@ pub trait Inbox {
     /// `key` is the item's secret from `payload`, so a decision can only
     /// reach the item that was shown, even if the service restarted.
     fn decide(&mut self, id: i128, key: &str, decision: Value) -> Result<(), String>;
-    fn approval(&mut self, key: &str) -> Result<Object, String>;
+    fn outcome(&mut self, key: &str) -> Result<Object, String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,8 +119,8 @@ impl Inbox for Service {
             .map_err(|e| e.message())
     }
 
-    fn approval(&mut self, key: &str) -> Result<Object, String> {
-        crate::inbox::request(Object::new().with("op", crate::approval::ASK_OP).with("key", key)).map_err(|e| e.message())
+    fn outcome(&mut self, key: &str) -> Result<Object, String> {
+        crate::inbox::request(Object::new().with("op", crate::outcome::ASK_OP).with("key", key)).map_err(|e| e.message())
     }
 }
 
@@ -284,6 +284,19 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        let line = lines.last_mut().expect("one line");
+        if line.is_empty() || line.width() + word.trim_end().width() <= width {
+            line.push_str(word);
+        } else {
+            lines.push(word.into());
+        }
+    }
+    lines.iter().flat_map(|line| wrap(line.trim_end(), width)).collect()
+}
+
 // ---------------------------------------------------------------------------
 // screens
 // ---------------------------------------------------------------------------
@@ -293,6 +306,15 @@ struct Comment {
     text: String,
     /// The first and last selected rows; none for a whole-review comment.
     target: Option<(Anchor, Anchor)>,
+}
+
+impl Comment {
+    fn place(&self) -> String {
+        let Some((start, end)) = &self.target else { return "review".into() };
+        let lines = if start.line == end.line { start.line.to_string() } else { format!("{}-{}", start.line, end.line) };
+        let side = start.side.map(|s| format!(" ({s})")).unwrap_or_default();
+        format!("{}:{lines}{side}", clean(&start.path.display()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -374,38 +396,77 @@ enum Screen {
     Sent(Sent),
 }
 
+/// What the screen says after a decision, until the client has recorded it.
+struct Words {
+    sent: &'static str,
+    until_then: &'static str,
+    recorded: &'static str,
+    refused: &'static str,
+    after_refusal: &'static str,
+    unconfirmed: &'static str,
+    after_silence: &'static str,
+}
+
+const APPROVAL: Words = Words {
+    sent: "Approval sent",
+    until_then: "It counts after a last check that nothing changed.",
+    recorded: "Approved.",
+    refused: "Not approved",
+    after_refusal: "Your agent knows this and can open a new review.",
+    unconfirmed: "Approval sent, not confirmed",
+    after_silence: "No answer came back, so senpai cannot tell if your approval counts. Ask your agent.",
+};
+
+const REQUEST: Words = Words {
+    sent: "Request sent",
+    until_then: "It counts after your agent's command has recorded it.",
+    recorded: "Changes requested.",
+    refused: "Request failed",
+    after_refusal: "Your agent may not have your comments. Give them to your agent yourself.",
+    unconfirmed: "Request sent, not confirmed",
+    after_silence: "No answer came back, so senpai cannot tell if your agent has your comments. Keep them to be safe.",
+};
+
 struct Sent {
     key: String,
+    words: &'static Words,
     title: &'static str,
     text: String,
+    comments: Vec<Comment>,
+    scroll: u16,
     is_answered: bool,
 }
 
 impl Sent {
-    fn new(key: String) -> Self {
-        let text = "It counts after a last check that nothing changed.".into();
-        Sent { key, title: "Approval sent", text, is_answered: false }
-    }
-
     fn becomes_recorded(&mut self, inbox: &mut dyn Inbox) -> bool {
         if self.is_answered {
             return false;
         }
-        let answer = inbox.approval(&self.key).unwrap_or_default();
+        let answer = inbox.outcome(&self.key).unwrap_or_default();
         match text(&answer, "state").as_str() {
             "recorded" => return true,
             "waiting" => return false,
             "refused" => {
-                self.title = "Not approved";
-                self.text = format!("{} Your agent knows this and can open a new review.", text(&answer, "reason"));
+                self.title = self.words.refused;
+                self.text = format!("{} {}", clean(&text(&answer, "reason")), self.words.after_refusal);
             }
             _ => {
-                self.title = "Approval sent, not confirmed";
-                self.text = "No answer came back, so senpai cannot tell if your approval counts. Ask your agent.".into();
+                self.title = self.words.unconfirmed;
+                self.text = self.words.after_silence.into();
             }
+        }
+        for comment in &self.comments {
+            self.text += &format!("\n\n{}\n{}", comment.place(), comment.text);
         }
         self.is_answered = true;
         false
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        let block = Block::bordered().title(format!(" {} ", self.title));
+        let lines: Vec<Line> = self.text.lines().flat_map(|line| wrap_words(line, block.inner(area).width as usize)).map(Line::from).collect();
+        self.scroll = self.scroll.min((lines.len() as u16).saturating_sub(block.inner(area).height));
+        frame.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)).block(block), area);
     }
 }
 
@@ -453,7 +514,8 @@ impl App {
     pub fn refresh(&mut self, inbox: &mut dyn Inbox) {
         if let Screen::Sent(sent) = &mut self.screen {
             if sent.becomes_recorded(inbox) {
-                self.finish("Approved.");
+                let recorded = sent.words.recorded;
+                self.finish(recorded);
             }
             return;
         }
@@ -588,7 +650,9 @@ impl App {
                 KeyCode::Char('?') => self.help = true,
                 _ => {}
             },
-            Screen::Sent(_) => match key.code {
+            Screen::Sent(sent) => match key.code {
+                KeyCode::Down => sent.scroll = sent.scroll.saturating_add(1),
+                KeyCode::Up => sent.scroll = sent.scroll.saturating_sub(1),
                 KeyCode::Esc | KeyCode::Char('q') => self.back(),
                 _ => {}
             },
@@ -697,6 +761,11 @@ impl App {
                 MouseEventKind::ScrollUp => *cursor = cursor.saturating_sub(1),
                 _ => {}
             },
+            Screen::Sent(sent) => match mouse.kind {
+                MouseEventKind::ScrollDown => sent.scroll = sent.scroll.saturating_add(1),
+                MouseEventKind::ScrollUp => sent.scroll = sent.scroll.saturating_sub(1),
+                _ => {}
+            },
             Screen::Review(review) if review.confirm.is_none() && review.editor.is_none() => match mouse.kind {
                 MouseEventKind::ScrollDown => review.scroll_by(SCROLL_STEP as isize),
                 MouseEventKind::ScrollUp => review.scroll_by(-(SCROLL_STEP as isize)),
@@ -800,11 +869,8 @@ impl App {
                     if let Some(Confirm { decision, .. }) = review.confirm.take() {
                         let annotations = review.annotations();
                         let value = Object::new().with("decision", decision).with("annotations", Value::Array(annotations));
-                        if decision == "approve" {
-                            self.send_approval(inbox, Value::Object(value));
-                        } else {
-                            self.send(inbox, Value::Object(value), "Decision sent.");
-                        }
+                        let words = if decision == "approve" { &APPROVAL } else { &REQUEST };
+                        self.send_decision(inbox, Value::Object(value), words);
                     }
                 }
                 other => {
@@ -828,12 +894,14 @@ impl App {
         }
     }
 
-    fn send_approval(&mut self, inbox: &mut dyn Inbox, decision: Value) {
+    fn send_decision(&mut self, inbox: &mut dyn Inbox, decision: Value, words: &'static Words) {
         let Some((id, key)) = self.current() else { return };
         match inbox.decide(id, &key, decision) {
             Ok(()) => {
                 self.status.clear();
-                self.screen = Screen::Sent(Sent::new(key));
+                let comments = if let Screen::Review(review) = &mut self.screen { std::mem::take(&mut review.comments) } else { vec![] };
+                let text = words.until_then.into();
+                self.screen = Screen::Sent(Sent { key, words, title: words.sent, text, comments, scroll: 0, is_answered: false });
             }
             Err(error) => self.status = clean(&error),
         }
@@ -866,8 +934,7 @@ impl App {
                 vec![("Send", Action::Send), ("Dismiss", Action::Dismiss), ("Back", Action::Back)]
             }
             Screen::Sent(sent) => {
-                let block = Block::bordered().title(format!(" {} ", sent.title));
-                frame.render_widget(Paragraph::new(sent.text.as_str()).wrap(Wrap { trim: false }).block(block), main);
+                sent.draw(frame, main);
                 vec![("Back", Action::Back)]
             }
             Screen::Review(review) => {
@@ -903,6 +970,7 @@ impl App {
         let help = match &self.screen {
             Screen::List { .. } => "↑↓ move · Enter or click open · q quit · ? help",
             Screen::Question(_) => "1-9 pick · type an answer · Enter send · Ctrl-D dismiss · Esc back",
+            Screen::Sent(sent) if sent.is_answered && !sent.comments.is_empty() => "↑↓ or wheel scroll · Esc back",
             Screen::Sent(_) => "Esc back",
             Screen::Review(_) => "click or v + j/k select · c comment · a approve · r request changes · ? help",
         };
@@ -1244,14 +1312,7 @@ impl Review {
             if y >= inner.bottom() {
                 break;
             }
-            let place = match &comment.target {
-                None => "review".to_string(),
-                Some((start, end)) => {
-                    let lines = if start.line == end.line { start.line.to_string() } else { format!("{}-{}", start.line, end.line) };
-                    let side = start.side.map(|s| format!(" ({s})")).unwrap_or_default();
-                    format!("{}:{lines}{side}", clean(&start.path.display()))
-                }
-            };
+            let place = comment.place();
             let rect = Rect::new(inner.x, y, inner.width, 1);
             frame.render_widget(Paragraph::new(format!("{}. {place} — {}", index + 1, comment.text)), rect);
             hits.push((rect, Action::EditComment(index)));
@@ -1356,13 +1417,13 @@ mod tests {
         payloads: Vec<(i128, Object)>,
         decided: Vec<(i128, Value)>,
         refuse: Option<String>,
-        approval: Option<Object>,
+        outcome: Option<Object>,
     }
 
     impl Inbox for Fake {
-        fn approval(&mut self, key: &str) -> Result<Object, String> {
+        fn outcome(&mut self, key: &str) -> Result<Object, String> {
             assert_eq!(key, "key-7");
-            self.approval.clone().ok_or("the service stopped".into())
+            self.outcome.clone().ok_or("the service stopped".into())
         }
         fn items(&mut self) -> Result<Vec<Item>, String> {
             Ok(self.items.clone())
@@ -1402,7 +1463,7 @@ mod tests {
             payloads: vec![(7, payload)],
             decided: Vec::new(),
             refuse: None,
-            approval: Some(object(r#"{"state":"recorded"}"#)),
+            outcome: Some(object(r#"{"state":"recorded"}"#)),
         }
     }
 
@@ -1481,10 +1542,14 @@ mod tests {
         app.refresh(&mut inbox);
         keys(&mut app, &mut inbox, "a");
         confirm(&mut app, &mut inbox);
+        screens(app, inbox, answers)
+    }
+
+    fn screens(mut app: App, mut inbox: Fake, answers: &[Option<&str>]) -> (App, Vec<String>) {
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut screens = vec![render(&mut app, &mut terminal)];
         for answer in answers {
-            inbox.approval = answer.map(object);
+            inbox.outcome = answer.map(object);
             app.refresh(&mut inbox);
             screens.push(render(&mut app, &mut terminal));
         }
@@ -1514,6 +1579,60 @@ mod tests {
             assert!(screens[1].contains("not confirmed") && screens[1].contains("Ask your agent"), "{}", screens[1]);
             assert!(!app.done && !screens[1].contains("Approved"));
         }
+    }
+
+    fn request_changes(answers: &[Option<&str>]) -> (App, Vec<String>) {
+        let mut inbox = diff_inbox();
+        let mut app = app(Some(7));
+        app.refresh(&mut inbox);
+        keys(&mut app, &mut inbox, "C");
+        keys(&mut app, &mut inbox, "Sell mugs instead");
+        app.on_event(key(KeyCode::Enter), &mut inbox);
+        keys(&mut app, &mut inbox, "r");
+        confirm(&mut app, &mut inbox);
+        screens(app, inbox, answers)
+    }
+
+    #[test]
+    fn requested_changes_count_only_when_the_client_recorded_them() {
+        let (app, screens) = request_changes(&[Some(r#"{"state":"waiting"}"#), Some(r#"{"state":"recorded"}"#)]);
+        for waiting in &screens[..2] {
+            assert!(waiting.contains("Request sent") && !waiting.contains("Changes requested"), "{waiting}");
+        }
+        assert!(app.done);
+        assert_eq!(app.status, "Changes requested.");
+    }
+
+    #[test]
+    fn a_request_that_failed_keeps_the_comments_on_the_screen() {
+        let refused = r#"{"state":"refused","reason":"The approval ledger could not be written."}"#;
+        for (answer, title) in [(Some(refused), "Request failed"), (Some("{}"), "not confirmed"), (None, "not confirmed")] {
+            let (mut app, screens) = request_changes(&[answer]);
+            let last = &screens[1];
+            assert!(last.contains(title) && last.contains("Sell mugs instead") && !last.contains("Changes requested"), "{last}");
+            assert!(!app.done, "it waits for the person");
+            app.on_event(key(KeyCode::Esc), &mut diff_inbox());
+            assert!(app.done);
+        }
+    }
+
+    #[test]
+    fn long_kept_comments_scroll_to_their_end() {
+        let words = &REQUEST;
+        let comments = vec![Comment { text: "mug ".repeat(200) + "end", target: None }];
+        let mut sent = Sent { key: "key-7".into(), words, title: words.sent, text: String::new(), comments, scroll: 0, is_answered: false };
+        let mut inbox = diff_inbox();
+        inbox.outcome = None;
+        assert!(!sent.becomes_recorded(&mut inbox));
+        let mut app = app(Some(7));
+        app.screen = Screen::Sent(sent);
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        assert!(!render(&mut app, &mut terminal).contains("end"));
+        for _ in 0..90 {
+            let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: 5, row: 5, modifiers: KeyModifiers::NONE };
+            app.on_event(Event::Mouse(wheel), &mut inbox);
+        }
+        assert!(render(&mut app, &mut terminal).contains("mug end"));
     }
 
     #[test]
@@ -1638,7 +1757,7 @@ mod tests {
             payloads: vec![(2, payload)],
             decided: Vec::new(),
             refuse: None,
-            approval: Some(object(r#"{"state":"recorded"}"#)),
+            outcome: Some(object(r#"{"state":"recorded"}"#)),
         };
         let mut app = app(Some(2));
         app.refresh(&mut inbox);
@@ -1661,7 +1780,7 @@ mod tests {
             payloads: vec![(4, question)],
             decided: Vec::new(),
             refuse: None,
-            approval: Some(object(r#"{"state":"recorded"}"#)),
+            outcome: Some(object(r#"{"state":"recorded"}"#)),
         };
         let mut app = app(None);
         app.refresh(&mut inbox);
