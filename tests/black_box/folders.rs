@@ -20,13 +20,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_person_knows_how_much_a_folder_lists_before_it_is_added", a_person_knows_how_much_a_folder_lists_before_it_is_added),
     ("a_huge_folder_is_not_counted_to_its_end", a_huge_folder_is_not_counted_to_its_end),
     ("a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part", a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part),
+    ("the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page", the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
 const ACTIONS: &[(&str, &str, &str)] = &[("POST", "stop", "{\"folder\": \"HOME/notes\"}"), ("POST", "undo", "{\"folder\": \"HOME/notes\", \"at\": null}"),
     ("POST", "add", "{\"at\": \"handbook\", \"only\": null}"), ("GET", "inside?at=code", ""), ("GET", "count?at=code", "")];
 
-/// An invented home with a shop in it, and a browser that is signed in.
 struct Shop {
     phones: Phones,
     key: String,
@@ -339,6 +339,25 @@ fn a_person_knows_how_much_a_folder_lists_before_it_is_added() {
     assert_eq!(add("shops", json!(null)).json(), json!({"folder": shop.full("shops"), "replaced": true}));
     assert_eq!(shop.list()["documents"].as_array().unwrap().len(), 88);
     assert_eq!(count("shops/web"), json!({"path": "~/shops/web", "cover": "~/shops", "ways": []}));
+}
+
+fn the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page() {
+    let shop = Shop::new("");
+    let tablet = shop.phones.add("tablet");
+    let row = |page: Response| {
+        let text = page.text();
+        let start = text.find("<a data-place=\"documents\"")?;
+        Some(text[start..start + text[start..].find('>')?].contains("data-empty"))
+    };
+    let on_computer = || row(shop.get("/"));
+    let on_phone = || row(shop.phones.call(&tablet, "GET", "/", ""));
+    assert_eq!((on_computer(), on_phone()), (Some(true), None));
+    assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
+    assert_eq!((on_computer(), on_phone()), (Some(false), Some(false)));
+    shop.stop("handbook");
+    assert_eq!((on_computer(), on_phone()), (Some(true), None));
+    write(&shop.saved(), "{");
+    assert_eq!((on_computer(), on_phone()), (Some(false), Some(false)), "a damaged list is not an empty one");
 }
 
 fn a_huge_folder_is_not_counted_to_its_end() {

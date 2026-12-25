@@ -1373,7 +1373,7 @@ function fakeShopPage(hash, isWide = true) {
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
-    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, wantsDocuments: true, documentsShown: 200, documentsList: () => [],
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, wantsDocuments: true, documentsShown: 200, documentsList: () => [],
     documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
@@ -1407,6 +1407,18 @@ test('an attached Markdown file is read once, whatever the answer is, and again 
   assert.deepEqual(await refresh({text: '# Cups'}), address);
   page.context.location.hash = '#shop/2/after.png';
   assert.deepEqual(await refresh({files: []}), ['/api/works/shop/2'], 'another kind of file keeps its own address');
+});
+
+test('a list that was read before a change of the folders does not replace the one after it', async () => {
+  const page = fakeShopPage('#/documents');
+  page.run('refresh = async () => {}; readDocuments(); readDocuments(); readDocuments(true)');
+  const [before, after, ...others] = page.asked;
+  assert.equal(others.length, 0);
+  after.answer({documents: ['after']});
+  await page.settle();
+  before.answer({documents: ['before']});
+  await page.settle();
+  assert.deepEqual(plain(page.context.documents.list), {documents: ['after']});
 });
 
 test('the list of documents is read when it opens, not again and again', async () => {
@@ -1654,7 +1666,7 @@ test('a hidden page asks by the time since the last request, and says that it is
 
 test('an item that opened by itself takes no press at first', () => {
   const nodes = [{}, {}], timers = [];
-  const context = vm.createContext({pageRoute, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
+  const context = vm.createContext({pageRoute, showsFolders: () => false, app: {querySelectorAll: query => query.includes('.question') ? nodes : []}, draw() {}, finish() {}, showSought() {}, drawDiagram() {},
     setTimeout: (run, ms) => timers.push({run, ms}), clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = () => {}; }});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
@@ -2052,6 +2064,22 @@ test('a folder that stopped keeps its place until it is listed again, here or on
   assert.deepEqual(shownAt(5, [notes, code, handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook'], 'before the new list came');
   assert.deepEqual(shownAt(30, [handbook]), ['stopped ~/notes', 'stopped ~/code', '~/handbook']);
   assert.deepEqual(shownAt(40, [code, handbook]), ['stopped ~/notes', '~/code', '~/handbook']);
+});
+
+test('without folders the computer asks for the first one, and a phone does not', () => {
+  const said = page => plain(page.foldersDetail().parts().filter(Boolean).map(textOf)).join(' ');
+  const empty = {sources: [], documents: 0};
+  const open = {place: 'documents'};
+  const page = foldersPage(empty);
+  vm.runInContext('Object.assign(globalThis, {showsFolders})', page);
+  assert.equal(page.showsFolders(open), true);
+  assert.match(said(page), /Which folders hold your documents\?senpai lists their Markdown files here. It never changes them.Add a folder$/);
+  const onPhone = foldersPage({...empty, isPhone: true});
+  vm.runInContext('Object.assign(globalThis, {showsFolders})', onPhone);
+  assert.equal(onPhone.showsFolders(open), false);
+  assert.match(said(onPhone), /No folder yet. Change the folders on your computer.$/);
+  const damaged = foldersPage({...empty, unread: [{file: 'folders.json', why: 'the file is damaged'}]});
+  assert.doesNotMatch(said(damaged), /Which folders|Add a folder/);
 });
 
 test('a person sees how much a folder adds before the press', () => {

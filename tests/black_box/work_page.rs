@@ -648,7 +648,7 @@ fn documents_come_from_the_folders_of_the_config() {
 
 fn without_folders_there_are_no_documents() {
     let page = Page::new();
-    assert!(!get(&page.url).text().contains("data-place=\"documents\""));
+    assert!(get(&page.url).text().contains("data-place=\"documents\" href=\"#/documents\" data-empty>"));
     assert_eq!(page.get("api/documents").json(), json!({"folders": [], "documents": [], "sources": [], "problems": [], "unread": []}));
     let sketch = page.desk.file("sketches/1.md");
     page.desk.ok(&["task", "add", "One"]);

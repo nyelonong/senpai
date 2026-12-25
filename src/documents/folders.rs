@@ -1,6 +1,3 @@
-//! The folders whose documents the page lists: those of the config, with what a
-//! person added and took off on the page.
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -109,8 +106,6 @@ fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<Listed> {
 
 type Folder = DocumentFolder;
 
-/// `edit` gets the folders that a person added, those taken off, and those of
-/// the config, or `None` when the config cannot be read.
 fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Folder]>) -> Outcome<T>) -> Outcome<T> {
     let home = inbox::ensure_home().map_err(|e| e.message())?;
     let lock_path = home.join(LOCK);
@@ -132,7 +127,6 @@ fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Fold
     Ok(done)
 }
 
-/// The place of `folder` in the list of the page, for an undo.
 pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
     change(|added, removed, config| {
         let at = added.iter().position(|known| known == folder);
@@ -163,7 +157,6 @@ pub(super) struct Added {
     pub(super) replaced: bool,
 }
 
-/// All of a folder takes the place of a part of the same folder.
 pub(super) fn add(folder: Folder) -> Outcome<Added> {
     change(|added, removed, config| {
         let config = config.unwrap_or_default();
@@ -182,8 +175,6 @@ pub(super) fn add(folder: Folder) -> Outcome<Added> {
 
 const OUTSIDE_HOME: &str = "The page lists only folders in your home folder. For another one, write its path in config.yaml.";
 
-/// A link can lead out of the home folder, so the page lists no folder behind
-/// one. A folder that is gone is not refused.
 pub(super) fn refuse_outside_home(folder: &Path) -> Outcome<()> {
     let home = home_folder().ok_or(OUTSIDE_HOME)?;
     let below = folder.strip_prefix(&home).map_err(|_| OUTSIDE_HOME)?;

@@ -512,7 +512,7 @@ function documentsList() {
   const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
   return [
     el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
-      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : "No folder yet"),
+      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : PHONE ? "No folder yet. Add one on your computer." : "No folder yet"),
       ...folderNotes(list)),
     ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
     folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),
@@ -1334,7 +1334,7 @@ function listParts(here) {
 }
 
 const isPicked = here => Boolean(here.item || here.task || here.document || here.folders);
-const viewOf = here => (here.folders ? FOLDERS : pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
+const viewOf = here => (showsFolders(here) ? FOLDERS : pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
 const pickOf = here => here.document ? "#/" + documentAddress(here.document) : here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
 
 function opened(here, moved) {
@@ -1452,6 +1452,7 @@ async function readDocuments(hasChanged = false) {
   const isFirstList = !documents;
   wantsDocuments = false;
   documents = {at: Date.now(), list: data, error: answer.status === 200 ? "" : data.error};
+  if (!documents.error) tellMenu(data);
   await refresh();
   if (isFirstList && route().document) reveal(list.querySelector("[aria-current]"));
 }
@@ -1495,7 +1496,7 @@ async function detailOf(open) {
     const data = JSON.parse(body);
     return {body, parts: () => status === 200 ? documentView(data) : [link("back", "#/documents", "‹ Documents"), el("p", "none", data.error)]};
   }
-  if (open.folders) return foldersDetail();
+  if (showsFolders(open)) return foldersDetail();
   if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
   if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
   const task = "works/" + open.work + "/" + open.task;
@@ -1572,7 +1573,8 @@ const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (te
 
 function openJump() {
   if (document.getElementById("jump")) return;
-  const hasDocuments = Boolean(document.querySelector(".rail>[data-place=documents]"));
+  const documentsLink = document.querySelector(".rail>[data-place=documents]");
+  const hasDocuments = Boolean(documentsLink) && !("empty" in documentsLink.dataset);
   const words = el("input");
   words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");
   words.setAttribute("aria-label", "Jump to");
@@ -1586,7 +1588,7 @@ function openJump() {
   let result = null;
   let isAll = false;
   const show = () => {
-    const things = (works ? jumpHits(works, words.value, found, hasDocuments) : []).map(hit => listRow({href: hit.to, title: hit.title, sub: hit.sub}));
+    const things = (works ? jumpHits(works, words.value, found, Boolean(documentsLink)) : []).map(hit => listRow({href: hit.to, title: hit.title, sub: hit.sub}));
     const text = words.value.trim();
     const docs = hasDocuments && [...text].length >= SEARCH_CHARS ? documentPart(text, result, isAll, () => {
       isAll = true;

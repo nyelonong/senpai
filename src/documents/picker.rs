@@ -1,6 +1,3 @@
-//! What a person sees before a folder is added: the folders in the home folder,
-//! and how many documents one of them would list.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{Error, ErrorKind};
@@ -72,7 +69,6 @@ fn why(folder: &Path, error: &Error) -> String {
     }
 }
 
-/// `at` is the path below the home folder, as the page got it.
 fn place(at: &str) -> Outcome<PathBuf> {
     let home = folders::home_folder().ok_or("senpai does not know your home folder.")?;
     let below = Path::new(at);
@@ -136,9 +132,7 @@ impl Count {
         }
     }
 
-    /// The deepest folder where README and CHANGELOG files are more than half
-    /// of all documents.
-    fn copied(&self) -> Option<(PathBuf, usize)> {
+    fn deepest_folder_of_copies(&self) -> Option<(PathBuf, usize)> {
         let mut found = None;
         let mut top = PathBuf::new();
         loop {
@@ -212,7 +206,7 @@ pub(super) fn count(at: String) -> Outcome<Object> {
             let docs = way(Some(DOCS), count.in_docs, count.is_partial).with("isListed", is_listed);
             ways.push(Value::Object(docs.with("places", named.collect::<Vec<_>>()).with("left", count.places.len().saturating_sub(PLACES_NAMED))));
         }
-        let copied = count.copied().map(|(folder, documents)| Value::Object(Object::new().with("folder", &*folder.to_string_lossy()).with("documents", documents)));
+        let copied = count.deepest_folder_of_copies().map(|(folder, documents)| Value::Object(Object::new().with("folder", &*folder.to_string_lossy()).with("documents", documents)));
         ways.push(Value::Object(way(None, count.documents, count.is_partial).with("isListed", false).with("copied", copied.unwrap_or(Value::Null))));
         Ok(answer.with("cover", Value::Null).with("ways", ways))
     })
@@ -264,12 +258,12 @@ mod tests {
         let mut count = Count::default();
         let names = |names: &[&str]| names.iter().map(Into::into).collect::<Vec<_>>();
         count.add(Path::new("web/docs"), &names(&["a.md", "b.md", "README.md"]));
-        assert_eq!(count.copied(), None);
+        assert_eq!(count.deepest_folder_of_copies(), None);
         for at in 0..30 {
             count.add(&Path::new("web/libs").join(at.to_string()), &names(&["README.md", "ChangeLog.md"]));
         }
-        assert_eq!(count.copied(), Some(("web/libs".into(), 60)));
+        assert_eq!(count.deepest_folder_of_copies(), Some(("web/libs".into(), 60)));
         count.add(Path::new("till"), &vec!["a.md".into(); 70]);
-        assert_eq!(count.copied(), None, "they are not the most any more");
+        assert_eq!(count.deepest_folder_of_copies(), None, "they are not the most any more");
     }
 }

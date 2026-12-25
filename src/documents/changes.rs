@@ -1,6 +1,5 @@
-//! What a person sees and changes about the folders on the page. Only a browser
-//! that is signed in at this computer reaches this, as with a phone that is
-//! disconnected.
+//! A new folder widens what each phone can read, so only a browser that is
+//! signed in at this computer may reach this module.
 
 use super::{folders, picker};
 use crate::config::{parse_folder, DocumentFolder};

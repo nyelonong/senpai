@@ -93,20 +93,25 @@ impl Visitor {
     }
 }
 
-pub(crate) fn menu(base: &str) -> String {
+pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
+    let until_there_are_folders = " data-empty";
     format!(
         "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
-        if documents::has_page() { link("documents", "/documents", "Documents", "") } else { String::new() },
+        match (documents::has_folders(), visitor) {
+            (true, _) => link("documents", "/documents", "Documents", ""),
+            (false, Visitor::Computer) => link("documents", "/documents", "Documents", until_there_are_folders),
+            (false, Visitor::Phone { .. }) => String::new(),
+        },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }
 
-fn review_menu() -> String {
-    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/"))
+fn review_menu(visitor: Visitor) -> String {
+    format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/", visitor))
 }
 
 /// A bundled font by file name, for other pages served by senpai.
@@ -1178,7 +1183,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
             Some("page") => {
                 let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, has_menu.then(review_menu).as_deref())).into_bytes();
+                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);

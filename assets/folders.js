@@ -1,10 +1,18 @@
 const FOLDERS = "#/folders";
 const many = (number, name) => number.toLocaleString("en-US") + " " + name + (number === 1 ? "" : "s");
 
+const hasFolders = ({sources, unread}) => sources.length + unread.length > 0;
+const showsFolders = open => Boolean(open.folders) || open.place === "documents" && !open.document && !PHONE && Boolean(documents) && !documents.error && !hasFolders(documents.list);
+
+function tellMenu(list) {
+  document.querySelector(".rail>[data-place=documents]")?.toggleAttribute("data-empty", !hasFolders(list));
+}
+
 function foldersButton() {
   const open = button("Folders", () => { location.hash = FOLDERS; });
   open.dataset.key = "folders";
   if (route().folders) open.setAttribute("aria-current", "page");
+  if (!hasFolders(documents.list)) open.className = "narrow";
   return open;
 }
 
@@ -133,13 +141,19 @@ function addButton(className) {
   return node;
 }
 
+function firstFolderView() {
+  return el("section", "question first", heading("Which folders hold your documents?"),
+    el("p", "lead", "senpai lists their Markdown files here. It never changes them."), addButton("open"));
+}
+
 function foldersView(list) {
   const {documents: all, sources, unread} = list;
   const isChanging = canChange(list);
   const rows = folderRows(sources);
+  if (isChanging && !rows.length && !unread.length) return [link("back", "#/documents", "‹ Documents"), firstFolderView()];
   return [
     link("back", "#/documents", "‹ Documents"), changeNotice(), ...unread.map(unreadNotice),
-    el("div", "head", el("div", "top keeps", heading("Folders"), isChanging ? addButton("primary") : null), el("p", "", many(all.length, "document") + ". ", ...whoReads(all.length))),
+    el("div", "head", el("div", "top keeps", heading("Folders"), isChanging ? addButton("primary") : null), el("p", "", (rows.length ? many(all.length, "document") : "No folder yet") + ". ", ...whoReads(all.length))),
     rows.length ? el("table", "programs folders",
       el("thead", "", el("tr", "", headCell(["Folder", null]), headCell(["What it lists", null, "wide"]), PHONE ? null : headCell(["Added in", null, "wide"]), headCell(["Documents", null, "number"]), isChanging ? headCell(["", null]) : null)),
       el("tbody", "", ...rows.map((source, index) => folderRow(source, index, isChanging)))) : null,

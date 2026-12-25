@@ -27,11 +27,11 @@ pub(crate) use search::search;
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
 const TITLE_BYTES: u64 = 4096;
-const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or the config does not list its folder.";
+const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or its folder is not in the list.";
 
 static FOUND: Mutex<Vec<(DocumentFolder, Instant, Vec<PathBuf>)>> = Mutex::new(Vec::new());
 
-pub(crate) fn has_page() -> bool {
+pub(crate) fn has_folders() -> bool {
     let folders = folders::read();
     !folders.listed.is_empty() || !folders.unread.is_empty()
 }
@@ -156,7 +156,6 @@ fn walk(base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) 
     Ok(())
 }
 
-/// `short` stands in the table of the folders, and `text` says it on its own.
 struct Problem {
     short: String,
     text: String,
@@ -243,7 +242,6 @@ struct Listed {
     home: PathBuf,
 }
 
-/// One folder of the list, and what is in it.
 struct Source {
     listed: ListedFolder,
     documents: usize,
@@ -277,7 +275,6 @@ fn from_home(path: &Path) -> String {
     }
 }
 
-/// Whether the list of everything in `base` holds the documents of `folder` too.
 fn covers(base: &Path, folder: &Path) -> bool {
     let Ok(below) = folder.strip_prefix(base) else { return false };
     if below.iter().any(is_skipped) || !fs::canonicalize(base).is_ok_and(|base| fs::canonicalize(folder).is_ok_and(|real| real == base.join(below))) {
