@@ -441,6 +441,8 @@ senpai task list
 - A status is `todo`, `doing`, `waiting`, `blocked`, `later` or `done`. `waiting`
   needs `--waits`: a name, `me` for the person who reads the page, or `task 2`.
   `blocked` needs `--note` with the reason. A new status drops the old reason.
+- A name of more than 45 characters is saved with a warning on stderr, because the page lists each
+  task on one line.
 - The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
   `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
   `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
