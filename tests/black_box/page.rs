@@ -1932,7 +1932,7 @@ fn every_helper_the_page_needs_is_defined() {
         "sendDecision", "render", "renderFiles", "renderDiff", "makeRow",
         "visibleFiles", "renderDocument", "renderBlock", "renderOutline",
         "trackOutline", "jumpToRange", "onDocumentPress", "onRowPress",
-        "paintSelection", "markThreadedRows", "markDocumentThreadedRows",
+        "paintSelection", "markThreadedRows", "lineAnchor",
         "selectionTarget", "showComposer", "hideComposer", "refreshThreads",
         "saveComment", "openDialog", "closeDialog", "approve", "confirmApprove",
         "requestChanges", "cancelReview", "jumpToThread",

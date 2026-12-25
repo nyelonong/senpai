@@ -11,6 +11,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_browser_that_is_not_signed_in_sees_no_work", a_browser_that_is_not_signed_in_sees_no_work),
     ("a_sign_in_link_works_once", a_sign_in_link_works_once),
     ("a_review_has_the_menu_only_at_the_fixed_address", a_review_has_the_menu_only_at_the_fixed_address),
+    ("a_review_that_ended_answers_without_a_key", a_review_that_ended_answers_without_a_key),
     ("a_sign_in_survives_a_restart", a_sign_in_survives_a_restart),
     ("the_sign_in_counts_only_at_the_fixed_address", the_sign_in_counts_only_at_the_fixed_address),
     ("an_answer_needs_the_key", an_answer_needs_the_key),
@@ -231,6 +232,24 @@ fn a_review_has_the_menu_only_at_the_fixed_address() {
     assert!(elsewhere.contains("id=\"approve\"") && !elsewhere.contains(menu), "the links work only at the fixed address");
     review.kill().unwrap();
     review.wait().unwrap();
+}
+
+fn a_review_that_ended_answers_without_a_key() {
+    let service = ActivatedService::new();
+    let key = service.sign_in();
+    let note = service.desk.home().join("plan.md");
+    std::fs::write(&note, "# Plan\n").unwrap();
+    let review = spawn(service.desk.command(&["review-doc", "--criterion", "approve the plan", "--doc"]).arg(&note).env(INBOX_ENV, "1").env(REVIEWER_ENV, "html"));
+    let path = wait_for(10.0, "the review", || {
+        service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    let approve = || service.call("POST", &service.host(), &format!("{path}api/doc-decision"), None, &[], r#"{"decision":"approve","annotations":[]}"#);
+    assert_eq!(approve().status, 204);
+    assert_eq!(service.get(&format!("{path}api/outcome"), None).json(), json!({"state": "recorded"}));
+    assert_eq!(finish(review, 15).code, EXIT_OK);
+    let late = approve();
+    assert!(late.status == 409 && late.text().contains("no longer waiting"), "{} {}", late.status, late.text());
+    assert_eq!(service.get("/wrong/api/outcome", None).json(), json!({"state": "unknown"}));
 }
 
 fn a_sign_in_survives_a_restart() {

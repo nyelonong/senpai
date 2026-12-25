@@ -160,12 +160,14 @@ impl Entry {
     }
 }
 
+pub(crate) const CANNOT_APPEND: &str = "unable to append to the approval ledger";
+
 pub fn append_entry(path: &[u8], entry: &Value) -> Result<()> {
     let mut payload = json::dumps(entry, json::SORTED);
     payload.push('\n');
     let display = PyStr::decode_surrogateescape(path).display();
     let fail = |e: std::io::Error| {
-        Error::Other(format!("unable to append to the approval ledger {display}: {}", os_error(&e, Some(path))))
+        Error::Other(format!("{CANNOT_APPEND} {display}: {}", os_error(&e, Some(path))))
     };
     let mut file = fs::OpenOptions::new()
         .append(true)

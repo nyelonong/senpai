@@ -14,6 +14,7 @@ pub(crate) const MAX_TEXT: usize = 20_000;
 const MAX_QUESTIONS: usize = 200;
 /// A page that went away keeps its thread until the request ends.
 const HOLD: Duration = Duration::from_secs(300);
+const KEPT_ENDS: usize = 50;
 
 pub(crate) type Refusal = (u16, String);
 
@@ -65,6 +66,25 @@ pub(crate) enum Heard {
     Ended,
     /// The command that waited is gone, or its question is delivered.
     Nothing,
+}
+
+/// How the last reviews ended. A page that did not wait at that moment asks later.
+#[derive(Default)]
+pub(crate) struct Ends(Mutex<Vec<(String, PyStr)>>);
+
+impl Ends {
+    pub(crate) fn add(&self, token: &str, talk: &Talk) {
+        let Some(how) = talk.lock().end.clone() else { return };
+        let mut ends = self.0.lock().expect("ends");
+        ends.push((token.into(), how));
+        let old = ends.len().saturating_sub(KEPT_ENDS);
+        ends.drain(..old);
+    }
+
+    pub(crate) fn of(&self, token: &str) -> Option<Object> {
+        let ends = self.0.lock().expect("ends");
+        ends.iter().find(|(own, _)| constant_time_eq(own, token)).map(|(_, how)| Object::new().with("ended", how))
+    }
 }
 
 fn text_of(value: &Value, key: &str) -> Option<PyStr> {

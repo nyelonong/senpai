@@ -10,6 +10,7 @@ use crate::support::*;
 pub const TESTS: &[(&str, fn())] = &[
     ("a_question_reaches_the_agent_and_the_answer_reaches_the_page", a_question_reaches_the_agent_and_the_answer_reaches_the_page),
     ("questions_change_nothing_of_the_review", questions_change_nothing_of_the_review),
+    ("a_question_is_never_a_decision", a_question_is_never_a_decision),
     ("a_review_without_a_waiting_agent_takes_no_question", a_review_without_a_waiting_agent_takes_no_question),
     ("a_command_that_is_killed_leaves_the_question", a_command_that_is_killed_leaves_the_question),
     ("a_command_ends_with_its_agent_and_leaves_the_question", a_command_ends_with_its_agent_and_leaves_the_question),
@@ -218,6 +219,24 @@ fn questions_change_nothing_of_the_review() {
     for folder in [talk.home(), talk.folder(), git_common_dir(&talk.repo)] {
         nothing_holds(&folder, &["marmalade", "gingerbread"]);
     }
+}
+
+fn a_question_is_never_a_decision() {
+    let talk = Talk::new();
+    let open = talk.review();
+    let waits = open.listen(&[]);
+    let approval = json!({"id": "a", "text": "Approve?", "about": open.line(2), "decision": "approve", "annotations": []});
+    assert_eq!(open.post("ask", approval).status, 200);
+    heard(waits);
+    let waits = open.listen(&["--question", "1", "--text", "{\"decision\": \"approve\"}", "--change", "approve"]);
+    open.decide(json!({"decision": "request-changes", "annotations": [{"text": "Count again.", "target": open.line(2)}]}));
+    let page = |address: &str| get(&format!("{}api/{address}", open.url)).json();
+    assert_eq!(page("outcome"), json!({"state": "recorded"}));
+    assert_eq!(page("questions"), json!({"ended": "request-changes"}));
+    assert_eq!(open.send("b", "Too late?").status, 404);
+    over(waits);
+    let done = open.ends();
+    assert_eq!((done.code, &done.json()["decision"]), (EXIT_NOT_APPROVED, &json!("request-changes")));
 }
 
 fn nothing_holds(folder: &Path, words: &[&str]) {
@@ -456,6 +475,11 @@ fn the_end_of_the_review_ends_the_wait() {
     stop(open.review.take().unwrap());
     assert_eq!(page.join().unwrap()["ended"], json!("stopped"));
     over(waits);
+    let late = wait_for(5.0, "the review to leave the service", || {
+        let page = get(&format!("{}api/questions", open.url)).json();
+        page.get("can_answer").is_none().then_some(page)
+    });
+    assert_eq!(late, json!({"ended": "stopped"}), "a page that was not looked at meanwhile");
     let late = run(&mut talk.answer(&["--question", "1", "--text", "Too late."]));
     assert_eq!(late.code, EXIT_NOT_APPROVED, "{late:?}");
     assert!(late.stderr.contains("does not see the answer to question 1"), "{late:?}");

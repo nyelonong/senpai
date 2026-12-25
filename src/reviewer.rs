@@ -206,6 +206,10 @@ pub fn wait(ready: Option<&UnixStream>, most: Option<Duration>) -> Woken {
     if streams[0].revents != 0 { Woken::Ready } else { Woken::Interrupted }
 }
 
+pub(crate) fn client_pid() -> Option<libc::pid_t> {
+    std::env::var(CLIENT_ENV).ok().and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0)
+}
+
 pub struct Starter {
     parent: libc::pid_t,
     /// Set by the client, which can die before this process asks for its parent.
@@ -218,9 +222,8 @@ impl Starter {
     pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 
     pub fn find() -> Self {
-        let client = std::env::var(CLIENT_ENV).ok().and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0);
         // SAFETY: getppid has no preconditions.
-        Starter { parent: unsafe { libc::getppid() }, client }
+        Starter { parent: unsafe { libc::getppid() }, client: client_pid() }
     }
 
     pub fn parent(&self) -> libc::pid_t {
@@ -405,6 +408,8 @@ pub fn watch(
     Ok(Finished { status, output, diagnostics })
 }
 
+pub(crate) const INTERRUPTION: &str = "the review was interrupted; no approval was returned";
+
 /// Runs the reviewer in its own session, relays its stderr live, and kills
 /// its whole process group when it ends, so nothing it started outlives it.
 pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> Result<()>) -> Result<Vec<u8>> {
@@ -431,16 +436,15 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
         None => command.env_remove(ANSWER_KEY_FILE_ENV),
     };
     let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
-    let interruption = "the review was interrupted; no approval was returned";
     if interrupted() {
-        return Err(Error::Launcher(interruption.into()));
+        return Err(Error::Launcher(INTERRUPTION.into()));
     }
     let child = start(&mut command).map_err(|e| {
         Error::Launcher(format!("unable to run the reviewer: {}", os_error(&e, Some(command_line[0].as_bytes()))))
     })?;
     let Finished { status, output, diagnostics } =
         watch(child, launch.timeout, |pid| started(pid, &command_line)).map_err(|ended| match ended {
-            Ended::Interrupted => Error::Launcher(interruption.into()),
+            Ended::Interrupted => Error::Launcher(INTERRUPTION.into()),
             Ended::TimedOut => Error::Launcher(launch.timed_out.into()),
             Ended::Failed(error) => error,
         })?;

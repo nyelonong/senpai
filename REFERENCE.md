@@ -534,6 +534,13 @@ in a folded state opens that state, and a row that you opened stays open while t
 it opens in the same tab, and you are back at **For you** after the decision. At an address with a token
 it opens in a new tab.
 
+The page says **Approved** only after the command of your agent has checked once more that nothing
+changed and has recorded the approval. **Changes requested** also waits for that record, but it still
+counts when the code changed. When the command fails, the page stays open and says **Not approved** or
+**Request failed**, with the reason. When no answer comes within 30 seconds, it says that your decision
+is not confirmed. In both cases your comments stay on the page, with **Copy comments**. The page of a
+review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decision.
+
 | Key | What it does |
 | --- | --- |
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
@@ -837,7 +844,8 @@ and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
 click a line or drag across lines to select them, click **Comment**, then
 **Approve** or **Request changes**. Every decision asks
 for confirmation first. `senpai tui --item ID` opens one item and exits once it
-is decided, here or in the browser. Press `?` for all keys.
+is decided, here or in the browser. When a decision is not recorded or not confirmed, it stays open,
+says why and shows your comments. Press `?` for all keys.
 
 - **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows **For you**); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
 - **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.
