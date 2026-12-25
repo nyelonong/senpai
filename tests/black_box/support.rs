@@ -45,6 +45,7 @@ pub const HOME_ENV: &str = "SENPAI_HOME";
 pub const SERVE_IDLE_ENV: &str = "SENPAI_SERVE_IDLE";
 pub const SURFACE_ENV: &str = "SENPAI_SURFACE";
 pub const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
+pub const TAILSCALE_ENV: &str = "SENPAI_TAILSCALE";
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 pub const REX_ENV: [&str; 2] = ["REX_SESSION", "REX_BLOCK"];
 pub const TERN_ENV: &str = "TERN_PANE";
@@ -75,6 +76,7 @@ pub fn isolate(command: &mut Command) -> &mut Command {
         command.env_remove(name);
     }
     command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(NO_BROWSER_ENV, "1").env(CONFIG_ENV, "/dev/null");
+    command.env(TAILSCALE_ENV, "none");
     command.env(DOCKER_ENV, "unix:///nonexistent/docker.sock");
     for (name, value) in GIT_ENV {
         command.env(name, value);

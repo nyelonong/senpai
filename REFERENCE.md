@@ -477,6 +477,8 @@ of a small screen:
   that wait for you, then the agents that run. On a wide screen the first one is open.
 - **Works** lists every work. A work shows its tasks by state, and a task shows its sketch and files.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
+- **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
+  fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
   its sketch.
 
@@ -705,6 +707,26 @@ Tailscale.
   needs the code.
 - The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
   senpai shows such a page, but refuses its actions and new phones.
+
+#### The phones that have access
+
+**Phones** on the page shows each phone, what it can do, when it was added and when it was last used. A
+phone that was added in the last 24 hours is **New**. A phone sees the same list.
+
+| What it shows | Where it comes from |
+| --- | --- |
+| iPhone, iPad or Android, and the browser | What the browser says. An icon on the Home Screen of an iPhone does not say its browser, and an iPad says that it is a Mac |
+| Name of the device, iOS or Android, account | `tailscale status --json`, for the address that Tailscale gives with each request |
+| Model | The name of the device in Tailscale, such as `iphone-15-plus`. Tailscale has no other field for it, so the model is not known when the name does not hold it, and wrong when somebody changed the name |
+
+- This is only to look at. No access depends on it.
+- The page runs `tailscale status --json` only while somebody looks at **Phones**, at most every 30
+  seconds, and ends it after 5 seconds. When Tailscale does not answer, the list still opens.
+- The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
+  `SENPAI_TAILSCALE` names another program for this, or `none`.
+- **In use now** means a request in the last minute. The exact time is only in memory. The file
+  `phones-seen` gets the time, the address and the browser of a phone at most once a day, so after a
+  restart of the service the page shows only the day. A removal deletes the entry of the phone.
 
 ## Tern
 

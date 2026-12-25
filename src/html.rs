@@ -94,8 +94,10 @@ impl Visitor {
 
 pub(crate) fn menu(base: &str) -> String {
     let link = |place: &str, hash: &str, name: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"><span>{name}</span></a>");
+    // Only the data of the page tells whether there are phones.
+    let phones = link("phones", "/phones", "Phones").replacen('>', " hidden>", 1);
     format!(
-        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}<div id=\"rail-works\"></div></nav>",
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{phones}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you"),
         link("running", "/running", "Running"),
     )
@@ -1000,6 +1002,10 @@ pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
 
 pub(crate) fn respond(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str) {
     respond_with_policy(request, status, body, content_type, CONTENT_SECURITY_POLICY);
+}
+
+pub(crate) fn respond_json(request: tiny_http::Request, value: Object) {
+    respond(request, 200, json::dumps(&Value::Object(value), json::COMPACT).into_bytes(), "application/json; charset=utf-8");
 }
 
 pub(crate) fn respond_with_cookie(request: tiny_http::Request, cookie: &str) {

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::json::Object;
 use crate::pystr::PyStr;
-use crate::{diag, html, inbox, os, phone};
+use crate::{diag, html, inbox, os, phone, phone_page};
 
 const PORT_FILE: &str = "address";
 const LOGIN_FILE: &str = "login";
@@ -293,7 +293,7 @@ impl Agent {
         let exe = std::env::current_exe().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
         let utf8 = |path: &Path| path.to_str().map(xml).ok_or_else(|| other(format!("the path is not UTF-8: {}", path.display())));
         let mut environment = String::new();
-        for name in [inbox::HOME_ENV, inbox::IDLE_ENV] {
+        for name in [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV] {
             if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
                 environment.push_str(&format!("<key>{name}</key><string>{}</string>", xml(&value)));
             }

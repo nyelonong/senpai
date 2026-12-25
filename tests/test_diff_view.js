@@ -1602,3 +1602,10 @@ test('a review reports itself only while its rail has room', async () => {
   wide.leave();
   assert.deepEqual(wide.asked, ['/api/closed']);
 });
+
+test('the phones have a place of their own only when phones are set up', () => {
+  assert.deepEqual(pageRoute('#/phones'), {place: 'phones'});
+  const to = data => jumpHits(data, 'phones').map(hit => hit.to);
+  assert.deepEqual(to(shopData), []);
+  assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
+});
