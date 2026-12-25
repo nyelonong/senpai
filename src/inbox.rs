@@ -1812,6 +1812,11 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             html::respond_json(request, documents::list(visitor, stopped));
         }
         (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
+        (tiny_http::Method::Get, ["api", "links", path @ ..]) => {
+            let query = html::split_target(request.url()).1;
+            work_page::reply_text(request, documents::find_links(path, &query));
+        }
+        (tiny_http::Method::Get, ["api", "images", path @ ..]) => documents::serve_image(request, path),
         (tiny_http::Method::Get, ["api", "search"]) => {
             let words = html::query_value(&html::split_target(request.url()).1, "q").unwrap_or_default();
             html::respond_json(request, documents::search(&words, visitor));

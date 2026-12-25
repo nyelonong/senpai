@@ -9,7 +9,7 @@ function decoded(text) {
 }
 
 function pageRoute(hash) {
-  const text = hash.replace(/^#/, "");
+  const [text, heading] = hash.replace(/^#/, "").split("#");
   if (!text.startsWith("/")) {
     const [work, task, file] = text.split("/");
     if (file) return {place: "work", work, task, file: decoded(file)};
@@ -19,7 +19,7 @@ function pageRoute(hash) {
   const place = places["/" + name] || "you";
   const document = text.split("/").slice(2).filter(Boolean).map(name => "/" + decoded(name)).join("");
   if (name === "folders") return {place, folders: true};
-  if (place === "documents" && document) return {place, document};
+  if (place === "documents" && document) return heading ? {place, document, heading: decoded(heading)} : {place, document};
   if (name === "item") return {place, item: first};
   return name === "you" && second ? {place, work: first, task: second} : {place};
 }

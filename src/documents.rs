@@ -5,7 +5,7 @@ use std::io::{Error, ErrorKind, Read};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -18,10 +18,14 @@ use crate::{keys, os};
 
 mod changes;
 mod folders;
+mod images;
+mod links;
 mod picker;
 mod search;
 pub(crate) use changes::{serve_change, serve_look};
 use folders::{Folders, Listed as ListedFolder, Unread};
+pub(crate) use images::serve as serve_image;
+pub(crate) use links::find as find_links;
 pub(crate) use search::search;
 
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
@@ -42,11 +46,14 @@ fn is_skipped(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b".") || SKIPPED.iter().any(|skipped| name == *skipped)
 }
 
-fn home_of(folders: &[ListedFolder], path: &Path) -> Option<PathBuf> {
-    if is_skipped(path.file_name()?) {
-        return None;
-    }
-    folders.iter().filter(|listed| listed.refuse_way_out_of_home().is_ok()).find_map(|listed| home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path))
+fn homes_with<'a>(folders: &'a [ListedFolder], path: &'a Path) -> impl Iterator<Item = (PathBuf, &'a Path)> {
+    let is_shown = path.file_name().is_some_and(|name| !is_skipped(name));
+    let open = folders.iter().filter(move |listed| is_shown && listed.refuse_way_out_of_home().is_ok());
+    open.filter_map(|listed| Some((home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path)?, listed.folder.below.as_path())))
+}
+
+fn is_listed_as_written(folders: &[ListedFolder], path: &Path) -> bool {
+    homes_with(folders, path).next().is_some() || folders.iter().any(|listed| home_in(listed.folder.base.clone(), &listed.folder.below, path).is_some())
 }
 
 fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
@@ -101,14 +108,44 @@ fn open_real(path: &Path) -> Option<(fs::File, fs::Metadata)> {
     (about.is_file() && path_of(&file).as_deref() == Some(path)).then_some((file, about))
 }
 
-pub(crate) fn read(parts: &[&str], visitor: Visitor) -> Result<Object, Refusal> {
-    let folders = folders::read();
+struct Opened {
+    file: fs::File,
+    about: fs::Metadata,
+    home: PathBuf,
+    path: PathBuf,
+}
+
+fn without_ways_up(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    plain
+}
+
+fn open_listed(folders: &Folders, asked: &Path, is_kind: fn(&str) -> bool) -> Option<Opened> {
+    let plain = without_ways_up(asked);
+    if !is_listed_as_written(&folders.listed, &plain) {
+        return None;
+    }
+    let path = fs::canonicalize(plain).ok().filter(|path| path.to_str().is_some_and(is_kind))?;
+    let (home, _) = homes_with(&folders.listed, &path).next()?;
+    let (file, about) = open_real(&path)?;
+    Some(Opened { file, about, home, path })
+}
+
+fn open_address(folders: &Folders, parts: &[&str], is_kind: fn(&str) -> bool) -> Result<Opened, Refusal> {
     let asked: String = parts.iter().map(|part| format!("/{}", html::percent_decode(part))).collect();
-    let found = fs::canonicalize(asked).ok().filter(|path| path.to_str().is_some_and(is_markdown)).and_then(|path| {
-        let home = home_of(&folders.listed, &path)?;
-        Some((open_real(&path)?.0, home, path))
-    });
-    let (file, home, path) = found.ok_or_else(|| folders.unread.first().map_or((404, NOT_HERE.to_string()), |unread| (500, unread.text())))?;
+    let refusal = || folders.unread.first().map_or((404, NOT_HERE.to_string()), |unread| (500, unread.text()));
+    open_listed(folders, Path::new(&asked), is_kind).ok_or_else(refusal)
+}
+
+pub(crate) fn read(parts: &[&str], visitor: Visitor) -> Result<Object, Refusal> {
+    let Opened { file, home, path, .. } = open_address(&folders::read(), parts, is_markdown)?;
     let name = path.strip_prefix(&home).unwrap_or(&path).to_string_lossy();
     Ok(read_text(file, &path, visitor)?.with("folder", last_names(&home, 1)).with("name", &*name))
 }
@@ -116,7 +153,7 @@ pub(crate) fn read(parts: &[&str], visitor: Visitor) -> Result<Object, Refusal> 
 #[derive(Default)]
 struct Seen {
     folders: Vec<OsString>,
-    documents: Vec<OsString>,
+    files: Vec<OsString>,
     is_worktree: bool,
 }
 
@@ -124,7 +161,7 @@ fn is_linked_worktree(git: &Path) -> bool {
     fs::read_to_string(git).is_ok_and(|link| link.contains("/worktrees/"))
 }
 
-fn look_in(folder: &Path, until: Option<Instant>) -> std::io::Result<Seen> {
+fn look_in(folder: &Path, until: Option<Instant>, is_kind: fn(&str) -> bool) -> std::io::Result<Seen> {
     let mut seen = Seen::default();
     for entry in fs::read_dir(folder)?.flatten() {
         if until.is_some_and(|until| Instant::now() > until) {
@@ -135,17 +172,21 @@ fn look_in(folder: &Path, until: Option<Instant>) -> std::io::Result<Seen> {
             seen.folders.push(name);
         } else if kind.is_file() && name == ".git" {
             seen.is_worktree = is_linked_worktree(&entry.path());
-        } else if kind.is_file() && !is_skipped(&name) && name.to_str().is_some_and(is_markdown) {
-            seen.documents.push(name);
+        } else if kind.is_file() && !is_skipped(&name) && name.to_str().is_some_and(is_kind) {
+            seen.files.push(name);
         }
     }
     Ok(seen)
 }
 
-fn walk(base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
+fn walk(base: &Path, until: Option<Instant>, each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
+    walk_for(is_markdown, base, until, each)
+}
+
+fn walk_for(is_kind: fn(&str) -> bool, base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
     let mut next = vec![base.to_path_buf()];
     while let Some(folder) = next.pop() {
-        let seen = match look_in(&folder, until) {
+        let seen = match look_in(&folder, until, is_kind) {
             Err(error) if folder == base || error.kind() == ErrorKind::TimedOut => return Err(error),
             Err(_) => continue,
             Ok(seen) if seen.is_worktree && folder != base => continue,
@@ -197,7 +238,7 @@ impl Place {
     fn documents(&self, until: Option<Instant>) -> (Vec<PathBuf>, Option<Error>) {
         let mut documents = Vec::new();
         let walked = walk(&self.top, until, |folder, seen| {
-            documents.extend(seen.documents.iter().map(|name| folder.join(name)));
+            documents.extend(seen.files.iter().map(|name| folder.join(name)));
             ControlFlow::Continue(())
         });
         let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && self.home != self.top;

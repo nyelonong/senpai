@@ -22,7 +22,9 @@ const STATE: &str = include_str!("../assets/work-state.js");
 const STATE_LOOK: &str = include_str!("../assets/work-state.css");
 const FOLDERS: &str = include_str!("../assets/folders.js");
 const FOLDERS_LOOK: &str = include_str!("../assets/folders.css");
-const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const LINKS: &str = include_str!("../assets/links.js");
+const LINKS_LOOK: &str = include_str!("../assets/links.css");
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
 const UNKNOWN_KIND: &str = "application/octet-stream";
 /// Agents write these files. The sandbox gives each an origin of its own, and
@@ -39,7 +41,7 @@ pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: 
         html::Visitor::Computer => (ADD_PHONE, ADD_PHONE_STYLE),
         html::Visitor::Phone => ("", ""),
     };
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_ADD_PHONE_STYLE__\n", add_phone_style).replace("__SENPAI_ADD_PHONE__\n", add_phone).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_STATE__", STATE).replace("__SENPAI_STATE_LOOK__", STATE_LOOK).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_ADD_PHONE_STYLE__\n", add_phone_style).replace("__SENPAI_ADD_PHONE__\n", add_phone).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_STATE__", STATE).replace("__SENPAI_STATE_LOOK__", STATE_LOOK).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LINKS__", LINKS).replace("__SENPAI_LINKS_LOOK__", LINKS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }

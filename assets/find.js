@@ -100,14 +100,18 @@ function showSought(open, root) {
   if (!article || (!sought.isNew && article === sought.article)) return;
   const first = markWords(article, sought.words);
   if (sought.isNew) {
-    followed = first;
     first?.closest("details")?.setAttribute("open", "");
-    scrollBackToSought();
+    follow(first, "center");
   }
   Object.assign(sought, {isNew: false, article});
 }
 
-const scrollBackToSought = () => { if (followed?.isConnected) followed.scrollIntoView({block: "center"}); };
+function follow(node, block) {
+  followed = {node, block};
+  scrollBackToSought();
+}
+
+const scrollBackToSought = () => { if (followed?.node?.isConnected) followed.node.scrollIntoView({block: followed.block}); };
 const stopScrollingBack = () => { followed = null; };
 
 if (typeof module !== "undefined" && module.exports) module.exports = {searcher, splitAroundWords, hitsNote};

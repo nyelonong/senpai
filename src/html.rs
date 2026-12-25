@@ -1060,6 +1060,11 @@ fn respond_empty(request: tiny_http::Request, status: u16, header: (&str, &str))
 }
 
 pub(crate) fn respond_with_policy(request: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str, policy: &str) {
+    let length = body.len();
+    respond_from(request, status, std::io::Cursor::new(body), length, content_type, policy);
+}
+
+pub(crate) fn respond_from(request: tiny_http::Request, status: u16, body: impl Read, length: usize, content_type: &str, policy: &str) {
     let mut headers = vec![
         ("Content-Security-Policy", policy),
         ("X-Content-Type-Options", "nosniff"),
@@ -1070,7 +1075,7 @@ pub(crate) fn respond_with_policy(request: tiny_http::Request, status: u16, body
     if status != 204 {
         headers.push(("Content-Type", content_type));
     }
-    let mut response = tiny_http::Response::from_data(body).with_status_code(status);
+    let mut response = tiny_http::Response::new(status.into(), Vec::new(), body, Some(length), None);
     for (name, value) in headers {
         if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
             response.add_header(header);

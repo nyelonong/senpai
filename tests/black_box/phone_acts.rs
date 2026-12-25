@@ -152,7 +152,8 @@ fn a_strange_phone_gets_no_data_from_any_address() {
     let mut phones = Phones::new();
     let desk = &phones.service.desk;
     let notes = desk.tmp.path().join("notes");
-    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n");
+    write(&notes.join("shelf.md"), "# Blue shelf\n\nIt holds cups.\n\n![[cups.png]]\n");
+    std::fs::write(notes.join("cups.png"), b"\x89PNG\r\n\x1a\nBlue shelf").unwrap();
     desk.configure(&format!("folders: [\"{}\"]\n", notes.display()));
     phones.service.stop();
     phones.service.start();
@@ -167,6 +168,9 @@ fn a_strange_phone_gets_no_data_from_any_address() {
     let token_of = |path: &str| path.split('/').nth(1).unwrap().to_string();
     let search = "/api/search?q=cups";
     assert!(phones.get(&kept, search).text().contains("Blue shelf") && phones.get("", &file).text().contains("Sell cups."));
+    let image = format!("/api/images{}/cups.png", notes.display());
+    let links = format!("/api/links{}/shelf.md?note=cups.png", notes.display());
+    assert!(phones.get(&lost, &image).text().contains("Blue shelf") && phones.get(&lost, &links).text().contains("\"isImage\":true"));
     assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
 
     let names = |variable: &str| match variable {
@@ -180,16 +184,16 @@ fn a_strange_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/phones/turn-on", "/api/phones/open", "/api/phones/cancel", "/api/phones/allow", "/api/phones/refuse", "/phone/ask", "/phone/ask/wait", "/phone/ask/stop", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/cups/api/questions", "/api/questions", "/api/ask", "/api/take-back", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/links/cups", "/api/images/cups", "/api/phones", "/api/phones/turn-on", "/api/phones/open", "/api/phones/cancel", "/api/phones/allow", "/api/phones/refuse", "/phone/ask", "/phone/ask/wait", "/phone/ask/stop", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/cups/api/questions", "/api/questions", "/api/ask", "/api/take-back", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();
     found.dedup();
     let starts = ["".to_string(), "/inbox".into(), format!("/{}", token_of(&path)), format!("/{}", token_of(&file)), "/no-such-token".into()];
     let mut all: Vec<String> = starts.iter().flat_map(|start| found.iter().map(move |path| format!("{start}{path}"))).collect();
-    all.extend([file, "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), format!("{path}api/closing?page=1"), format!("{path}api/outcome"), "/new-page/of/tomorrow".into()]);
+    all.extend([file, "/".into(), path.clone(), "/api/works?page=visible".into(), search.into(), format!("/inbox{search}"), format!("/inbox{image}"), format!("/inbox{links}"), image, links, format!("{path}api/closing?page=1"), format!("{path}api/outcome"), "/new-page/of/tomorrow".into()]);
 
-    let titles = ["Blue shelf", "By card", "Sell cups", "Build with AI", "cups.html\"", "approve the plan", key.as_str()];
+    let titles = ["Blue shelf", "By card", "Sell cups", "Build with AI", "cups.html\"", "\"isImage\":true", "approve the plan", key.as_str()];
     let mut refused = 0;
     for (cookie, more, of_data) in [("", &[][..], 401), (&lost, &[][..], 401), (&kept, &OTHER_PAGE[..], 403)] {
         for method in ["GET", "POST", "HEAD", "PUT", "DELETE"] {
