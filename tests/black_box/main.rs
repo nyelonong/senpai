@@ -1,4 +1,4 @@
-//! Black-box tests: they drive the release `senpai` binary from the outside and
+//! Black-box tests: they drive the built `senpai` binary from the outside and
 //! check its exit codes, JSON, ledger, pages and inbox, the way an agent or a
 //! person would meet them.
 //!

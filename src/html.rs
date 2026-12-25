@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use fancy_regex::Regex;
 
 use crate::commands::validate_guide_snapshot;
+use crate::documents;
 use crate::error::{os_error, Error, Result};
 use crate::git::{self, Git, SystemGit};
 use crate::json::{self, Object, Value};
@@ -96,14 +97,15 @@ pub(crate) fn menu(base: &str) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
     format!(
-        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}<div id=\"rail-works\"></div></nav>",
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
+        if documents::has_page() { link("documents", "/documents", "Documents", "") } else { String::new() },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }
 
-pub(crate) fn review_menu() -> String {
+fn review_menu() -> String {
     format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/"))
 }
 
@@ -1166,7 +1168,7 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
     }
 }
 
-pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: Option<&str>, visitor: Visitor) {
+pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_menu: bool, visitor: Visitor) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
     let route = route(session, &path, visitor);
@@ -1176,7 +1178,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, menu: 
             Some("page") => {
                 let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, menu)).into_bytes();
+                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, has_menu.then(review_menu).as_deref())).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
@@ -1319,7 +1321,7 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
         thread::spawn(move || {
             for request in server.incoming_requests() {
                 let session = Arc::clone(&session);
-                thread::spawn(move || handle(&session, request, None, Visitor::Computer));
+                thread::spawn(move || handle(&session, request, false, Visitor::Computer));
             }
         })
     };

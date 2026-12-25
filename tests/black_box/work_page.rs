@@ -29,6 +29,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_browser_that_did_not_start_is_not_an_open_page", a_browser_that_did_not_start_is_not_an_open_page),
     ("a_hidden_page_without_a_notification_gets_a_tab", a_hidden_page_without_a_notification_gets_a_tab),
     ("words_in_a_sketch_are_found", words_in_a_sketch_are_found),
+    ("documents_come_from_the_folders_of_the_config", documents_come_from_the_folders_of_the_config),
+    ("without_folders_there_are_no_documents", without_folders_there_are_no_documents),
+    ("a_document_opens_only_from_a_listed_folder", a_document_opens_only_from_a_listed_folder),
+    ("a_config_that_cannot_be_read_opens_no_document", a_config_that_cannot_be_read_opens_no_document),
 ];
 
 struct Page {
@@ -540,6 +544,140 @@ fn words_in_a_sketch_are_found() {
     assert_eq!(find("blue"), first);
     assert_eq!(get(&format!("{}/wrong/api/find/blue", page.host())).status, 404);
     assert_eq!(post(&format!("{}api/find/blue", page.base()), &json!({})).status, 404);
+}
+
+struct Shelf {
+    page: Page,
+}
+
+impl Shelf {
+    fn new() -> Self {
+        let desk = Desk::new();
+        let top = desk.tmp.path();
+        write(&top.join("notes/ideas/names.md"), "---\ntags: shop\n---\n\n# Names for a *cup* `shop` #\n");
+        write(&top.join("code/shop/docs/refund.md"), "Text before.\n\n# Refund\n");
+        write(&top.join("code/till/web/docs/plans/pay.MD"), "\u{feff}# Pay\n");
+        desk.configure(&format!("folders: [\"{0}/notes\", \"{0}/code/**/docs\"]\n", top.display()));
+        Self { page: Page::open(desk, &[]) }
+    }
+
+    fn top(&self) -> &Path {
+        self.page.desk.tmp.path()
+    }
+
+    fn list(&self) -> Value {
+        let answer = self.page.get("api/documents");
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.json()
+    }
+
+    fn open(&self, name: &str) -> Response {
+        self.page.get(&format!("api/documents{}/{name}", self.top().display()))
+    }
+}
+
+fn change_time(path: &Path, seconds: u64) {
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+}
+
+fn documents_come_from_the_folders_of_the_config() {
+    use std::os::unix::fs::symlink;
+    let shelf = Shelf::new();
+    let top = shelf.top();
+    for name in ["notes/.trash/old.md", "notes/stock.txt", "code/node_modules/x/docs/a.md", "code/shop/.wt/docs/a.md", "code/shop/docs/build/a.md", "code/shop/README.md", "outside/secret.md"] {
+        write(&top.join(name), "# No\n");
+    }
+    write(&top.join("code/shop-fix/.git"), "gitdir: /code/shop/.git/worktrees/shop-fix\n");
+    write(&top.join("code/shop-fix/docs/refund.md"), "# No\n");
+    symlink(top.join("outside/secret.md"), top.join("notes/link.md")).unwrap();
+    symlink(top.join("outside"), top.join("notes/linked")).unwrap();
+    symlink(top.join("outside"), top.join("code/docs")).unwrap();
+    for (name, time) in [("notes/ideas/names.md", 3000), ("code/shop/docs/refund.md", 5000), ("code/till/web/docs/plans/pay.MD", 4000)] {
+        change_time(&top.join(name), time);
+    }
+    let folder = |name: &str| json!({"name": name.rsplit('/').next().unwrap(), "path": top.join(name)});
+    assert_eq!(
+        shelf.list(),
+        json!({
+            "folders": [folder("code/shop"), folder("code/till/web"), folder("notes")],
+            "documents": [
+                {"folder": 0, "name": "docs/refund.md", "title": null, "changed": 5000},
+                {"folder": 1, "name": "docs/plans/pay.MD", "title": "Pay", "changed": 4000},
+                {"folder": 2, "name": "ideas/names.md", "title": "Names for a cup shop", "changed": 3000},
+            ],
+            "problems": [],
+        })
+    );
+    assert!(get(&shelf.page.url).text().contains("data-place=\"documents\""));
+
+    std::fs::remove_dir_all(top.join("code/till")).unwrap();
+    let list = shelf.list();
+    assert_eq!((list["documents"].as_array().unwrap().len(), &list["problems"]), (2, &json!([])), "a remembered folder can go away");
+
+    shelf.page.desk.configure(&format!("folders: [\"{0}/gone\", \"{0}/code/**/dcos\", \"{0}/notes\", \"{0}/notes/ideas\"]\n", top.display()));
+    let list = shelf.list();
+    assert_eq!(list["documents"].as_array().unwrap().len(), 1, "a file under two folders is one document: {list}");
+    let problems = list["problems"].as_array().unwrap();
+    assert!(problems[0].as_str().unwrap().contains("/gone") && problems[1].as_str().unwrap().contains("code/**/dcos"), "{list}");
+}
+
+fn without_folders_there_are_no_documents() {
+    let page = Page::new();
+    assert!(!get(&page.url).text().contains("data-place=\"documents\""));
+    assert_eq!(page.get("api/documents").status, 404);
+    let sketch = page.desk.file("sketches/1.md");
+    page.desk.ok(&["task", "add", "One"]);
+    page.desk.sketch(1, "Sell cups.\n");
+    assert_eq!(page.get(&format!("api/documents{}", sketch.display())).status, 404);
+}
+
+fn a_document_opens_only_from_a_listed_folder() {
+    use std::os::unix::fs::symlink;
+    let shelf = Shelf::new();
+    let top = shelf.top();
+    let shown = shelf.open("code/shop/docs/refund.md").json();
+    assert_eq!((&shown["text"], &shown["folder"], &shown["name"]), (&json!("Text before.\n\n# Refund\n"), &json!("shop"), &json!("docs/refund.md")));
+    assert_eq!(shown["path"], json!(top.join("code/shop/docs/refund.md")));
+    assert!(shown["changed"].as_u64().unwrap() > 1_700_000_000, "{shown}");
+
+    for name in ["outside/secret.md", "code/shop/README.md", "notes/.trash/old.md", "notes/build/a.md", "notes/stock.txt", "notes/.hidden.md", "code/shop/.wt/docs/a.md", "notes/50% off é.md", "notes/folder.md/a.md"] {
+        write(&top.join(name), "# Secret\n");
+    }
+    write(&top.join("notes/long.md"), &"a line of cups\n".repeat(80_000));
+    symlink(top.join("outside/secret.md"), top.join("notes/link.md")).unwrap();
+    symlink(top.join("outside"), top.join("notes/linked")).unwrap();
+    symlink(top.join("notes/ideas/names.md"), top.join("notes/names.md")).unwrap();
+    let pipe = std::process::Command::new("mkfifo").arg(top.join("notes/pipe.md")).status().unwrap();
+    assert!(pipe.success());
+    for name in [
+        "outside/secret.md", "notes/../outside/secret.md", "notes/%2e%2e/outside/secret.md", "notes/..%2foutside%2fsecret.md", "notes/link.md", "notes/linked/secret.md",
+        "code/shop/README.md", "notes/.trash/old.md", "notes/build/a.md", "notes/stock.txt", "notes/.hidden.md", "code/shop/.wt/docs/a.md", "notes/folder.md", "notes/pipe.md", "notes/missing.md", "notes", "",
+    ] {
+        let refused = shelf.open(name);
+        assert!(refused.status == 404 && !refused.text().contains("Secret"), "{name}: {} {}", refused.status, refused.text());
+    }
+    assert_eq!(shelf.open("notes/long.md").status, 413);
+    assert_eq!(shelf.open("notes/50%25%20off%20%C3%A9.md").json()["name"], json!("50% off é.md"));
+    assert_eq!(shelf.open("notes/names.md").json()["name"], json!("ideas/names.md"), "a link inside the folder opens its file");
+    shelf.list();
+    write(&top.join("code/new/docs/a.md"), "# New\n");
+    assert_eq!(shelf.open("code/new/docs/a.md").status, 200, "a link of an agent works before the list knows the folder");
+    let address = format!("api/documents{}/notes/ideas/names.md", top.display());
+    assert_eq!(get(&format!("{}/wrong/{address}", shelf.page.host())).status, 404);
+    for path in ["api/documents", address.as_str()] {
+        assert_eq!(post(&format!("{}{path}", shelf.page.base()), &json!({})).status, 404, "{path} only reads");
+    }
+}
+
+fn a_config_that_cannot_be_read_opens_no_document() {
+    let shelf = Shelf::new();
+    shelf.page.desk.configure("folders: notes\n");
+    let refused = shelf.page.get("api/documents");
+    assert!(refused.status == 500 && refused.text().contains("folders must be a list"), "{}", refused.text());
+    assert_eq!(shelf.open("notes/ideas/names.md").status, 500);
+    assert!(get(&shelf.page.url).text().contains("data-place=\"documents\""), "the page of the documents shows the error");
+    assert_eq!(shelf.page.works()["works"].as_array().unwrap().len(), 1);
 }
 
 fn waiting_questions_are_counted() {

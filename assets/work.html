@@ -151,7 +151,7 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .card h2{margin:0;font-size:17px}
 #app .head{margin:0 0 20px}
 #app .head p{max-width:100ch;margin:8px 0 0}
-#app :is(.head,.question) h1{font-size:22px;line-height:1.25;letter-spacing:-.012em}
+#app :is(.head,.question,.reading) h1{font-size:22px;line-height:1.25;letter-spacing:-.012em}
 .head b{font-weight:600;color:var(--fg)}
 .head .ok{color:var(--ok)}
 .head .red{color:var(--hot)}
@@ -177,8 +177,9 @@ code{font-family:var(--mono);font-size:.88em}
 .shots a{display:block;font-weight:500;font-size:14px}
 .shots img{display:block;max-width:100%;max-height:480px;border:1px solid var(--line);border-radius:12px;margin-top:4px}
 .reading>*{max-width:860px}
-.reading .lead{margin-bottom:14px}
+.reading .lead{margin:8px 0 20px}
 .reading .text td{min-width:74px}
+.reading summary{margin:0 0 8px}
 .top{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
 .files{list-style:none;padding:0;margin:8px 0 0}
 .files a{display:block;padding:8px 0;font-weight:500}
@@ -217,7 +218,7 @@ code{font-family:var(--mono);font-size:.88em}
   .shows-list #detail,.shows-detail #list{display:none}
   h1{font-size:23px}
   #list h1{font-size:22px}
-  #app :is(.head,.question) h1{font-size:20px}
+  #app :is(.head,.question,.reading) h1{font-size:20px}
   #list .it b{font-size:16px}
   .it{padding:11px 12px}
   .it p{font-size:15px}
@@ -325,9 +326,9 @@ function section(title, rows) {
 
 const chevron = () => el("span", "chevron");
 
-function fold(key, label, rows) {
+function fold(key, label, rows, count = rows.length) {
   if (!rows.length) return null;
-  const node = el("details", "fold", el("summary", "", chevron(), label, " ", el("span", "", String(rows.length))), ...rows);
+  const node = el("details", "fold", el("summary", "", chevron(), label, " ", el("span", "", String(count))), ...rows);
   node.dataset.key = key;
   return node;
 }
@@ -457,6 +458,58 @@ function workList(work, agents) {
   ];
 }
 
+const DOCUMENTS_STEP = 200;
+const DOCUMENT_GROUPS = [
+  ["Today", (day, now) => day.toDateString() === now.toDateString()],
+  ["This week", (day, now) => now - day < 7 * 86400000],
+  ["This month", (day, now) => now - day < 30 * 86400000],
+  ["Older", () => true],
+];
+const OPEN_DOCUMENT_GROUPS = ["Today", "This week"];
+let documents = null;
+let wantsDocuments = true;
+let documentsShown = DOCUMENTS_STEP;
+
+const documentAddress = path => "documents" + path.split("/").map(encodeURIComponent).join("/");
+
+function documentGroups(rows, now) {
+  const groupOf = row => DOCUMENT_GROUPS.findIndex(([, matches]) => matches(new Date(row.changed * 1000), new Date(now * 1000)));
+  return DOCUMENT_GROUPS.map(([name], i) => [name, rows.filter(row => groupOf(row) === i)]).filter(([, rows]) => rows.length);
+}
+
+function documentRow({folder: at, name, title, changed}) {
+  const home = documents.list.folders[at];
+  const shownTitle = title || folder(name);
+  return listRow({pick: "#/" + documentAddress(home.path + "/" + name), title: shownTitle, name: shownTitle, end: age(minutesSince(changed * 1000)), sub: home.name + " · " + name});
+}
+
+function documentRows(group, rows) {
+  const left = rows.length - documentsShown;
+  if (left <= 0) return rows.map(documentRow);
+  const more = button("Show " + Math.min(DOCUMENTS_STEP, left) + " more", () => {
+    documentsShown += DOCUMENTS_STEP;
+    refresh();
+  });
+  more.className = "more";
+  more.dataset.key = "more " + group;
+  return [...rows.slice(0, documentsShown).map(documentRow), more];
+}
+
+function documentsList() {
+  if (!documents) return [el("div", "head", heading("Documents"), el("p", "", "Reading your folders…"))];
+  const {list, error} = documents;
+  if (error) return [el("div", "head", heading("Documents"), el("p", "red", error))];
+  const all = list.documents;
+  const groups = documentGroups(all, Date.now() / 1000);
+  const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
+  return [
+    el("div", "head", heading("Documents"), el("p", "", all.length ? all.length + " in " + count(list.folders.length, "folder") : "Your folders have no Markdown file yet."),
+      ...list.problems.map(problem => el("p", "red", capital(problem)))),
+    ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
+    folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),
+  ];
+}
+
 const questions = new Map();
 
 function questionView(item) {
@@ -548,7 +601,7 @@ document.querySelectorAll(".rail>a").forEach(node => node.prepend(icon(node.data
 function showPlaces(data, here) {
   showRail(data, "", here);
   for (const tab of tabs.children) {
-    if (tab.dataset.place === (here.place === "work" ? "works" : here.place)) tab.setAttribute("aria-current", "page");
+    if (tab.dataset.place === ({work: "works", documents: "jump"}[here.place] || here.place)) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
   if (data) showNumber(tabs.querySelector("[data-place=you]"), waitingCount(data), true);
@@ -1043,6 +1096,20 @@ function drawDiagram(box) {
   box.replaceChildren(frame);
 }
 
+const near = new IntersectionObserver(seen => {
+  for (const {isIntersecting, target} of seen) {
+    if (!isIntersecting && target.isConnected) continue;
+    near.unobserve(target);
+    target.style.height = "";
+    if (isIntersecting) drawDiagram(target);
+  }
+}, {root: detail, rootMargin: "600px"});
+
+function drawWhenNear(box) {
+  if (heights.has(box.textContent)) box.style.height = heights.get(box.textContent) + "px";
+  near.observe(box);
+}
+
 const frames = new Map();
 const heights = new Map();
 addEventListener("message", event => {
@@ -1121,12 +1188,12 @@ function readingView(file, back, ...facts) {
   const {properties, text} = splitProperties(file.text);
   const env = {};
   let tokens = md.parse(text, env);
-  let title = file.name;
+  let title = folder(file.name);
   if (tokens[0]?.type === "heading_open" && tokens[0].tag === "h1") {
     title = markdown(tokens.slice(0, 3), env).textContent.trim() || title;
     tokens = tokens.slice(3);
   }
-  const changed = file.changed === null ? "" : " · changed " + changedAgo(file.changed);
+  const changed = file.changed === null ? null : changedSpan(new Date(file.changed * 1000).toISOString());
   const about = properties && el("details", "", el("summary", "", "Properties"), el("div", "text", el("pre", "", properties)));
   if (about) about.dataset.key = "properties";
   return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyPath(file.path))),
@@ -1136,6 +1203,10 @@ function readingView(file, back, ...facts) {
 function attachedView(file) {
   const to = "#" + file.work.id + "/" + file.task.id;
   return readingView(file, link("back", to, "‹ " + file.task.name), link("", to, file.task.name), " · " + file.name);
+}
+
+function documentView(file) {
+  return readingView(file, link("back", "#/documents", "‹ Documents"), file.folder + " · " + file.name);
 }
 
 function filesCard({files, work, id}) {
@@ -1154,15 +1225,17 @@ function filesCard({files, work, id}) {
 
 const sinceChange = time => " · changed " + changedAgo(Date.parse(time) / 1000);
 
+function changedSpan(time) {
+  const node = el("span", "", sinceChange(time));
+  node.dataset.since = time;
+  return node;
+}
+
 function taskView(task) {
   const reason = taskNote(task);
   const facts = el("p", "", el("b", "", LABELS[task.group]), " · " + task.work.title + " · Task " + task.id + (reason ? " · " + reason : ""));
   if (task.sketch) facts.append(" · ", sketchState(task.sketch));
-  if (task.updated) {
-    const changed = el("span", "", sinceChange(task.updated));
-    changed.dataset.since = task.updated;
-    facts.append(changed);
-  }
+  if (task.updated) facts.append(changedSpan(task.updated));
   return [
     route().place === "you" ? link("back", "#", "‹ For you") : link("back", "#" + task.work.id, "‹ " + task.work.title),
     el("div", "head", heading(task.name), facts,
@@ -1227,12 +1300,15 @@ async function scanPrograms() {
 
 const isMarkdown = name => /\.(md|markdown)$/i.test(name);
 let read = {};
-const lookAgain = () => { read = {}; };
+const lookAgain = () => {
+  read = {};
+  if (documents && Date.now() - documents.at > SCAN_SECONDS * 1000) wantsDocuments = true;
+};
 
 async function readOnce(view, path) {
   if (read.view === view) return read.answer;
   const answer = await ask(path);
-  if (answer.status === 200) read = {view, answer};
+  if (answer.status !== 401 && answer.status !== 503) read = {view, answer};
   return answer;
 }
 
@@ -1241,16 +1317,17 @@ const isWide = matchMedia("(min-width:821px)");
 function listParts(here) {
   const work = here.place === "work" && works.works.find(entry => entry.id === here.work);
   if (here.place === "works") return worksList(works);
+  if (here.place === "documents") return documentsList();
   if (here.place !== "work") return youList(works);
   return work ? workList(work, works.agents.filter(agent => agent.work?.id === work.id)) : [el("div", "head", heading("Not found"), el("p", "", "There is no work with the id " + here.work + "."))];
 }
 
-const isPicked = here => Boolean(here.item || here.task);
+const isPicked = here => Boolean(here.item || here.task || here.document);
 const viewOf = here => (pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
-const pickOf = here => here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
+const pickOf = here => here.document ? "#/" + documentAddress(here.document) : here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
 
 function opened(here, moved) {
-  if (isPicked(here) || !isWide.matches || !["you", "work"].includes(here.place)) return here;
+  if (isPicked(here) || !isWide.matches || !["you", "work", "documents"].includes(here.place)) return here;
   const rows = [...list.querySelectorAll("[data-pick]")].filter(node => isPicked(pageRoute(node.dataset.pick)));
   const isKept = !moved && rows.some(node => node.dataset.pick === shown.pick);
   const pick = isKept ? shown.pick : (rows.find(node => node.checkVisibility()) || rows[0])?.dataset.pick;
@@ -1300,6 +1377,9 @@ async function load(hash, isOld) {
   if (moved && works) showPlaces(works, here);
   const isScan = isRunning && !document.hidden && (moved || needsScan || !isScanFresh());
   if (isScan) needsScan = false;
+  if (moved) read = {};
+  if (here.place !== "documents") wantsDocuments = true;
+  const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
   const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null, isPhones && !document.hidden ? ask("phones") : null]);
   if (isOld()) {
     needsScan ||= isScan;
@@ -1327,7 +1407,7 @@ async function load(hash, isOld) {
     if (programs) showPrograms(programs, hash, moved);
     return;
   }
-  const listBody = JSON.stringify({...works, items: works.items.map(item => ({...item, age: Math.floor(item.age / 60), left: null})), minute: Math.floor(Date.now() / 60000)});
+  const listBody = here.place === "documents" ? [documents?.at, documentsShown, Math.floor(Date.now() / 60000)].join(" ") : JSON.stringify({...works, items: works.items.map(item => ({...item, age: Math.floor(item.age / 60), left: null})), minute: Math.floor(Date.now() / 60000)});
   if (moved || shown.list !== listBody) {
     const place = here.place + " " + (here.place === "work" ? here.work : "");
     const isSamePlace = list.dataset.place === place;
@@ -1339,7 +1419,20 @@ async function load(hash, isOld) {
   mark(pickOf(open));
   if (moved && isPicked(here)) reveal(list.querySelector("[aria-current]"));
   const answer = await detailOf(open);
-  if (!isOld()) showDetail(open, answer, {hash, listBody, moved});
+  if (isOld()) return;
+  showDetail(open, answer, {hash, listBody, moved});
+  if (isListOpened) await readDocuments(isOld);
+}
+
+async function readDocuments(isOld) {
+  const {status, body} = await ask("documents");
+  if (isOld()) return;
+  const answer = JSON.parse(body);
+  const isFirstList = !documents;
+  wantsDocuments = false;
+  documents = {at: Date.now(), list: answer, error: status === 200 ? "" : answer.error};
+  await refresh();
+  if (isFirstList && route().document) reveal(list.querySelector("[aria-current]"));
 }
 
 function showProblem(title, text) {
@@ -1376,6 +1469,12 @@ async function detailOf(open) {
     if (!item) return {body: "gone", parts: () => [link("back", "#", "‹ For you"), el("p", "none", "This is no longer waiting for you.")]};
     return {body: "item " + item.id + " " + (item.key || item.url), parts: () => [item.kind === "question" ? questionView(item) : reviewView(itemRow(item, works.items))]};
   }
+  if (open.document) {
+    const {status, body} = await readOnce(viewOf(open), documentAddress(open.document));
+    const data = JSON.parse(body);
+    return {body, parts: () => status === 200 ? documentView(data) : [link("back", "#/documents", "‹ Documents"), el("p", "none", data.error)]};
+  }
+  if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
   if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
   const task = "works/" + open.work + "/" + open.task;
   const isText = open.file && isMarkdown(open.file);
@@ -1395,7 +1494,7 @@ function showDetail(open, answer, {hash, listBody, moved}) {
   if (isOpenedByPerson) release();
   if (isNew || before !== answer.body) {
     draw(app, answer.parts(), isNew);
-    app.querySelectorAll(".diagram").forEach(drawDiagram);
+    app.querySelectorAll(".diagram").forEach(box => box.closest(".reading") ? drawWhenNear(box) : drawDiagram(box));
     if (!isOpenedByPerson && (isNew || open.item)) hold();
   }
   retellAgesWithoutRedraw();
@@ -1458,7 +1557,7 @@ function openJump() {
   let on = 0;
   let asked = 0;
   const show = () => {
-    const rows = works ? jumpHits(works, words.value, found) : [];
+    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]"))) : [];
     on = Math.max(0, Math.min(on, rows.length - 1));
     hits.replaceChildren(...rows.map((hit, i) => {
       const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});
