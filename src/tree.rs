@@ -222,7 +222,7 @@ pub struct PlannedTree {
 }
 
 impl PlannedTree {
-    pub fn build(git: &dyn Git, root: &[u8], baseline: &str, entries: &[StatusEntry]) -> Result<Self> {
+    pub fn build(git: &dyn Git, root: &[u8], baseline: &str, parents: &[String], entries: &[StatusEntry]) -> Result<Self> {
         let (index, objects) = (git::path(git, root, "index")?, git::path(git, root, "objects")?);
         let folder = PrivateFolder::create("senpai-tree-")?;
         let inside = |name: &str| folder.0.join(name);
@@ -247,6 +247,10 @@ impl PlannedTree {
             .filter(|change| !is_reviewed(change, sides()))
             .map(|change| encode_path(&change.path))
             .collect::<Result<_>>()?;
+        if let Some(path) = others.first().filter(|_| parents.len() > 1) {
+            let path = PyStr::decode_surrogateescape(path).display();
+            return Err(Error::Result(format!("{path} belongs to the open merge but not to this review; review without --paths")));
+        }
         call_with_paths(&git, root, &["--literal-pathspecs", "reset", "--quiet", baseline], &others)?;
         // The page reads a new file from the disk, so its id is enough here, and thousands of new files stay fast.
         // Three things need the content: the diff of a tracked path with a new file at it or under
@@ -300,7 +304,8 @@ impl PlannedTree {
         let taken = entries.iter().filter(|entry| entry.unstaged != Unstaged::No && !self.not_stored.contains(&entry.path));
         let taken = taken.map(|entry| encode_path(&entry.path)).collect::<Result<Vec<_>>>()?;
         for paths in taken.chunks(PATHS_PER_CALL) {
-            let mut args = git::args(&["--literal-pathspecs", "diff-files", "--name-only", "-z", "--ignore-submodules=dirty", "--"]);
+            // `git diff-files` would also name a file that another program only touched.
+            let mut args = git::args(&["--literal-pathspecs", "-c", "diff.autoRefreshIndex=true", "diff", "--name-only", "-z", "--no-ext-diff", "--no-renames", "--ignore-submodules=dirty", "--"]);
             args.extend(paths.iter().map(|path| os::os_string(path.clone())));
             let left = self.git.run(root, &args, &[0])?;
             if let Some(path) = left.split(|&byte| byte == 0).find(|path| !path.is_empty()) {

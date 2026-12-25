@@ -357,7 +357,7 @@ they were. `verify` and `consume` remain for range and pull request reviews.
 - **Accents.** A Mac and Linux can spell the same accent as one letter or as two. senpai keeps the name as Git tracks it, and
   on a Mac `--paths` and `--staged` find it in both spellings.
 - **Conflicts.** `preflight` and `review` refuse a repository with merge conflicts, also outside `--paths`: resolve the
-  file, run `git add` for it, then review.
+  file, run `git add` for it, then review. A review of a part of an open merge is refused too: review without `--paths`.
 - **Nothing to store.** When a repository has changed files and Git would store what the last commit has already,
   `preflight` and `review` say so and no page opens. `commits` in the result is empty only when the page listed no file.
 - **A submodule beside its repository.** Name the submodule first. The repository then gets the commit that

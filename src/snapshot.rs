@@ -714,10 +714,18 @@ pub fn refuse_nothing(snapshots: &[RepositorySnapshot]) -> Result<()> {
     for snapshot in snapshots.iter().filter(|s| !s.is_merge() && s.plan.as_ref().is_some_and(|plan| plan.changes_nothing)) {
         let root = encode_path(&snapshot.root)?;
         let is_beside = |file: &FileSnapshot| absolute_path(&root, &file.path).is_ok_and(|path| snapshots.iter().any(|other| encode_path(&other.root).is_ok_and(|root| root == path)));
-        let Some(file) = snapshot.files.first().filter(|_| !snapshot.files.iter().any(is_beside)) else { continue };
+        if snapshot.files.is_empty() || snapshot.files.iter().any(is_beside) {
+            continue;
+        }
+        let name = snapshot.root.display();
+        let is_folder = |file: &&FileSnapshot| absolute_path(&root, &file.path).is_ok_and(|path| mode_for_path(&path) == "040000");
+        let (folders, files): (Vec<_>, Vec<_>) = snapshot.files.iter().partition(is_folder);
+        let Some(file) = files.first() else {
+            return Err(Error::Result(format!("nothing would be committed in {name}: {} is a repository of its own; review it with --repo", folders[0].path.display())));
+        };
+        let old_name = if snapshot.scope_paths.is_some() && file.is_deleted { ". If it is the new name of a renamed file, name the old one in --paths too" } else { "" };
         return Err(Error::Result(format!(
-            "nothing would be committed in {}: Git stores {} as the last commit has it, or it is a repository of its own. Take that change back, or review its repository with --repo",
-            snapshot.root.display(),
+            "nothing would be committed in {name}: Git stores nothing new for {}. `git add` for that file takes it out of the review{old_name}",
             file.path.display()
         )));
     }
@@ -910,8 +918,8 @@ pub fn range_files(git: &dyn Git, repository: &Repository, range: &Range) -> Res
     range_entries(git, repository, range)?.into_iter().map(file).collect()
 }
 
-fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry]) -> Result<PlannedTree> {
-    let planned = PlannedTree::build(git, root, &range.baseline, entries)?;
+fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, parents: &[String], entries: &[StatusEntry]) -> Result<PlannedTree> {
+    let planned = PlannedTree::build(git, root, &range.baseline, parents, entries)?;
     let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
     match planned.changes.values().find(|change| !is_reviewed(change, sides())) {
         None => Ok(planned),
@@ -942,7 +950,8 @@ pub fn read_repository(
     let range = resolve_range(git, &root, repository)?;
     let entries = range_entries(git, repository, &range)?;
     let can_commit = range.head.is_none() && !range.from_base;
-    let planned = can_commit.then(|| plan_tree(git, &root, &range, &entries));
+    let parents = if can_commit { commit_parents(git, &root, head_of(&range.baseline))? } else { Vec::new() };
+    let planned = can_commit.then(|| plan_tree(git, &root, &range, &parents, &entries));
     let mut files = Vec::new();
     for entry in &entries {
         let planned = planned.as_ref().and_then(|planned| planned.as_ref().ok());
@@ -968,7 +977,6 @@ pub fn read_repository(
     let plan = match planned {
         None => None,
         Some(planned) => {
-            let parents = commit_parents(git, &root, head_of(&range.baseline))?;
             let changes_nothing = planned.as_ref().is_ok_and(|planned| planned.changes.is_empty());
             Some(CommitPlan { changes_nothing, tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
         }

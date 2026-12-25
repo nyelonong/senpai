@@ -316,7 +316,9 @@ fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Ends) -> Op
     let said = format!("review {} {}commit {} {}", reviewed.code, reviewed.stderr, committed.code, committed.stderr);
     if is_unmerged || staged_outside {
         end("stopped");
-        let is_refused = is_nothing && (!is_unmerged || (reviewed.code == EXIT_ERROR && reviewed.stderr.contains("has merge conflicts")));
+        let why = if is_unmerged { "has merge conflicts" } else { "belongs to the open merge" };
+        let is_open = is_unmerged || ours.join(".git/MERGE_HEAD").exists();
+        let is_refused = is_nothing && (!is_open || (reviewed.code == EXIT_ERROR && reviewed.stderr.contains(why)));
         return if is_refused && state(&ours, &part) == before { None } else { differs(&format!("a conflict or a file outside the review must stop it (unmerged {is_unmerged})\n{said}")) };
     }
 

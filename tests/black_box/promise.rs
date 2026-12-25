@@ -60,6 +60,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_name_with_separate_accents_is_committed_as_git_would", a_name_with_separate_accents_is_committed_as_git_would),
     ("a_scope_finds_a_name_with_its_accents_spelled_either_way", a_scope_finds_a_name_with_its_accents_spelled_either_way),
     ("a_conflict_outside_the_scope_keeps_the_review_closed", a_conflict_outside_the_scope_keeps_the_review_closed),
+    ("a_part_of_a_merge_keeps_the_review_closed", a_part_of_a_merge_keeps_the_review_closed),
+    ("a_file_that_is_only_touched_keeps_the_approval", a_file_that_is_only_touched_keeps_the_approval),
+    ("a_file_that_changes_after_the_plan_gets_no_approval", a_file_that_changes_after_the_plan_gets_no_approval),
 ];
 
 const FAKE_GIT: &str = r#"#!/bin/bash
@@ -1055,12 +1058,13 @@ fn a_change_that_git_stores_as_before_keeps_the_review_closed() {
     let beside = make_repo(shop.tmp.path(), "beside");
     write(&beside.join("a.py"), "changed\n");
     for more in [&[][..], &["--repo", &text(&beside)]] {
-        shop.keeps_closed(more, "nothing would be committed");
+        shop.keeps_closed(more, "`git add` for that file");
     }
-    git(&shop.root, &["reset", "-q"]);
+    git(&shop.root, &["add", "price"]);
+    shop.review(&[]);
     let inside = make_repo(&shop.root, "inside");
     write(&inside.join("a.py"), "changed\n");
-    shop.keeps_closed(&[], "review its repository");
+    shop.keeps_closed(&[], "review it with --repo");
 }
 
 fn a_file_that_is_gone_again_before_the_first_commit_keeps_the_review_closed() {
@@ -1071,6 +1075,15 @@ fn a_file_that_is_gone_again_before_the_first_commit_keeps_the_review_closed() {
     git(&shop.root, &["add", "price"]);
     std::fs::remove_file(shop.root.join("price")).expect("remove");
     shop.keeps_closed(&[], "nothing would be committed");
+
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "price"]);
+    git(&shop.root, &["mv", "price", "cost"]);
+    std::fs::remove_file(shop.root.join("cost")).expect("remove");
+    shop.keeps_closed(&["--paths", "cost"], "name the old one in --paths too");
+    shop.review(&["--paths", "cost,price"]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
 }
 
 fn a_repository_named_before_its_submodule_is_reported() {
@@ -1328,5 +1341,58 @@ fn a_conflict_outside_the_scope_keeps_the_review_closed() {
     write(&shop.root.join("cup"), "cup 1\n");
     for scope in [&["--paths", "cup"][..], &["--paths", "price"], &[]] {
         shop.keeps_closed(scope, "price has merge conflicts; resolve and stage it first");
+    }
+}
+
+fn a_part_of_a_merge_keeps_the_review_closed() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "-b", "side"]);
+    write(&shop.root.join("cup"), "cup 1\n");
+    commit(&shop.root, "side");
+    git(&shop.root, &["checkout", "-q", "main"]);
+    git(&shop.root, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    write(&shop.root.join("plate"), "plate 1\n");
+    shop.keeps_closed(&["--paths", "plate"], "cup belongs to the open merge but not to this review; review without --paths");
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+}
+
+/// Each `write-tree` ends a plan: first of the client, then of the page, then after the click.
+fn review_with(shop: &Shop, nth: u32, after: &str) -> Run {
+    let mut command = shop.command(&["review", "--criterion", "the price"]);
+    shop.act(&mut command, &At { command: "write-tree", nth, before: "", after });
+    let url_file = shop.tmp.path().join("url");
+    let _ = std::fs::remove_file(&url_file);
+    let mut child = spawn(command.env(URL_FILE_ENV, &url_file));
+    while child.try_wait().expect("a state").is_none() {
+        if let Some(url) = std::fs::read_to_string(&url_file).ok().filter(|url| url.ends_with('\n')) {
+            approve(url.trim());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = finish(child, 30);
+    assert!(shop.did_act(), "the other program never acted");
+    result
+}
+
+fn a_file_that_is_only_touched_keeps_the_approval() {
+    let touch = "touch -t 202001010000 \"$SHOP/price\"";
+    for nth in 1..=3 {
+        let shop = Shop::new();
+        let result = review_with(&shop, nth, touch);
+        assert_eq!(result.code, EXIT_OK, "{nth}: {}", result.stderr);
+        let result = shop.commit(Some(&At { command: "write-tree", nth: 1, before: "", after: touch }));
+        assert_eq!(result.code, EXIT_OK, "{nth}: {}", result.stderr);
+    }
+}
+
+fn a_file_that_changes_after_the_plan_gets_no_approval() {
+    for nth in 1..=3 {
+        let shop = Shop::new();
+        let result = review_with(&shop, nth, "echo price 3 > \"$SHOP/price\"");
+        assert_ne!(result.code, EXIT_OK, "{nth}: {}", result.stdout);
+        assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED, "{nth}");
     }
 }
