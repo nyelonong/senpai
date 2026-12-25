@@ -44,10 +44,17 @@ pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
                 gone.push(encode_path(old)?);
             }
         }
-        present.push(encode_path(path)?);
+        // Git refuses to touch a file of a folder that is a link now, but the file is gone all the same.
+        if is_behind_link(root, path)? { &mut gone } else { &mut present }.push(encode_path(path)?);
     }
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
     call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &present)
+}
+
+fn is_behind_link(root: &[u8], path: &PyStr) -> Result<bool> {
+    let absolute = absolute_path(root, path)?;
+    let mut folders = os::os_path(&absolute).ancestors().skip(1).take_while(|folder| *folder != os::os_path(root));
+    Ok(folders.any(|folder| fs::symlink_metadata(folder).is_ok_and(|info| info.is_symlink())))
 }
 
 /// The tree of the whole index.
@@ -62,6 +69,18 @@ pub fn point_submodule(git: &dyn Git, root: &[u8], path: &PyStr, commit: &str) -
     let mut args = git::args(&["update-index", "--cacheinfo"]);
     args.push(os::os_string(entry));
     git.run(root, &args, &[0]).map(drop)
+}
+
+/// The approved tree with other commits for its submodules. It never reads the
+/// index of the repository, because another program can write there.
+pub fn with_submodules(root: &[u8], tree: &str, commits: &[(&PyStr, &str)]) -> Result<String> {
+    let folder = PrivateFolder::create("senpai-tree-")?;
+    let git = GitWith(vec![git::as_stored(), ("GIT_INDEX_FILE".into(), folder.0.join("index").into_os_string())]);
+    git::run(&git, root, &["read-tree", tree])?;
+    for (path, commit) in commits {
+        point_submodule(&git, root, path, commit)?;
+    }
+    write(&git, root)
 }
 
 /// An index file and when it was written. Git takes an entry for unchanged by
@@ -136,6 +155,8 @@ pub struct PlannedTree {
     pub id: String,
     pub changes: BTreeMap<PyStr, StatusEntry>,
     pub git: GitWith,
+    /// The new files that the tree holds only by their id.
+    pub only_ids: HashSet<PyStr>,
     _folder: PrivateFolder,
 }
 
@@ -175,19 +196,24 @@ impl PlannedTree {
             .collect::<Result<_>>()?;
         call_with_paths(&git, root, &["--literal-pathspecs", "reset", "--quiet", baseline], &others)?;
         // The page reads a new file from the disk, so its id is enough here, and thousands of new files stay fast.
-        // Only the diff of a file that became a folder needs what is in the folder.
+        // Only the diff of a file that became a folder needs what is in the folder,
+        // and Git makes its check of line ends only when it stores a file.
+        let is_strict = !matches!(line(&git.run(root, &git::args(&["config", "core.safecrlf"]), &[0, 1])?).as_str(), "" | "false" | "warn");
         let old: HashSet<&PyStr> = entries.iter().filter(|entry| entry.kind != EntryKind::Untracked).map(|entry| &entry.path).collect();
         let is_new = |entry: &StatusEntry| {
             let path = entry.path.as_wtf8();
             let folders = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()));
-            entry.kind == EntryKind::Untracked && !folders.into_iter().any(|folder| old.contains(&folder))
+            entry.kind == EntryKind::Untracked && !is_strict && !folders.into_iter().any(|folder| old.contains(&folder))
         };
         stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
-        let new: Vec<Vec<u8>> = entries.iter().filter(|entry| is_new(entry)).map(|entry| encode_path(&entry.path)).collect::<Result<_>>()?;
+        let only_ids: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
+        let new: Vec<Vec<u8>> = only_ids.iter().map(encode_path).collect::<Result<_>>()?;
         call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;
-        let id = line(&git::run(&git, root, &["write-tree", "--missing-ok"])?);
+        // A partial clone would ask its remote for the new files.
+        let offline = GitWith(git.0.iter().cloned().chain([("GIT_NO_LAZY_FETCH".into(), "1".into())]).collect());
+        let id = line(&git::run(&offline, root, &["write-tree", "--missing-ok"])?);
         let changes = raw_changes(&git, root, &[baseline, &id])?.into_iter().map(|change| (change.path.clone(), change)).collect();
-        Ok(PlannedTree { id, changes, git, _folder: folder })
+        Ok(PlannedTree { id, changes, git, only_ids, _folder: folder })
     }
 }
 

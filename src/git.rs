@@ -84,11 +84,12 @@ pub fn keep_settings(command: &mut Command, count: usize) {
 }
 
 /// The same for a command that Git gives to the shell.
-pub fn keeping_settings(command: &str, count: usize) -> String {
-    match count {
-        0 => format!("unset {CONFIG_COUNT}; {command}"),
-        _ => format!("export {CONFIG_COUNT}={count}; {command}"),
-    }
+pub fn keeping_settings(command: &[u8], count: usize) -> Vec<u8> {
+    let first = match count {
+        0 => format!("unset {CONFIG_COUNT}; "),
+        _ => format!("export {CONFIG_COUNT}={count}; "),
+    };
+    [first.as_bytes(), command].concat()
 }
 
 pub fn args(items: &[&str]) -> Vec<OsString> {

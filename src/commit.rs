@@ -154,11 +154,12 @@ impl<'a> Prepared<'a> {
         if tree::write(git, &self.root)? != plan.tree {
             return Err(Error::Result(format!("the reviewed files in {name} changed while they were staged; nothing was committed. Review them again")));
         }
-        for (path, done) in &submodules {
-            tree::point_submodule(git, &self.root, path, &done.id)?;
-        }
         if !submodules.is_empty() {
-            plan.tree = tree::write(git, &self.root)?;
+            let commits: Vec<(&PyStr, &str)> = submodules.iter().map(|(path, done)| (*path, done.id.as_str())).collect();
+            plan.tree = tree::with_submodules(&self.root, &plan.tree, &commits)?;
+            for (path, commit) in commits {
+                tree::point_submodule(git, &self.root, path, commit)?;
+            }
         }
         let hooks = HookFolder::create(git, &self.root, &plan)?;
         let mut args = git::args(&["commit", "--quiet", "-m"]);

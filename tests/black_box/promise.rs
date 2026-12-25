@@ -41,6 +41,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_repository_that_grows_keeps_the_approval", a_repository_that_grows_keeps_the_approval),
     ("the_page_shows_what_a_commit_stores_and_not_a_replacement", the_page_shows_what_a_commit_stores_and_not_a_replacement),
     ("commits_every_kind_of_merge", commits_every_kind_of_merge),
+    ("whatever_another_program_stages_is_not_committed", whatever_another_program_stages_is_not_committed),
+    ("a_partial_clone_asks_the_remote_for_no_new_file", a_partial_clone_asks_the_remote_for_no_new_file),
     ("a_submodule_and_its_repository_commit_together", a_submodule_and_its_repository_commit_together),
     ("a_submodule_with_another_commit_stops_its_repository", a_submodule_with_another_commit_stops_its_repository),
     ("a_folder_of_hooks_that_cannot_be_listed_stops_the_commit", a_folder_of_hooks_that_cannot_be_listed_stops_the_commit),
@@ -672,10 +674,19 @@ fn commits_where_a_repository_is_unusual() {
     write(&folder.root.join("price/cups"), "1\n");
     check(&folder, &[], "price\nprice/cups\n");
 
-    let link = Shop::new();
-    git(&link.root, &["checkout", "-q", "--", "price"]);
-    std::os::unix::fs::symlink("price", link.root.join("same")).expect("a link");
-    check(&link, &[], "same\n");
+    for format in ["sha1", "sha256"] {
+        let mut link = Shop::new();
+        link.root = link.tmp.path().join(format);
+        write(&link.root.join("price"), "price 1\n");
+        write(&link.root.join("old/cups"), "cups\n");
+        git(&link.root, &["init", "-q", "--object-format", format, "."]);
+        commit(&link.root, "start");
+        std::os::unix::fs::symlink("price", link.root.join("same")).expect("a link");
+        check(&link, &[], "same\n");
+        std::fs::rename(link.root.join("old"), link.tmp.path().join("moved")).expect("move a folder");
+        std::os::unix::fs::symlink("../moved", link.root.join("old")).expect("a link");
+        check(&link, &[], "old\nold/cups\n");
+    }
 }
 
 fn a_new_file_can_be_staged_after_the_approval() {
@@ -751,6 +762,21 @@ fn commits_every_kind_of_merge() {
     }
 }
 
+fn a_partial_clone_asks_the_remote_for_no_new_file() {
+    let mut shop = Shop::new();
+    git(&shop.root, &["config", "uploadpack.allowFilter", "true"]);
+    let clone = shop.tmp.path().join("clone");
+    git(&shop.root, &["clone", "-q", "--filter=blob:none", &format!("file://{}", text(&shop.root)), &text(&clone)]);
+    shop.root = clone;
+    git(&shop.root, &["config", "core.autocrlf", "true"]);
+    write(&shop.root.join("cups"), "cups\r\n");
+    let trace = shop.tmp.path().join("trace");
+    let result = run(shop.command(&["status"]).env("GIT_TRACE", &trace));
+    assert_eq!(result.code, EXIT_NOT_APPROVED, "{}", result.stderr);
+    let trace = read(&trace);
+    assert!(trace.contains("hash-object") && !trace.contains("fetch"), "{trace}");
+}
+
 /// A shop with a submodule `part` in which a file changed.
 fn shop_with_a_part() -> Shop {
     let shop = Shop::new();
@@ -762,18 +788,52 @@ fn shop_with_a_part() -> Shop {
     shop
 }
 
+fn review_with_its_part(shop: &Shop) {
+    let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&shop.root.join("part")), "--repo", &text(&shop.root)]);
+    shop.prepare(&mut command);
+    let (child, url) = shop.open(&mut command);
+    approve(&url);
+    let result = finish(child, 30);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+}
+
+/// Another program stages files at every call that reads or writes the index.
+fn whatever_another_program_stages_is_not_committed() {
+    let other = "cd \"$SHOP\"; echo 'price 9' > price; echo 'cups 9' > cups; \"$REAL_GIT\" add price cups";
+    let with_part = || {
+        let shop = shop_with_a_part();
+        write(&shop.root.join("price"), "price 2\n");
+        review_with_its_part(&shop);
+        shop
+    };
+    let alone = || {
+        let shop = Shop::new();
+        shop.review(&[]);
+        shop
+    };
+    for (start, command, calls) in [
+        (&alone as &dyn Fn() -> Shop, "write-tree", 2),
+        (&alone, "update-index", 2),
+        (&with_part, "write-tree", 5),
+        (&with_part, "update-index", 6),
+    ] {
+        for nth in 1..=calls {
+            let shop = start();
+            let mut commit = shop.command(&["commit", "--message", "change"]);
+            shop.act(&mut commit, &At { nth, ..at(command, other) });
+            let result = run(&mut commit);
+            assert!(shop.did_act(), "{command} has no call {nth}");
+            assert_eq!(git(&shop.root, &["ls-tree", "HEAD", "cups"]), "", "{command} {nth}");
+            let price = if result.code == EXIT_OK { "price 2\n" } else { "price 1\n" };
+            assert_eq!(git(&shop.root, &["show", "HEAD:price"]), price, "{command} {nth}: {}", result.stderr);
+        }
+    }
+}
+
 fn a_submodule_and_its_repository_commit_together() {
     let shop = shop_with_a_part();
     let part = shop.root.join("part");
-    let review = |shop: &Shop| {
-        let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&part), "--repo", &text(&shop.root)]);
-        shop.prepare(&mut command);
-        let (child, url) = shop.open(&mut command);
-        approve(&url);
-        let result = finish(child, 30);
-        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
-    };
-    review(&shop);
+    review_with_its_part(&shop);
     let result = shop.commit(None);
     assert_eq!(result.code, EXIT_OK, "{}{}", result.stdout, result.stderr);
     assert_eq!(git(&shop.root, &["rev-parse", "HEAD:part"]), git(&part, &["rev-parse", "HEAD"]));
@@ -842,6 +902,8 @@ fn a_filter_that_never_repeats_asks_for_git_add() {
 
 fn a_review_that_no_commit_can_follow_does_not_open() {
     let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    write(&shop.root.join("cups"), "cups\n");
     git(&shop.root, &["config", "core.autocrlf", "true"]);
     git(&shop.root, &["config", "core.safecrlf", "true"]);
     for command in ["preflight", "review"] {

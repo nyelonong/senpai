@@ -202,9 +202,13 @@ fn files_in(folder: &Path) -> Result<Vec<fs::DirEntry>> {
 /// it would take its hooks from senpai. So each command drops that first.
 fn config_hooks(git: &dyn Git, root: &[u8], settings: usize) -> Result<Vec<(String, OsString)>> {
     let found = git.run(root, &git::args(&["config", "-z", "--get-regexp", r"^hook\..*\.command$"]), &[0, 1])?;
-    let found = String::from_utf8_lossy(&found);
-    let commands = found.split('\0').filter_map(|entry| entry.split_once('\n')).filter(|(_, command)| !command.trim().is_empty());
-    Ok(commands.map(|(key, command)| (key.to_string(), git::keeping_settings(command, settings).into())).collect())
+    let entries = found.split(|&byte| byte == 0).filter_map(|entry| {
+        let end = entry.iter().position(|&byte| byte == b'\n')?;
+        Some((String::from_utf8_lossy(&entry[..end]).into_owned(), &entry[end + 1..]))
+    });
+    // An empty command is an error that Git itself reports.
+    let without_settings = |command: &[u8]| if command.trim_ascii().is_empty() { command.to_vec() } else { git::keeping_settings(command, settings) };
+    Ok(entries.map(|(key, command)| (key, os::os_string(without_settings(command)))).collect())
 }
 
 /// The hook of the person, called as Git calls it without senpai.

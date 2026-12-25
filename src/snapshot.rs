@@ -317,6 +317,15 @@ pub fn absolute_path(root: &[u8], path: &PyStr) -> Result<Vec<u8>> {
 }
 
 const SUBMODULE: &str = "160000";
+
+/// The id of a blob in a repository with ids of this length.
+fn blob_id(data: &[u8], length: usize) -> String {
+    match length {
+        64 => sha256_hex(&[format!("blob {}\0", data.len()).as_bytes(), data].concat()),
+        _ => git_blob_hash(data),
+    }
+}
+
 const CHANGES_EACH_TIME: &str = "changed while senpai read it, so try again. If a Git filter stores it differently each time, run `git add` for it first";
 
 /// The content of a file in the planned tree, or None when the tree has no such file.
@@ -341,20 +350,17 @@ pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Resu
         Ok(target) => Some(os::path_bytes(&target)),
         Err(_) => fs::read(os::os_path(&absolute)).ok(),
     };
-    if let Some(data) = on_disk.filter(|data| git_blob_hash(data) == blob) {
+    if let Some(data) = on_disk.filter(|data| blob_id(data, blob.len()) == blob) {
         return Ok(Some(data));
     }
-    let stored = || planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]);
-    if let Ok(data) = stored() {
-        return Ok(Some(data));
+    if planned.only_ids.contains(path) {
+        let mut args = git::args(&["hash-object", "-w", "--"]);
+        args.push(os::os_string(encode_path(path)?));
+        if tree::line(&planned.git.run(root, &args, &[0])?) != blob {
+            return Err(Error::Result(format!("{} {CHANGES_EACH_TIME}", path.display())));
+        }
     }
-    // The plan holds only the id of a new file.
-    let mut args = git::args(&["hash-object", "-w", "--"]);
-    args.push(os::os_string(encode_path(path)?));
-    if tree::line(&planned.git.run(root, &args, &[0])?) != blob {
-        return Err(Error::Result(format!("{} {CHANGES_EACH_TIME}", path.display())));
-    }
-    stored().map(Some)
+    planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]).map(Some)
 }
 
 /// Git shortens the ids in the `index` line by the size of the repository, so
@@ -446,8 +452,9 @@ fn resolve_commit(git: &dyn Git, root: &[u8], revision: &str) -> Result<String> 
     })
 }
 
-fn merge_base(git: &dyn Git, root: &[u8], base: &str, head: &str) -> Result<String> {
-    let output = git.run(root, &git::args(&["merge-base", base, head]), &[0, 1])?;
+/// A history that `git replace --graft` joined has its merge base only with the replacement.
+fn merge_base(root: &[u8], base: &str, head: &str) -> Result<String> {
+    let output = GitWith(Vec::new()).run(root, &git::args(&["merge-base", base, head]), &[0, 1])?;
     single_object_id(&output).ok_or_else(|| {
         Error::Git(format!(
             "{base} and {head} share no merge base in {}",
@@ -481,7 +488,7 @@ pub fn resolve_range(git: &dyn Git, root: &[u8], repository: &Repository) -> Res
         Some(head) => head.clone(),
         None => resolve_commit(git, root, "HEAD")?,
     };
-    Ok(Range { baseline: merge_base(git, root, &base, &tip)?, head, from_base: true, pull_request: None })
+    Ok(Range { baseline: merge_base(root, &base, &tip)?, head, from_base: true, pull_request: None })
 }
 
 /// A pull request is the range from its base commit to its head commit, as
@@ -500,7 +507,7 @@ fn resolve_pull_request(git: &dyn Git, root: &[u8], pr: &str) -> Result<Range> {
     let base = local(&pull_request.base_oid)?;
     let head = local(&pull_request.head_oid)?;
     Ok(Range {
-        baseline: merge_base(git, root, &base, &head)?,
+        baseline: merge_base(root, &base, &head)?,
         head: Some(head),
         from_base: true,
         pull_request: Some(pull_request),
