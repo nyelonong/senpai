@@ -320,6 +320,7 @@ fn face_id_works_only_from_its_own_port() {
         assert_eq!(add(answer.clone()), 403, "{}", answer.origin);
     }
     assert_eq!(add(Answer::from(&phones)), 204);
+    phones.keep_unlocked(&phone);
 
     let (mut review, path, _) = waiting_review(&phones);
     let path = format!("{path}api/doc-decision");

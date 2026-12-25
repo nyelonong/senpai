@@ -36,6 +36,15 @@ impl LiveKeys {
         key
     }
 
+    pub(crate) fn is_open(&self, phone: &str, key: &str, now: u64) -> bool {
+        self.0.iter().any(|live| live.phone == phone && html::constant_time_eq(&live.key, key) && live.is_live(now))
+    }
+
+    /// For what a sandboxed file loads: a browser sends no key with it.
+    pub(crate) fn is_in_use(&self, phone: &str, now: u64) -> bool {
+        self.0.iter().any(|live| live.phone == phone && live.is_live(now))
+    }
+
     /// Only this gives a key more time.
     pub(crate) fn report_in_front(&mut self, phone: &str, key: &str, now: u64) -> bool {
         self.find(phone, key, now).map(|live| live.in_front = now).is_some()
@@ -56,5 +65,24 @@ mod tests {
         assert!(keys.report_in_front("pocket", &key, START + 329 + 329));
         assert!(!keys.report_in_front("pocket", &key, START + 329 + 329 + 330));
         assert!(!keys.report_in_front("pocket", &key, START + 329 + 329), "a clock that was set back does not bring it to life");
+    }
+
+    #[test]
+    fn reading_gives_a_key_no_more_time() {
+        let mut keys = LiveKeys::default();
+        let key = keys.create("pocket", START);
+        for second in (0..330).step_by(3) {
+            assert!(keys.is_open("pocket", &key, START + second) && keys.is_in_use("pocket", START + second));
+        }
+        assert!(!keys.is_open("pocket", &key, START + 330) && !keys.is_in_use("pocket", START + 330));
+        assert!(!keys.is_open("pocket", &key, START - 330), "a clock that was set back ends it too");
+    }
+
+    #[test]
+    fn a_key_opens_only_the_files_of_its_own_phone() {
+        let mut keys = LiveKeys::default();
+        let key = keys.create("pocket", START);
+        assert!(!keys.is_open("tablet", &key, START) && !keys.is_in_use("tablet", START));
+        assert!(!keys.is_open("pocket", "", START) && !keys.is_open("pocket", &key[1..], START));
     }
 }

@@ -1479,14 +1479,16 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let (path, _) = html::split_target(request.url());
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let is_get = request.method() == &tiny_http::Method::Get;
+    let is_post = request.method() == &tiny_http::Method::Post;
     match parts[..] {
-        ["phone", "code"] if request.method() == &tiny_http::Method::Post => return add_phone(service, request),
+        ["phone", "code"] if is_post => return add_phone(service, request),
         ["phone", name @ ("manifest.json" | "icon.png")] if is_get => return phone::serve_asset(request, name),
         _ => {}
     }
     let Some(request) = html::diagram_asset(request, &path) else { return };
     let first = parts.first().copied().unwrap_or_default();
-    if is_get && phones.owns_file_token(first, &service.file_token) {
+    let is_in_use = |phone: &phone::Phone| service.lock().phone_keys.is_in_use(phone.id(), os::unix_seconds());
+    if is_get && phones.owner_of_file_token(first, &service.file_token).is_some_and(is_in_use) {
         return work_page::serve_file(request, &parts[1..], Visitor::Phone);
     }
     let Some(phone) = phones.signed_in(&request) else {
@@ -1496,11 +1498,12 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         };
     };
     let visitor = Visitor::Phone;
-    if !is_get {
+    if is_post {
         match parts[..] {
             ["phone", "challenge"] => return serve_challenge(service, request, phone),
             ["phone", "passkey"] => return add_passkey(service, request, &path),
             ["phone", "unlock"] => return unlock_phone(service, request, &phones, phone, &path),
+            ["phone", "in-front"] => return report_in_front(service, request, phone),
             _ => {}
         }
     }
@@ -1510,19 +1513,22 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             false => html::fail(request, 403, phone::NEEDS_FACE_ID),
         };
     }
+    if is_get {
+        match parts[..] {
+            [] | ["inbox"] | ["work"] | ["inbox", "work"] => return work_page::serve_page(request, "/", visitor),
+            ["vendor" | "font", _] | [_, "vendor" | "font", _] => return serve_static(request, &parts[parts.len() - 2..]),
+            ["phone", "again"] => return phone::serve_add_page(request, phone::AddPage::Again),
+            [_] => return html::serve_phone_review(request, visitor),
+            _ => {}
+        }
+    }
+    let key = address::header(&request, UNLOCKED_HEADER).unwrap_or_default();
+    if !service.lock().phone_keys.is_open(phone.id(), key, os::unix_seconds()) {
+        return html::fail(request, 423, LOCKED);
+    }
     service.visits.note(&request, phone);
     if !is_get {
-        return match parts[..] {
-            ["phone", "in-front"] => report_in_front(service, request, phone),
-            _ => act_from_phone(service, request, &path, &parts),
-        };
-    }
-    match parts[..] {
-        [] | ["inbox"] | ["work"] | ["inbox", "work"] => return work_page::serve_page(request, "/", visitor),
-        ["vendor" | "font", _] | [_, "vendor" | "font", _] => return serve_static(request, &parts[parts.len() - 2..]),
-        ["phone", "again"] => return phone::serve_add_page(request, phone::AddPage::Again),
-        [_] => return html::serve_phone_review(request, visitor),
-        _ => {}
+        return act_from_phone(service, request, &path, &parts);
     }
     if let Some(session) = service.session(first) {
         return html::handle(&session, request, true, visitor);

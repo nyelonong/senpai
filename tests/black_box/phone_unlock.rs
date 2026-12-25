@@ -1,5 +1,5 @@
 use crate::phone::{waiting_review, Phones};
-use crate::phone_acts::{Answer, FaceId, APPROVE};
+use crate::phone_acts::{Answer, FaceId, APPROVE, UNLOCKED};
 use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -9,6 +9,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_key_works_only_for_its_own_phone", a_key_works_only_for_its_own_phone),
     ("a_disconnect_or_a_restart_ends_the_key", a_disconnect_or_a_restart_ends_the_key),
     ("each_page_of_a_phone_has_the_lock_and_no_data", each_page_of_a_phone_has_the_lock_and_no_data),
+    ("a_locked_phone_gets_no_data_from_any_address", a_locked_phone_gets_no_data_from_any_address),
+    ("a_file_opens_only_while_its_phone_is_unlocked", a_file_opens_only_while_its_phone_is_unlocked),
+    ("a_locked_phone_leaves_no_trace", a_locked_phone_leaves_no_trace),
     ("a_phone_without_face_id_gets_no_key", a_phone_without_face_id_gets_no_key),
 ];
 
@@ -121,4 +124,121 @@ fn each_page_of_a_phone_has_the_lock_and_no_data() {
         assert!(!of_computer.contains("id=\"lock\"") && !of_computer.contains("__SENPAI_LOCK"), "{path}");
     }
     crate::phone_acts::stop(review);
+}
+
+/// Each address in the match arms of the service, with a real name for each
+/// variable, so that a new one is in this test without a change here.
+fn addresses_in(source: &str, names: &dyn Fn(&str) -> Vec<String>) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for arm in source.split('[').skip(1).filter_map(|rest| rest.split(']').next()) {
+        let parts: Vec<&str> = arm.split(',').map(str::trim).collect();
+        let is_address = arm.contains('"') && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || " \"|_-@.".contains(c)));
+        if !is_address {
+            continue;
+        }
+        let mut found = vec![String::new()];
+        for part in parts {
+            let choices: Vec<String> = match part.contains('"') {
+                true => part.split('"').skip(1).step_by(2).map(str::to_string).collect(),
+                false => names(part.split(['@', ' ']).next().unwrap()),
+            };
+            found = found.iter().flat_map(|start| choices.iter().map(move |choice| format!("{start}/{choice}"))).collect();
+        }
+        addresses.extend(found);
+    }
+    addresses
+}
+
+fn is_open_to_all(method: &str, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let is_page = matches!(parts[..], [] | [_] | ["inbox", "work"] | ["phone", "again"]);
+    let is_part_of_a_page = matches!(parts[..], ["phone", "manifest.json" | "icon.png"] | ["senpai-diagram", "mermaid.js"] | ["vendor" | "font", _] | [_, "vendor" | "font", _]);
+    let is_question = matches!(parts[..], ["phone", "code" | "challenge" | "passkey" | "unlock"]);
+    if method == "GET" { is_page || is_part_of_a_page } else { method == "POST" && is_question }
+}
+
+fn a_locked_phone_gets_no_data_from_any_address() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let desk = &phones.service.desk;
+    write(&desk.tmp.path().join("cups.html"), "<p>Sell cups.</p>");
+    desk.ok(&["task", "add", "Sell cups"]);
+    desk.ok(&["task", "attach", "1", "cups.html"]);
+    let (review, path, key) = waiting_review(&phones);
+    let review_token = path.trim_matches('/').to_string();
+    let file = phones.get(&phone.cookie, "/api/works/build-with-ai/1").json()["files"][0]["url"].as_str().unwrap().to_string();
+    let file_token = file.split('/').nth(1).unwrap().to_string();
+    let items = phones.get(&phone.cookie, "/api/items").json();
+    assert_eq!(items["items"].as_array().unwrap().len(), 1);
+
+    let names = |variable: &str| match variable {
+        "work" => vec!["build-with-ai".to_string(), "no-such-work".into()],
+        "task" => vec!["1".into(), "9".into()],
+        "name" => vec!["cups.html".into(), "markdown-it.min.js".into()],
+        "words" => vec!["cups".into()],
+        _ => vec!["cups".into()],
+    };
+    let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
+    let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups"] {
+        assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
+    }
+    found.sort();
+    found.dedup();
+    let starts = ["".to_string(), "/inbox".into(), format!("/{review_token}"), format!("/{file_token}"), "/no-such-token".into()];
+    let mut all: Vec<String> = starts.iter().flat_map(|start| found.iter().map(move |path| format!("{start}{path}"))).collect();
+    all.extend([file.clone(), "/".into(), path.clone(), "/api/works?page=visible".into(), format!("{path}api/closing?page=1"), "/new-page/of/tomorrow".into()]);
+
+    let titles = ["Sell cups", "Build with AI", "cups.html\"", "approve the plan", key.as_str()];
+    let mut refused = 0;
+    for method in ["GET", "POST", "HEAD", "PUT", "DELETE"] {
+        for path in &all {
+            let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie), (UNLOCKED, "wrong"), ("X-Senpai-Key", &key)];
+            let answer = phones.call_as(&headers, method, path, "");
+            let text = answer.text();
+            if method == "GET" && path.starts_with(&format!("/{file_token}/")) {
+                assert_eq!(answer.status, if path == &file { 200 } else { 404 }, "{path}: the other page of this phone is unlocked, and this opens only files");
+                continue;
+            }
+            assert!(!titles.iter().any(|title| text.contains(title)), "{method} {path}: {text}");
+            if is_open_to_all(method, path.split('?').next().unwrap()) {
+                assert_ne!(answer.status, 423, "{method} {path}");
+                continue;
+            }
+            refused += 1;
+            let body = if method == "HEAD" { "" } else { "{\"error\": \"senpai is locked. Open it on this phone and unlock it.\"}" };
+            assert_eq!((answer.status, text.as_str()), (423, body), "{method} {path}");
+        }
+    }
+    assert!(refused > 500, "{refused}");
+    crate::phone_acts::stop(review);
+}
+
+fn a_file_opens_only_while_its_phone_is_unlocked() {
+    let mut phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let desk = &phones.service.desk;
+    write(&desk.tmp.path().join("cups.html"), "<p>Sell cups.</p>");
+    desk.ok(&["task", "add", "Sell cups"]);
+    desk.ok(&["task", "attach", "1", "cups.html"]);
+    let file = phones.get(&phone.cookie, "/api/works/build-with-ai/1").json()["files"][0]["url"].as_str().unwrap().to_string();
+    assert!(phones.get("", &file).text().contains("Sell cups."), "a sandboxed file sends no cookie");
+    phones.service.stop();
+    phones.service.start();
+    let unknown = format!("/{}/build-with-ai/1/cups.html", "x".repeat(43));
+    let [locked, unknown] = [&file, &unknown].map(|file| phones.get("", file));
+    assert_eq!((locked.status, without_nonce(&locked.text())), (unknown.status, without_nonce(&unknown.text())));
+}
+
+fn a_locked_phone_leaves_no_trace() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let key = phones.service.sign_in();
+    for path in ["/", "/api/works", "/any-review/api/doc"] {
+        phones.call_as(&[("Host", &phones.host), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie), (UNLOCKED, "")], "GET", path, "");
+    }
+    let used = || phones.service.get("/api/phones", Some(&key)).json()["phones"][0]["used"].clone();
+    assert_eq!(used(), json!(null), "a phone that is locked is not in use");
+    assert_eq!(phones.get(&phone.cookie, "/api/works").status, 200);
+    assert_eq!(used(), json!({"minutes": 0}));
 }

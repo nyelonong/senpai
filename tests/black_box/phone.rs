@@ -214,8 +214,9 @@ impl Phones {
 
     /// A restart of the service ends each key.
     pub fn unlock_again(&self) {
-        let phones: Vec<_> = self.unlocked.lock().unwrap().iter().map(|(cookie, (key, _))| FaceId { cookie: cookie.clone(), key: key.clone() }).collect();
-        phones.iter().for_each(|phone| self.keep_unlocked(phone));
+        let phones: Vec<_> = self.unlocked.lock().unwrap().drain().map(|(cookie, (key, _))| FaceId { cookie, key }).collect();
+        let is_added = |phone: &&FaceId| self.get(&phone.cookie, "/api/works").status != 401;
+        phones.iter().filter(is_added).for_each(|phone| self.keep_unlocked(phone));
     }
 
     pub fn add_without_face_id(&self, name: &str) -> String {
@@ -309,6 +310,7 @@ fn a_removed_phone_sees_nothing() {
     assert!(unknown.code == EXIT_ERROR && unknown.stderr.contains("kept"), "{unknown:?}");
     phones.service.stop();
     phones.service.start();
+    phones.unlock_again();
     assert_eq!(phones.get(&kept, "/api/works").status, 200, "a restart keeps the phones");
 }
 

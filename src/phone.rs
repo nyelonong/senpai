@@ -190,8 +190,8 @@ impl Phones {
         &self.host
     }
 
-    pub(crate) fn owns_file_token(&self, token: &str, secret: &str) -> bool {
-        self.phones.iter().any(|phone| html::constant_time_eq(&phone.file_token(secret), token))
+    pub(crate) fn owner_of_file_token(&self, token: &str, secret: &str) -> Option<&Phone> {
+        self.phones.iter().find(|phone| html::constant_time_eq(&phone.file_token(secret), token))
     }
 }
 
