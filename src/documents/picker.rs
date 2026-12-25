@@ -53,6 +53,8 @@ fn answer_in<T: Send + 'static>(time: Duration, look: impl FnOnce() -> Outcome<T
     answers.recv_timeout(time).unwrap_or_else(|_| Err(NO_ANSWER.into()))
 }
 
+const NOT_OFFERED: &str = "senpai does not offer this folder. Write its path in config.yaml.";
+
 const NO_ANSWER: &str = if cfg!(target_os = "macos") {
     "This folder does not answer. If macOS asks for permission, answer it, then try again."
 } else {
@@ -75,7 +77,7 @@ fn place(at: &str) -> Outcome<PathBuf> {
     let below = Path::new(at);
     let is_offered = |part: Component| matches!(part, Component::Normal(name) if !is_skipped(name));
     if !below.components().all(is_offered) {
-        return Err("senpai does not offer this folder. Write its path in config.yaml.".into());
+        return Err(NOT_OFFERED.into());
     }
     if at.contains('*') {
         return Err("senpai cannot list a folder with * in its name.".into());
@@ -221,10 +223,15 @@ pub(super) fn count(at: String) -> Outcome<Object> {
     })
 }
 
+fn offered(at: &str) -> Outcome<PathBuf> {
+    let folder = place(at)?;
+    std::fs::read_dir(&folder).map_err(|e| why(&folder, &e))?;
+    Ok(folder)
+}
+
 pub(super) fn add(at: String, only: Option<&'static str>) -> Outcome<Object> {
     let (folder, covered) = answer_in(ANSWER_TIME, move || {
-        let folder = place(&at)?;
-        std::fs::read_dir(&folder).map_err(|e| why(&folder, &e))?;
+        let folder = offered(&at)?;
         let parts = folders::read().listed.into_iter().map(|listed| listed.folder).filter(|part| only.is_none() && part.base == folder && !part.is_whole());
         let covered: Vec<DocumentFolder> = parts.filter(|part| covers_all_of(&folder, part)).collect();
         Ok((DocumentFolder { base: folder, below: only.unwrap_or_default().into() }, covered))
@@ -232,6 +239,21 @@ pub(super) fn add(at: String, only: Option<&'static str>) -> Outcome<Object> {
     let text = folder.to_text();
     let Added { replaced } = folders::add(folder, &covered)?;
     Ok(Object::new().with("folder", text).with("replaced", replaced))
+}
+
+pub(super) fn undo(folder: DocumentFolder, at: Option<usize>) -> Outcome<Object> {
+    if at.is_some() {
+        let DocumentFolder { base, below } = folder.clone();
+        answer_in(ANSWER_TIME, move || {
+            let home = folders::home_folder().ok_or(folders::OUTSIDE_HOME)?;
+            let from_home = base.strip_prefix(home).map_err(|_| folders::OUTSIDE_HOME)?;
+            if !below.as_os_str().is_empty() && below != Path::new(DOCS) {
+                return Err(NOT_OFFERED.into());
+            }
+            offered(from_home.to_str().ok_or(NOT_OFFERED)?).map(drop)
+        })?;
+    }
+    folders::undo(folder, at).map(|()| Object::new())
 }
 
 #[cfg(test)]

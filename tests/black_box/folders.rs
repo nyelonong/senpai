@@ -23,7 +23,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page", the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page),
     ("the_list_of_the_page_follows_the_home_folder", the_list_of_the_page_follows_the_home_folder),
     ("all_of_a_folder_replaces_only_a_part_that_it_lists_too", all_of_a_folder_replaces_only_a_part_that_it_lists_too),
+    ("a_damaged_config_lets_nothing_in_through_stop_and_undo", a_damaged_config_lets_nothing_in_through_stop_and_undo),
+    ("an_undo_passes_the_checks_of_an_added_folder", an_undo_passes_the_checks_of_an_added_folder),
     ("the_count_and_the_list_agree_about_linked_worktrees", the_count_and_the_list_agree_about_linked_worktrees),
+    ("a_name_in_another_case_is_not_called_a_link", a_name_in_another_case_is_not_called_a_link),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -432,6 +435,45 @@ fn all_of_a_folder_replaces_only_a_part_that_it_lists_too() {
     assert_eq!(shop.names(), [".notes/a.md", "pages/p.md", "shop-web/README.md", "shop-web/docs/refunds.md", "till/docs/taxes.md"]);
 }
 
+fn a_damaged_config_lets_nothing_in_through_stop_and_undo() {
+    let shop = Shop::everyday();
+    shop.save(&["handbook", "gone"], &[]);
+    shop.stop("notes");
+    let damaged = "folders:\n\t- ~/notes\n";
+    let desk = &shop.phones.service.desk;
+    desk.configure(damaged);
+    let outside = desk.tmp.path().join("outside");
+    write(&outside.join("a.md"), "# Secret\n");
+    for folder in [outside.to_str().unwrap().to_string(), shop.full("code/**/docs")] {
+        let before = read(&shop.saved());
+        let refused = shop.post("stop", json!({"folder": folder}));
+        assert!(refused.status == 500 && refused.text().contains("config.yaml"), "{folder}: {}", refused.text());
+        assert_eq!(shop.post("undo", json!({"folder": folder, "at": null})).status, 500, "{folder}");
+        assert_eq!(read(&shop.saved()), before);
+    }
+    assert_eq!(shop.post("undo", json!({"folder": outside, "at": 0})).status, 500);
+    let saved = || serde_json::from_str::<Value>(&read(&shop.saved())).unwrap();
+    assert_eq!(shop.undo("notes", json!(null)).status, 200);
+    assert_eq!(saved()["removed"], json!([]));
+    assert_eq!(saved()["added"].as_array().unwrap().len(), 2, "a folder of the config is not one of the page: {}", saved());
+    let at = shop.stop("handbook")["at"].clone();
+    assert_eq!(shop.undo("handbook", at).status, 200);
+    assert_eq!(shop.names(), ["opening.md", "staff/tips.md"]);
+    desk.configure("folders: [~/notes, ~/code/**/docs]\n");
+    assert_eq!(shop.paths(), ["~/notes", "~/code", "~/handbook", "~/gone"]);
+}
+
+fn an_undo_passes_the_checks_of_an_added_folder() {
+    let shop = Shop::everyday();
+    write(&shop.person().join(".secret/a.md"), "# Secret\n");
+    for (name, why) in [(".secret", "does not offer"), ("vendor", "does not offer"), ("gone", "is gone"), ("notes/cups.md", "not a folder"), ("code/**/.secret", "does not offer")] {
+        let refused = shop.undo(name, json!(0));
+        assert!(refused.status == 500 && refused.text().contains(why), "{name}: {}", refused.text());
+    }
+    assert_eq!(shop.undo("handbook", json!(null)).status, 500, "nobody stopped it");
+    assert!(!shop.saved().exists());
+}
+
 fn the_count_and_the_list_agree_about_linked_worktrees() {
     let shop = Shop::new("");
     let person = shop.person();
@@ -450,6 +492,15 @@ fn the_count_and_the_list_agree_about_linked_worktrees() {
     let inside = shop.get("/api/folders/inside?at=shops").json();
     let listed: Vec<Value> = inside["folders"].as_array().unwrap().iter().map(|row| json!([row["name"], row["isListed"]])).collect();
     assert_eq!(listed, [json!(["labels", true]), json!(["till", true]), json!(["web", true]), json!(["web-fix", false])]);
+}
+
+fn a_name_in_another_case_is_not_called_a_link() {
+    let shop = Shop::everyday();
+    if !shop.person().join("HANDBOOK").exists() {
+        return;
+    }
+    let refused = shop.post("add", json!({"at": "HANDBOOK", "only": null}));
+    assert!(refused.status == 500 && !refused.text().contains("link") && refused.text().contains("/handbook"), "{}", refused.text());
 }
 
 fn the_list_of_the_page_changes_the_list_of_the_config() {

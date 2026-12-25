@@ -38,7 +38,7 @@ impl Change {
         match self {
             Self::Add { at, only } => picker::add(at, only),
             Self::Stop(folder) => folders::stop(&folder).map(|at| Object::new().with("at", at.map_or(Value::Null, Value::from))),
-            Self::Undo { folder, at } => folders::undo(folder, at).map(|()| Object::new()),
+            Self::Undo { folder, at } => picker::undo(folder, at),
         }
     }
 }

@@ -135,6 +135,9 @@ fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Fold
 pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
     change(|added, removed, config| {
         let at = added.iter().position(|known| known == folder);
+        if at.is_none() && config.is_none() {
+            return Err("senpai cannot read config.yaml, so it does not know whether this folder is in the list. Repair the file, then try again.".into());
+        }
         at.map(|at| added.remove(at));
         if config.is_none_or(|config| config.contains(folder)) && !removed.contains(folder) {
             removed.push(folder.clone());
@@ -143,18 +146,22 @@ pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
     })
 }
 
+/// `at` is the place of a folder that the page added. The caller has checked
+/// that folder like a new one.
 pub(super) fn undo(folder: Folder, at: Option<usize>) -> Outcome<()> {
     change(|added, removed, config| {
         let was_removed = removed.contains(&folder);
         removed.retain(|known| *known != folder);
-        if config.is_some_and(|config| config.contains(&folder)) || added.contains(&folder) {
-            return Ok(());
+        let is_listed = added.contains(&folder) || config.is_some_and(|config| config.contains(&folder));
+        match at {
+            _ if is_listed => Ok(()),
+            Some(at) => {
+                added.insert(at.min(added.len()), folder);
+                Ok(())
+            }
+            None if was_removed && config.is_none() => Ok(()),
+            None => Err("Nothing to list again: this folder is not in config.yaml.".into()),
         }
-        if !was_removed {
-            refuse_outside_home(&folder.base)?;
-        }
-        added.insert(at.unwrap_or(added.len()).min(added.len()), folder);
-        Ok(())
     })
 }
 
@@ -178,18 +185,22 @@ pub(super) fn add(folder: Folder, covered: &[Folder]) -> Outcome<Added> {
     })
 }
 
-const OUTSIDE_HOME: &str = "The page lists only folders in your home folder. For another one, write its path in config.yaml.";
+pub(super) const OUTSIDE_HOME: &str = "The page lists only folders in your home folder. For another one, write its path in config.yaml.";
 
 pub(super) fn refuse_outside_home(folder: &Path) -> Outcome<()> {
     let home = home_folder().ok_or(OUTSIDE_HOME)?;
     let below = folder.strip_prefix(&home).map_err(|_| OUTSIDE_HOME)?;
     let real_home = fs::canonicalize(&home).map_err(|e| failed("read", &home, &e))?;
-    match fs::canonicalize(folder) {
-        Ok(real) if real == real_home.join(below) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(failed("read", folder, &e)),
-        Ok(real) => Err(format!("{} is a link to {}. To list it, write its path in config.yaml.", folder.display(), real.display())),
+    let real = fs::canonicalize(folder).map_err(|e| failed("read", folder, &e))?;
+    if real == real_home.join(below) {
+        return Ok(());
     }
+    let has_link = folder.ancestors().take(below.iter().count()).any(Path::is_symlink);
+    Err(if has_link {
+        format!("{} is a link to {}. To list it, write its path in config.yaml.", folder.display(), real.display())
+    } else {
+        format!("The name of this folder is written in another way: {}. Choose it by that name.", real.display())
+    })
 }
 
 pub(super) fn home_folder() -> Option<PathBuf> {
