@@ -8,6 +8,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("pi_says_when_it_works_asks_and_is_done", pi_says_when_it_works_asks_and_is_done),
     ("antigravity_says_when_it_works_asks_and_is_done", antigravity_says_when_it_works_asks_and_is_done),
     ("an_agent_shows_its_project_and_its_task", an_agent_shows_its_project_and_its_task),
+    ("the_page_says_told_only_for_an_agent_that_got_the_text", the_page_says_told_only_for_an_agent_that_got_the_text),
     ("a_report_keeps_no_text_of_the_conversation", a_report_keeps_no_text_of_the_conversation),
     ("an_agent_that_ended_without_a_word_is_gone", an_agent_that_ended_without_a_word_is_gone),
     ("many_sessions_that_resume_together_are_all_shown", many_sessions_that_resume_together_are_all_shown),
@@ -201,6 +202,28 @@ fn an_agent_shows_its_project_and_its_task() {
     let all = agents.listed();
     assert_eq!(all.len(), 1, "one process has one open conversation");
     assert_eq!((&all[0]["project"], &all[0]["task"]["id"]), (&json!("shop"), &json!(1)));
+}
+
+fn the_page_says_told_only_for_an_agent_that_got_the_text() {
+    let agents = Agents::new();
+    agents.desk.ok(&["session", "set", "build-with-ai", "--task", "1", "--session", "one"]);
+    let state = || (agents.listed()[0]["told"].clone(), agents.listed()[0]["can_be_told"].clone());
+    let tool = || {
+        let event = json!({"session_id": "one", "hook_event_name": "PostToolUse"}).to_string();
+        run_with(&mut agents.desk.command(&["session", "hook", "claude"]), Some(event.as_bytes()), 30).stdout
+    };
+    agents.report("claude", &claude("UserPromptSubmit", json!({})));
+    assert_eq!(state(), (Value::Null, json!(false)), "a report alone gives the agent no text");
+    agents.desk.ok(&["work", "park", "build-with-ai", "--note", "Holiday"]);
+    assert_eq!(state(), (json!(false), json!(false)));
+    assert!(tool().contains("is parked now"));
+    assert_eq!(state(), (json!(true), json!(true)));
+    agents.desk.ok(&["work", "park", "build-with-ai", "--note", "Other work first"]);
+    assert_eq!(state().0, json!(false), "it does not know the new reason");
+    agents.desk.ok(&["work", "resume", "build-with-ai"]);
+    assert_eq!(state(), (Value::Null, json!(true)));
+    write(&agents.desk.home().join("sessions/one/heard"), "1000");
+    assert_eq!(state(), (Value::Null, json!(false)), "the settings can lose the hook");
 }
 
 fn a_report_keeps_no_text_of_the_conversation() {

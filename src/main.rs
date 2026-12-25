@@ -54,6 +54,7 @@ mod tui;
 mod watch;
 mod work;
 mod work_page;
+mod work_state;
 mod yaml;
 
 use std::process::ExitCode;

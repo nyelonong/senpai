@@ -505,7 +505,9 @@ senpai task list
 - `work new --goal TEXT` or `work set ID --goal TEXT` says when the work is finished.
   `work park ID --note TEXT` puts it aside, `work close ID --outcome done|dropped` ends it, and
   `work resume ID` makes it active again. `done` needs a work without open tasks, and
-  `dropped` needs a `--note`. A closed work takes no changes.
+  `dropped` needs a `--note`. A closed work takes no changes. `log.jsonl` keeps each park, resume and
+  close with its reason.
+- [The page](#park-finish-and-drop-on-the-page) can do the same, with the same rules.
 - `work.max_active` in the global config limits the active works, and `work.close_questions`
   asks for one `--answer` each when a work closes. The answers are in `log.jsonl`. Both are
   refused in a `.workbench.yaml`.
@@ -555,7 +557,8 @@ of a small screen:
 - **Works** lists every work. A work shows one line for each task. The tasks that wait for you, are
   blocked or are in progress are in view; each other state, **Done** too, is one row with its count
   that opens its tasks. A task that waits for you or is blocked also shows the first sentence of its
-  reason or next step, and its age. A click on the title of the work shows its goal. A task shows
+  reason or next step, and its age. A click on the title of the work shows its goal and
+  the buttons to [park or end it](#park-finish-and-drop-on-the-page). A task shows
   its reason, next step, deadline, age, sketch and files. A task that waits for you
   [takes your answer](#wait-for-the-answer-to-a-task) there.
 - The agents that run are one folded row below the list. An agent that needs you stays at the top.
@@ -587,7 +590,7 @@ review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decisi
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
 
-- In your work, the page changes only what you answer to a task. A visible page updates itself every 3 seconds, and a
+- In your work, the page changes only what you answer to a task, and the state of a work when you press its button. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
   fixed address updates the list beside it once a minute, and only on a wide screen.
 - When the works cannot be read, the page still shows each waiting review and question, with the error.
@@ -611,6 +614,32 @@ review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decisi
   fetch data or reach the inbox. It can load images, styles and scripts from other attached
   files, and nothing from the internet.
 - While the page is open, the service keeps running.
+
+#### Park, Finish and Drop on the page
+
+A click on the title of a work shows **Park**, **Finish** and **Drop**. A work with all tasks done shows
+**Finish** below its title. A parked work has **Resume**, and a closed one **Reopen**.
+
+| Button | Command | What it needs |
+| --- | --- | --- |
+| **Park** | `work park` | A reason. Choose one, write one, or both |
+| **Finish** | `work close --outcome done` | No open task, no answer that waits for an agent, and the answers to `work.close_questions` |
+| **Drop** | `work close --outcome dropped` | A reason, no answer that waits for an agent, and the same answers |
+| **Resume**, **Reopen** | `work resume` | Room below `work.max_active`. When there is none, choose a work to park first, in one step |
+
+- The buttons are at [the fixed address](#an-address-that-stays-the-same) and on
+  [a phone](#the-page-for-phones) that you added, which asks for Face ID each time. At an address with a
+  token there are none.
+- The box shows the agents that have the work open, the tasks that wait for you, and on macOS the
+  services that run in its repositories. The page stops no service: use
+  [**Running**](#the-programs-that-run-now).
+- When the work changed after you opened the box, senpai changes nothing and says so. A failed write
+  also leaves everything as it was, also when one work is parked to resume another.
+- Those two works are two files, the parked one first. When senpai is killed or the computer stops between
+  them, the first work is parked and the other one is not active yet. Press **Resume** or **Reopen**
+  again: there is room for it now. Its log then has that entry twice.
+- Your typed text stays while the page updates, and also when you close the box, until you close the tab.
+- An answer to a closing question is under the title of the closed work.
 
 ### Documents
 
@@ -746,6 +775,39 @@ Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/
   needs you until that tool has finished.
 - Antigravity has no hook for a permission question, so it still shows as working then. It
   shows up at its first message, not at its start, and works until its background tasks end.
+
+#### Tell an agent to stop
+
+When a work is parked or closed, `senpai session hook` tells each agent that works on it, once, after its
+next tool call, and again only after a compaction. A closed work also says that the agent must not reopen it. The same hook gives an agent
+its task back after a start, `/clear` or a compaction, and asks it at 60% of its context to save its
+state. Leave it out when another hook of yours does that.
+
+Add these beside the hooks above. For Claude Code:
+
+```json
+{"hooks": {
+  "SessionStart": [{"hooks": [{"type": "command", "command": "senpai session hook claude", "timeout": 5}]}],
+  "PostToolUse": [{"hooks": [{"type": "command", "command": "senpai session hook claude", "timeout": 5}]}]
+}}
+```
+
+For Antigravity, which it tells before its next message to the model:
+
+```json
+{"senpai-hook": {
+  "PreInvocation": [{"type": "command", "command": "senpai session hook agy", "timeout": 5}]
+}}
+```
+
+- The extension in `integrations/pi` does not call it. An extension of your own can send
+  `{"event": "tool_result", "session": ID}` to `senpai session hook pi`, and add the `context` of the
+  answer to the conversation.
+- The task must be recorded with `senpai session set`, or come from `SENPAI_WORK`.
+- The page says **senpai tells it to stop** only for an agent whose hook ran in the last 10 minutes before
+  its last report. For another one it says **Tell it to stop**: do that yourself.
+- After the change, the work shows each agent that still has it open, with **Not told yet** or **Told to
+  stop**. Told means that the hook gave it the text. An agent can still go on.
 
 ### The programs that run now
 

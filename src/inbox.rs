@@ -1766,6 +1766,7 @@ enum PhoneAction {
     Talk { session: Arc<Session>, action: TalkAction },
     Answer,
     AnswerTask,
+    ChangeWork,
     Keep,
     Stop,
 }
@@ -1775,6 +1776,7 @@ impl PhoneAction {
         match *parts {
             ["inbox", "api", "answer"] | ["api", "answer"] => Some(Self::Answer),
             ["inbox", "api", "task-answer"] | ["api", "task-answer"] => Some(Self::AnswerTask),
+            ["inbox", "api", "work-state"] | ["api", "work-state"] => Some(Self::ChangeWork),
             ["api", "running", "keep"] => Some(Self::Keep),
             ["api", "running", "stop"] => Some(Self::Stop),
             [token, "api", kind @ ("decision" | "doc-decision")] => {
@@ -1818,6 +1820,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str
         PhoneAction::Talk { session, action } => html::talk(&session, request, action, &body),
         PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone),
         PhoneAction::AnswerTask => work_page::serve_task_answer(request, &body),
+        PhoneAction::ChangeWork => work_page::serve_work_state(request, &body),
         PhoneAction::Keep => work_page::serve_keep(request, &body),
         PhoneAction::Stop => work_page::serve_stop(request, &body),
     }
@@ -1871,6 +1874,10 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
         (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list(request, None),
         (tiny_http::Method::Post, ["api", "phones", "remove"]) => match read_answer(&mut request) {
             Ok(body) => phone_page::serve_remove(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
+        (tiny_http::Method::Post, ["api", "work-state"]) => match read_answer(&mut request) {
+            Ok(body) => work_page::serve_work_state(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
         (tiny_http::Method::Get, ["api", "folders", look]) => documents::serve_look(request, look),

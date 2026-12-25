@@ -8,14 +8,16 @@ use std::time::UNIX_EPOCH;
 
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
-use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
+use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, work_rules, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
 use crate::question::{self, Question};
-use crate::{agents, documents, html, inbox, keys, ledger, os, request, running};
+use crate::{agents, documents, html, inbox, keys, ledger, os, request, running, work_state};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
 const FIND: &str = include_str!("../assets/find.js");
+const STATE: &str = include_str!("../assets/work-state.js");
+const STATE_LOOK: &str = include_str!("../assets/work-state.css");
 const FOLDERS: &str = include_str!("../assets/folders.js");
 const FOLDERS_LOOK: &str = include_str!("../assets/folders.css");
 const LINKS: &str = include_str!("../assets/links.js");
@@ -33,7 +35,7 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: html::Visitor) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LINKS__", LINKS).replace("__SENPAI_LINKS_LOOK__", LINKS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_STATE__", STATE).replace("__SENPAI_STATE_LOOK__", STATE_LOOK).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LINKS__", LINKS).replace("__SENPAI_LINKS_LOOK__", LINKS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
@@ -58,6 +60,14 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Opt
     }
     if visitor != html::Visitor::Computer {
         answer.insert("documents", documents::has_folders().into());
+    }
+    if let Ok(rules) = work_rules() {
+        if let Some(max) = rules.max_active {
+            answer.insert("max_active", max.into());
+        }
+        if !rules.close_questions.is_empty() {
+            answer.insert("close_questions", rules.close_questions.iter().map(|question| question.as_str().into()).collect::<Vec<Value>>().into());
+        }
     }
     reply(request, Ok(answer.with("waiting", waiting).with("items", items)), 500);
 }
@@ -140,6 +150,16 @@ pub(crate) fn serve_task_answer(request: tiny_http::Request, body: &[u8]) {
     }
 }
 
+pub(crate) fn serve_work_state(request: tiny_http::Request, body: &[u8]) {
+    match work_state::change_from_page(body) {
+        Ok(()) => html::respond(request, 204, Vec::new(), ""),
+        Err((status, refusal)) => {
+            let refusal = json::dumps(&Value::Object(refusal), json::COMPACT).into_bytes();
+            html::respond(request, status, refusal, "application/json; charset=utf-8");
+        }
+    }
+}
+
 fn program_and_choice(body: &[u8], choice: &str) -> Option<(String, bool, Option<String>)> {
     let value = json::loads_str(std::str::from_utf8(body).ok()?).ok()?;
     let asked = value.as_object()?;
@@ -174,7 +194,9 @@ fn work_value(work: &Work) -> Outcome<Object> {
     let value = Object::new()
         .with("id", work.id.as_str())
         .with("title", work.title.as_str())
-        .with("label", work.details.get("label").cloned().unwrap_or(Value::Null));
+        .with("label", work.details.get("label").cloned().unwrap_or(Value::Null))
+        .with("repos", work.details.get("repos").cloned().unwrap_or(Value::Null))
+        .with("closing", work_state::closing_answers(work));
     Ok(work.with_state(value).with("over", over).with("tasks", tasks))
 }
 

@@ -93,6 +93,10 @@ senpai work close shop-checkout --outcome dropped --note "Too expensive"
 senpai work set shop-checkout --goal "A buyer can pay by card or transfer"
 ```
 
+- The user can also do this on the page, with **Park**, **Finish**, **Drop**, **Resume** and **Reopen**. A
+  hook then tells you once that the work is parked or closed. Finish the step that you are in, write
+  `--next` when it is parked, tell the user what is not finished, and stop.
+- Never run `work resume` by yourself, also not when a command says that the work is closed.
 - Leave the tasks as they are when you park a work, and do not continue them until it is resumed.
 - When a command is refused because too many works are active, show the user that list and ask
   which one to close or park. Do not choose, and do not hide the new work in another one.
@@ -119,9 +123,9 @@ for the user to type there. Run it only when the user asks for it: it shows thei
 device. When it says to choose another port with `--port`, let the user choose a free one, and run
 it with `--port PORT`; do not end the other page. The page opens there only with Face ID, a
 fingerprint or the passcode of the phone. The user can also decide and answer there, also a task,
-and your command gets that answer like any other. The user sees the phones under **Phones** on the page, at
-`#/phones`, and can disconnect one there. Run `senpai phone remove NAME` only when the user asks for
-it.
+and park or end a work, and your command gets that answer like any other. The user sees the phones
+under **Phones** on the page, at `#/phones`, and can disconnect one there. Run
+`senpai phone remove NAME` only when the user asks for it.
 
 # Sessions
 
