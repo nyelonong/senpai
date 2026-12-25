@@ -52,6 +52,10 @@ fn homes_with<'a>(folders: &'a [ListedFolder], path: &'a Path) -> impl Iterator<
     open.filter_map(|listed| Some((home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path)?, listed.folder.below.as_path())))
 }
 
+fn is_listed_as_written(folders: &[ListedFolder], path: &Path) -> bool {
+    homes_with(folders, path).next().is_some() || folders.iter().any(|listed| home_in(listed.folder.base.clone(), &listed.folder.below, path).is_some())
+}
+
 fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
     let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
     let below: Vec<&OsStr> = below.iter().collect();
@@ -111,8 +115,6 @@ struct Opened {
     path: PathBuf,
 }
 
-/// Without the disk: a way through an outside folder would else tell that the
-/// folder is there.
 fn without_ways_up(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
@@ -126,7 +128,12 @@ fn without_ways_up(path: &Path) -> PathBuf {
 }
 
 fn open_listed(folders: &Folders, asked: &Path, is_kind: fn(&str) -> bool) -> Option<Opened> {
-    let path = fs::canonicalize(without_ways_up(asked)).ok().filter(|path| path.to_str().is_some_and(is_kind))?;
+    let plain = without_ways_up(asked);
+    // The answer, or the time it takes, would else tell what is outside.
+    if !is_listed_as_written(&folders.listed, &plain) {
+        return None;
+    }
+    let path = fs::canonicalize(plain).ok().filter(|path| path.to_str().is_some_and(is_kind))?;
     let (home, _) = homes_with(&folders.listed, &path).next()?;
     let (file, about) = open_real(&path)?;
     Some(Opened { file, about, home, path })

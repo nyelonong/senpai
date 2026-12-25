@@ -53,6 +53,8 @@ impl Shop {
         symlink(person.join("outside"), person.join("notes/linked")).unwrap();
         symlink(person.join("outside/secret.md"), person.join("notes/link.md")).unwrap();
         symlink(person.join("outside/secret.png"), person.join("notes/link.png")).unwrap();
+        symlink(person.join("notes/index.md"), person.join("outside/way-in.md")).unwrap();
+        symlink(person.join("notes/pics/cup.png"), person.join("outside/way-in.png")).unwrap();
         desk.configure("folders: [~/notes/suppliers, ~/notes, ~/code/**/docs]\n");
         let phones = Phones::of(desk);
         let key = phones.service.sign_in();
@@ -116,9 +118,9 @@ fn a_note_is_found_by_its_name_in_the_outer_listed_folder() {
     assert_eq!(docs.as_object().unwrap().keys().collect::<Vec<_>>(), ["docs/refund", "flow.png"], "only what is listed: {docs}");
 }
 
-const WAYS_OUT: [&str; 14] = [
+const WAYS_OUT: [&str; 15] = [
     "../outside/secret", "%2e%2e/outside/secret", "..%2foutside%2fsecret", "suppliers/../../outside/secret", "linked/secret", "link", ".secret", ".hidden/secret", "build/secret",
-    "../code/shop/secret", "../code/shop/docs/../secret", "/outside/secret", "//outside/secret", "%252e%252e/outside/secret",
+    "../code/shop/secret", "../code/shop/docs/../secret", "/outside/secret", "//outside/secret", "%252e%252e/outside/secret", "../outside/way-in",
 ];
 
 fn encode(text: &str) -> String {

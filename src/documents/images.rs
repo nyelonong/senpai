@@ -1,6 +1,5 @@
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
@@ -117,29 +116,36 @@ pub(super) fn about(mut opened: Opened) -> Object {
     }
 }
 
-fn read(parts: &[&str], visitor: Visitor) -> Result<(Vec<u8>, &'static str), Refusal> {
-    let Opened { mut file, path, .. } = open_address(&folders::read(), parts, is_image)?;
-    let image = look(&mut file).ok_or_else(|| (404, NOT_HERE.to_string()))?;
-    let bytes = read_all(&mut file, &path)?;
-    if visitor != Visitor::Computer && image.kind == SVG && keys::has_key(&String::from_utf8_lossy(&bytes)) {
-        return Err((403, KEY_STAYS.into()));
-    }
-    Ok((bytes, image.kind))
+struct Body {
+    bytes: Box<dyn Read>,
+    length: u64,
+    kind: &'static str,
 }
 
-fn read_all(file: &mut File, path: &Path) -> Result<Vec<u8>, Refusal> {
-    let mut bytes = Vec::new();
-    let read = file.rewind().and_then(|()| file.take(MAX_BYTES + 1).read_to_end(&mut bytes));
-    read.map_err(|e| (500, failed("read", path, &e)))?;
-    if bytes.len() as u64 > MAX_BYTES {
+fn open(parts: &[&str], visitor: Visitor) -> Result<Body, Refusal> {
+    let Opened { mut file, about, path, .. } = open_address(&folders::read(), parts, is_image)?;
+    let kind = look(&mut file).ok_or_else(|| (404, NOT_HERE.to_string()))?.kind;
+    let length = about.len();
+    if length > MAX_BYTES {
         return Err((413, "This image is larger than 10 MB, so it does not open here.".into()));
     }
-    Ok(bytes)
+    let unread = |e: io::Error| (500, failed("read", &path, &e));
+    file.rewind().map_err(unread)?;
+    if visitor == Visitor::Computer || kind != SVG {
+        // The length goes out first, and the file can become shorter after it.
+        return Ok(Body { bytes: Box::new(file.chain(io::repeat(0)).take(length)), length, kind });
+    }
+    let mut text = Vec::with_capacity(length as usize + 1);
+    file.take(MAX_BYTES).read_to_end(&mut text).map_err(unread)?;
+    if keys::has_key(&String::from_utf8_lossy(&text)) {
+        return Err((403, KEY_STAYS.into()));
+    }
+    Ok(Body { length: text.len() as u64, bytes: Box::new(io::Cursor::new(text)), kind })
 }
 
 pub(crate) fn serve(request: tiny_http::Request, parts: &[&str], visitor: Visitor) {
-    match read(parts, visitor) {
-        Ok((bytes, kind)) => html::respond_with_policy(request, 200, bytes, kind, POLICY),
+    match open(parts, visitor) {
+        Ok(Body { bytes, length, kind }) => html::respond_from(request, 200, bytes, length as usize, kind, POLICY),
         Err((status, error)) => html::fail(request, status, &error),
     }
 }
