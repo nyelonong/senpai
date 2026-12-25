@@ -2,9 +2,13 @@
 
 Start with the [README](README.md) for installation and your first review.
 
-[Review](#review) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Questions](#questions-in-an-open-review) · [Inbox](#inbox) · [Rex](#rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
+[Review](#review) · [Checks](#checks-before-a-commit) · [Guided Diff](#guided-diff) · [Document reviews](#document-reviews) · [Recovery](#delegated-launch-and-recovery) · [Questions](#questions-in-an-open-review) · [Phone](#add-your-phone) · [Inbox](#inbox) · [Rex](#rex) · [Tern](#tern) · [Privacy](#privacy-and-trust)
 
 ## Install options
+
+The [installer](install.sh) puts `senpai` in `~/.local/bin` and checks the package's SHA-256
+checksum. It has builds for macOS and Linux on ARM64 and x86_64. Run it again to update, and check
+the result with `senpai --version`. senpai needs Git and a local browser, not Node or Python.
 
 Set `SENPAI_INSTALL_DIR` to change the prebuilt binary's installation directory
 or `SENPAI_VERSION` to select a release tag, such as `v0.7.0`.
@@ -19,6 +23,14 @@ cargo install --path .  # from a clone; rerun after pulling updates
 Cargo installs the binary in `~/.cargo/bin` by default.
 
 ## Review
+
+To start a review yourself, run this in a Git repository with uncommitted changes:
+
+```sh
+senpai review --criterion "Check this change and its tests" --repo "$(pwd -P)"
+```
+
+With every option that an agent uses:
 
 ```sh
 SENPAI=/absolute/path/to/senpai   # e.g. ~/.local/bin/senpai or ~/.cargo/bin/senpai, expanded
@@ -148,11 +160,14 @@ repositories and client recovery artifacts. Obtain the fingerprint using the
   --guide /absolute/private/path/guide.json
 ```
 
-`preflight` returns 0 only for valid scope/guide inputs whose [checks](README.md#checks-before-a-commit)
+`preflight` returns 0 only for valid scope/guide inputs whose [checks](#checks-before-a-commit)
 pass; it opens no browser and does not change any approval ledger. Duplicate, stale or out-of-scope guide
 references fail. The best-effort runtime workflow skips a guide that still fails
 after one correction and preflights the unchanged base request without one; it
 does not weaken validation or retry a failed review. Manually supplied `--guide` requests still fail strictly.
+
+In the Guided tab, **Play** or **Step** walks a diagram that has a highlighted path, and
+**Enlarge comparison** shows the screenshots larger.
 
 ### Guide version 1
 
@@ -296,15 +311,75 @@ Only the current local review page can load the captured attachments. Their byte
 stay out of the request and recovery records, and neither a screenshot nor a diagram
 changes what the approval covers. They are guidance, not proof of the behavior.
 
+## Checks before a commit
+
+senpai can run your own scripts on the changes. `senpai preflight` and `senpai review`
+run them before the page opens, so you never read a diff that a check refuses.
+`senpai commit` runs them again; if one fails there, nothing is committed and the
+approval stays valid. Reviews of a commit range, a pull request or a document run
+no checks. There are two config files:
+
+```yaml
+# ~/.config/senpai/config.yaml (or the file that SENPAI_CONFIG names)
+trusted_roots:
+  - ~/work/shop
+```
+
+```yaml
+# ~/work/shop/.workbench.yaml
+senpai:
+  require_review: true
+  checks:
+    - bin/check-comments
+    - bin/check-tests --strict
+```
+
+- Every `.workbench.yaml` (`senpai:` section) or `senpai.yaml` from the repository up to your home folder (or up to
+  `/` for a repository outside it) applies. Each one with senpai settings
+  must be under a `trusted_roots` folder; otherwise senpai stops and runs
+  nothing. Keeping both files in one folder, or putting corrupt YAML in either, stops it too.
+- In `.workbench.yaml`, senpai ignores other top-level tool sections and refuses misplaced keys at the top level.
+- Global checks run first, then those of the highest folder, down to the repository.
+  A nearer file can add checks but cannot remove one.
+- A program path starts at the folder of its config file; `PATH` is not searched.
+  A check runs without a shell, so `&&`, `|`, `$VAR` and the like are refused.
+- Each check runs once for each repository, in that repository, with the changed
+  paths as arguments. These include deleted files and the old name of a renamed
+  file, and a path can start with `-`. `SENPAI_ROOT` is the config folder and `SENPAI_REPO` the repository.
+- Every check runs before the first commit. A check that edits a reviewed file stops
+  the review or the commit.
+- A check has 600 seconds, or `SENPAI_CHECK_TIMEOUT` seconds. When it ends, senpai also
+  stops every program that it left running in its process group.
+- `senpai.require_review: true` (or `guard.require_review: true` in `senpai.yaml` or global config)
+  tells `senpai install` to enable the `senpai gate` pre-commit hook for that folder
+  (requires Git 2.54 or later). See [which folders it checks](#verify-and-commit).
+  `senpai commit` itself always requires a review.
+- For a `--staged` file, the working tree can hold more than the commit. A check that
+  needs the exact text reads it with `git show :FILE`.
+
 ## What the agent checked
 
-`agent_checks` in the global config, or `senpai.agent_checks` in a `.workbench.yaml`,
+An agent can check its own work before you read it, for example for bugs or for needless
+comments. `agent_checks` in the global config, or `senpai.agent_checks` in a `.workbench.yaml`,
 lists the checks that the review page expects. The lists of all levels add up, the global one
 first. Without a list the page stays as it is, and `checked` refuses to record.
+
+```yaml
+# ~/.config/senpai/config.yaml, or under `senpai:` in a .workbench.yaml
+agent_checks: [comments, bugs]
+```
 
 ```sh
 "$SENPAI" checked --check bugs --result "OK with 1 note" --repo "$TARGET" --paths src/example.py
 ```
+
+| State on the page | Meaning |
+| --- | --- |
+| Checked | every file is as it was at the check |
+| Changed since | the named files changed after the check, or it did not cover them |
+| Not run | no check is recorded for this work |
+
+This is what the agent reports, not proof. It refuses nothing and approves nothing.
 
 - Run it right after the check, with the scope that the check covered: `--paths`, `--staged`,
   `--base`, `--head` and `--pr` mean the same as for `review`. A review with another kind of scope,
@@ -380,7 +455,7 @@ What remains open:
 
 `preflight` and `review` of uncommitted changes run the checks before the page opens.
 Before it stages anything, `commit` runs them again: the checks of the global config and
-of every `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository; see [Checks before a commit](README.md#checks-before-a-commit).
+of every `.workbench.yaml` (`senpai.checks`) or `senpai.yaml` (`commit.checks`) above the repository; see [Checks before a commit](#checks-before-a-commit).
 A failed check keeps the review closed; in `commit` it commits nothing and keeps the approval. The global config is the file
 in `SENPAI_CONFIG`, else `$XDG_CONFIG_HOME/senpai/config.yaml`, else
 `~/.config/senpai/config.yaml`.
@@ -433,7 +508,7 @@ asks you when the command holds the words of a listed one, one after the other. 
 - An entry is words, not a pattern: `make deploy-*` and `psql|mysql` find nothing. An option in an entry
   counts only as you wrote it: `git push --force` does not find `git push -f`.
 - The list counts for the folder of the file and all folders in it. Every `.workbench.yaml` above a folder
-  applies, up to your home folder, and a nearer one cannot take a command off the list. The folder needs no
+  applies, up to your home folder, a folder without a list stays as it is, and a nearer one cannot take a command off the list. The folder needs no
   `trusted_roots` entry for the list, but the other commands of senpai, such as `senpai commit`, refuse a folder
   with a `senpai:` section until it has one.
 - The folder is the one in which the command runs, and each one that the command names: `cd X`, `git -C X`,
@@ -464,7 +539,8 @@ senpai lint docs [--hook] [FILE ...]
 
 `senpai lint` exits with 0 when it finds nothing, 1 with findings on stdout, and 2 on an error.
 `go` passes on the output and the exit code of golangci-lint. New is what changed since the merge base with `REF`
-(default: `origin/main`), committed or not. No other command of senpai runs a lint by itself.
+(default: `origin/main`), committed or not. No other command of senpai runs a lint by itself;
+call it, for example, from a script in [`checks`](#checks-before-a-commit).
 
 ```yaml
 # ~/.config/senpai/config.yaml
@@ -572,6 +648,16 @@ senpai task list
 - A status is `todo`, `doing`, `waiting`, `blocked`, `later` or `done`. `waiting`
   needs `--waits`: a name, `me` for the person who reads the page, or `task 2`.
   `blocked` needs `--note` with the reason. A new status drops the old reason.
+A task can ask the person something, with choices to click:
+
+```sh
+senpai task set 4 --status waiting --waits me --note "The bank closes its old form on Monday" \
+  --choice "Back to the card" --choice "Shop credit" --why "No new screen" --due "2026-12-28 17:00"
+senpai task wait 4      # blocks until the person answered, then prints the answer
+```
+
+senpai starts no agent: when none waits for the answer, the page shows the words to give to one.
+
 - A name of more than 45 characters is saved with a warning on stderr, because the page lists each
   task on one line.
 - `--due "2026-12-28 17:00"` is a day and a time of this computer. It stays until the task is done,
@@ -601,6 +687,19 @@ senpai task list
 - `work.max_active` in the global config limits the active works, and `work.close_questions`
   asks for one `--answer` each when a work closes. The answers are in `log.jsonl`. Both are
   refused in a `.workbench.yaml`.
+- Without a config nothing is limited. To keep fewer things open, add rules to the global config:
+
+  ```yaml
+  # ~/.config/senpai/config.yaml
+  work:
+    max_active: 3
+    close_questions:
+      - What still runs, and who owns it?
+  ```
+
+  Once `max_active` works are active, `work new` and `work resume` are refused with a list of them.
+  A work without a goal stops counting when all its tasks are done. An open task makes it count again,
+  so that is refused too when there is no room.
 - `work.yaml` can hold keys of your own. senpai keeps them, and refuses a change that it
   cannot make without touching them.
 - An attachment can be up to 20 MiB, and its content stays in the history.
@@ -945,6 +1044,9 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
 `senpai address [--port PORT]` sets up `http://senpai.localhost:7367/` and prints
 `{"address": URL, "state": "current"}`. It needs macOS. Without it nothing changes.
 
+- The system starts the service when you open the address, also after a restart of the computer.
+  Ten minutes after the last use it stops again, and nothing runs. Only this computer can open it,
+  and only a browser that you signed in sees your work.
 - It writes a launchd agent, `~/Library/LaunchAgents/senpai.address.plist`, that holds the
   port on `127.0.0.1` and `::1`, and starts `senpai serve --activated` at the first visit or
   command. With `SENPAI_HOME` set, the agent has a name of its own and keeps that value.
@@ -978,8 +1080,46 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
 
 ### The page for phones
 
+#### Add your phone
+
+A phone can show your work, the waiting reviews and the running programs through
+[Tailscale](https://tailscale.com), your own private network. You can also decide a review, answer
+a question or a task, park or end a work, and stop or keep a program there. Only a phone that you
+allowed gets in, and it asks for no password: whoever can use that phone can use senpai on it.
+
+1. Turn Tailscale on, on the computer and on the phone, and turn on
+   [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) for your network. The
+   certificate puts the Tailscale name of the computer in a public log, so choose that name first.
+2. Run `senpai address` once and sign your browser in with `senpai open`. Then click **Add a phone**
+   under **Phones**. The first time, **Turn on** runs `tailscale serve` for port 443 of that name.
+   When another page has port 443, senpai leaves it alone and offers another port. The page stays on
+   its port until `senpai phone remove --all`.
+3. Point the camera of the phone at the QR code, which holds only the address. Add the page to the
+   Home Screen and open it from there.
+4. The phone and the computer show the same number. Click **Allow** on the computer.
+
+- A phone can ask only while the card of **Add a phone** is open, for at most 10 minutes. Until you
+  click **Allow**, it learns nothing about your work. When two phones ask, click **Allow** beside the
+  number that your phone shows, and the other one is refused.
+- `senpai phone add` in a terminal does the same setup and prints a code, for a computer without a
+  screen. Type it on the phone after **I have a code**. It works once, for 5 minutes, and ends after 5
+  wrong ones.
+- When you lose a phone, end its access at once: **Disconnect** under **Phones** on the page of the
+  computer, or `senpai phone remove NAME`. `senpai phone remove --all` also takes the setup back.
+- senpai does an action only when it comes from its own page. Your computer still compares the diff
+  with the one that you saw, as it does for each approval.
+- Share only programs that you trust on the other ports of the same Tailscale name. The browser sends
+  the phone's cookie to each of them, and a program that keeps it can use senpai as that phone.
+- The computer must be awake.
+- Only the system holds the port for phones, which is the port of the address plus one. When
+  senpai cannot be sure of that, it signs every phone out. It cannot notice a program of this
+  computer that takes the port while the address is down and gives it back before the address
+  returns. A program with your own user can read your work files anyway.
+
+#### The command
+
 `senpai phone add [NAME] [--port PORT]` prints
-`{"address": URL, "code": CODE, "name": NAME}`. The [README](README.md#your-work-on-your-phone)
+`{"address": URL, "code": CODE, "name": NAME}`. [Add your phone](#add-your-phone)
 has the steps. It needs [the address that stays the same](#an-address-that-stays-the-same) and
 Tailscale.
 
