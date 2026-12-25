@@ -1360,18 +1360,18 @@ async function sendAnswer(form, task, option) {
 const askingLines = task => [task.note ? el("p", "", task.note) : null,
   task.why ? el("p", "best", el("b", "", "Recommended: " + task.choices[0] + "."), " " + task.why) : null];
 
-function newAnswerForm(task, typed, notice) {
+function newAnswerForm(task, carried, notice) {
   const {choices, answer} = task;
   const key = answerKey(task);
   if (PHONE && !ACTS) return {question: task.question, draft: () => null, node: el("section", "card ask", ...askingLines(task),
     choices.length > 1 ? el("ul", "", ...choices.map(choice => el("li", "", choice))) : null, el("p", "", ONLY_LOOKS))};
   const text = el("textarea");
   const error = el("p", "error");
-  const before = answer?.text || "";
+  const before = {option: answer?.option || null, text: answer?.text || ""};
   const isAction = choices.length === 1;
-  let chosen = answer?.option || null;
+  let chosen = [carried ? carried.option : before.option].find(option => choices.includes(option)) || null;
   text.rows = 1;
-  text.value = typed ?? before;
+  text.value = carried ? carried.text : before.text;
   text.placeholder = isAction ? "Did it go another way? Write it here" : choices.length ? "Add a note, or answer in your own words" : "Write your answer";
   text.dataset.key = "answer " + key;
   text.setAttribute("aria-label", "Answer");
@@ -1379,17 +1379,18 @@ function newAnswerForm(task, typed, notice) {
   error.textContent = notice;
   const picks = isAction ? [] : choices.map(choice => button(choice, () => {
     chosen = chosen === choice ? null : choice;
-    form.show();
+    change();
   }));
-  const main = button(isAction ? choices[0] : typed && notice ? "Send it anyway" : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
+  const main = button(isAction ? choices[0] : notice && (chosen || text.value) ? "Send it anyway" : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
   main.className = "primary";
   const note = isAction ? quietButton("Send only the note", () => sendAnswer(form, task, null)) : null;
-  const keep = answer ? quietButton("Keep my answer", () => changeAnswer(key, false)) : null;
+  const keep = answer ? quietButton(notice ? "Keep that answer" : "Keep my answer", () => changeAnswer(key, false)) : null;
   const form = {
     question: task.question, text, error, isSending: false, sent: null, why: "",
     draft() {
-      const isTyped = Boolean(text.value.trim()) && text.value !== before;
-      return isTyped || form.sent ? {question: task.question, text: text.value, option: form.sent?.option || null} : null;
+      const option = form.sent ? form.sent.option : chosen;
+      const isOwn = form.sent || text.value !== before.text || option !== before.option;
+      return isOwn && (option || text.value.trim()) ? {question: task.question, text: text.value, option} : null;
     },
     show() {
       const hasText = Boolean(text.value.trim());
@@ -1399,10 +1400,12 @@ function newAnswerForm(task, typed, notice) {
       if (note) note.hidden = !hasText;
     },
   };
-  text.addEventListener("input", () => {
+  const change = () => {
+    form.sent = null;
     form.show();
     keepDraft(key, form.draft());
-  });
+  };
+  text.addEventListener("input", change);
   form.show();
   form.node = el("section", "card ask", ...askingLines(task), picks.length ? el("div", "answers", ...picks) : null, text, error,
     el("div", "choices", keep, note, main), PHONE ? el("p", "face", "Face ID, because an agent acts on it.") : null);
@@ -1433,7 +1436,15 @@ function unsentCard(key, {option, text}, why) {
     handOver([option, text].filter(Boolean).join("\n"), "Answer"), el("div", "choices", discard));
 }
 
-const isSaved = (draft, answer) => Boolean(draft && answer) && draft.text.trim() === answer.text && (!draft.option || draft.option === answer.option);
+const isSaved = (draft, answer) => Boolean(draft && answer) && draft.text.trim() === answer.text && draft.option === answer.option;
+// The last part of a key changes with each answer, the others only with the question.
+const isSameQuestion = (one, other) => Boolean(one && other) && one.replace(/[^.]*$/, "") === other.replace(/[^.]*$/, "");
+
+function changeNotice(task, form) {
+  if (task.answer) return "Another answer arrived: " + [task.answer.option, task.answer.text].filter(Boolean).join(", ") + ". Yours is not sent.";
+  return form?.sent && !form.why ? "This question changed, and your last answer maybe arrived. Read it again."
+    : "This question changed while you were writing, so nothing was sent. Read it again.";
+}
 
 function answerParts(task) {
   const key = answerKey(task);
@@ -1441,13 +1452,12 @@ function answerParts(task) {
   if (isSaved(answerForms.get(key)?.draft() || readDraft(key), task.answer)) forgetForm(key);
   const form = answerForms.get(key);
   const draft = form ? form.draft() : readDraft(key);
-  if (draft && draft.question === task.question) changingAnswers.add(key);
+  if (draft && isSameQuestion(draft.question, task.question)) changingAnswers.add(key);
   if (task.question && (task.group === "you" || changingAnswers.has(key))) {
     if (form?.question === task.question) return [form.node];
-    const isOther = draft && draft.question !== task.question;
-    const notice = !isOther ? "" : form?.sent && !form.why ? "This question changed, and your last answer maybe arrived. Read it again."
-      : "This question changed while you were writing, so nothing was sent. Read it again.";
-    answerForms.set(key, newAnswerForm(task, draft?.text, notice));
+    const notice = draft && draft.question !== task.question ? changeNotice(task, form) : "";
+    const carried = draft && {...draft, option: isSameQuestion(draft.question, task.question) ? draft.option : null};
+    answerForms.set(key, newAnswerForm(task, carried, notice));
     return [answerForms.get(key).node];
   }
   changingAnswers.delete(key);

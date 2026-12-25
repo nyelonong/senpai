@@ -1983,7 +1983,7 @@ test('a deadline says how late or how near it is', () => {
 });
 
 const askedTask = more => ({id: 4, name: 'Refunds', group: 'you', work: {id: 'shop', title: 'Shop'}, files: [], sketch: null, note: 'The bank closes on Monday',
-  next: 'Call the bank', due: null, choices: ['Card', 'Credit'], why: 'No new screen', answer: null, question: 'q1', reader: null, ...more});
+  next: 'Call the bank', due: null, choices: ['Card', 'Credit'], why: 'No new screen', answer: null, question: 'words.1.a', reader: null, ...more});
 const buttonsIn = nodes => all(nodes, node => node.tag === 'button' && !node.hidden);
 const labelsIn = nodes => plain(buttonsIn(nodes).map(textOf));
 
@@ -2028,7 +2028,7 @@ test('words that you typed stay when the question changes or closes', () => {
   const field = fieldIn(page.taskView(askedTask()));
   field.value = 'Ask the buyer';
   assert.equal(fieldIn(page.taskView(askedTask({next: 'Call them'}))), field, 'another change keeps the same field');
-  const changed = page.taskView(askedTask({question: 'q2', note: 'Which bank?'}));
+  const changed = page.taskView(askedTask({question: 'other.2.b', note: 'Which bank?'}));
   assert.equal(fieldIn(changed).value, 'Ask the buyer');
   assert.match(textOf(changed[2]), /changed while you were writing/);
   const closed = page.taskView(askedTask({group: 'doing', question: null}));
@@ -2036,7 +2036,7 @@ test('words that you typed stay when the question changes or closes', () => {
   assert.deepEqual(labelsIn(closed), ['Copy', 'Discard']);
   const quiet = listPage();
   quiet.taskView(askedTask());
-  assert.doesNotMatch(textOf(quiet.taskView(askedTask({question: 'q2'}))[2]), /changed while/, 'nothing was typed');
+  assert.doesNotMatch(textOf(quiet.taskView(askedTask({question: 'words.2.b'}))[2]), /changed while/, 'nothing was typed');
 });
 
 const answerPage = reply => {
@@ -2055,11 +2055,40 @@ test('an answer that was refused stays on the page, also a lone choice', async (
   const parts = page.taskView(askedTask());
   await pressIn(parts, 'Credit');
   await pressIn(parts, 'Send answer');
-  const other = page.taskView(askedTask({group: 'answered', question: 'q2', answer: {option: 'Card', text: '', at: new Date().toISOString(), read: null}}));
-  assert.match(textOf(other[2]), /was not sent.*got another answer.*Credit/);
-  assert.match(textOf(other[3]), /Your answer.*Card/);
-  await pressIn(other, 'Discard');
-  assert.doesNotMatch(textOf(page.taskView(askedTask({group: 'answered', question: 'q2', answer: {option: 'Card', text: '', at: new Date().toISOString(), read: null}}))[2]), /was not sent/);
+  const at = new Date().toISOString();
+  const read = askedTask({group: 'doing', question: null, answer: {option: 'Card', text: '', at, read: {by: 'Pi', at}}});
+  const late = page.taskView(read);
+  assert.match(textOf(late[2]), /was not sent.*got another answer.*Credit/);
+  assert.match(textOf(late[3]), /Your answer.*Card/);
+  await pressIn(late, 'Discard');
+  assert.doesNotMatch(textOf(page.taskView(read)[2]), /was not sent/);
+});
+
+test('your own choice and words stay when another device answers first', async () => {
+  const pressed = parts => plain(buttonsIn(parts).filter(node => node.attributes['aria-pressed'] === 'true').map(textOf));
+  const answered = askedTask({group: 'answered', question: 'words.1.b', answer: {option: 'Credit', text: 'Today', at: new Date().toISOString(), read: null}});
+  for (const words of ['Tell the buyer', '']) {
+    const sent = [];
+    const page = answerPage(refusedAt);
+    page.send = async (_, body) => { sent.push(plain(body)); return {}; };
+    const parts = page.taskView(askedTask());
+    await pressIn(parts, 'Card');
+    const field = all(parts, node => node.tag === 'textarea')[0];
+    field.value = words;
+    field.listeners.input();
+    page.taskView(askedTask({next: 'Call them'}));
+    const other = page.taskView(answered);
+    assert.deepEqual(pressed(other), ['Card']);
+    assert.equal(all(other, node => node.tag === 'textarea')[0].value, words);
+    assert.match(textOf(other[2]), /Another answer arrived: Credit, Today\. Yours is not sent\./);
+    assert.doesNotMatch(textOf(other[2]), /question changed/);
+    assert.deepEqual(labelsIn(other), ['Card', 'Credit', 'Keep that answer', 'Send it anyway']);
+    await pressIn(other, 'Send it anyway');
+    assert.deepEqual(sent.map(({question, option, text}) => [question, option, text]), [['words.1.b', 'Card', words]]);
+  }
+  const page = answerPage({});
+  await pressIn(page.taskView(askedTask()), 'Card');
+  assert.deepEqual(pressed(page.taskView(askedTask({question: 'words.2.b'}))), [], 'a choice does not move to another question');
 });
 
 test('an answer whose reply was lost does not fill the next question', async () => {
@@ -2070,7 +2099,7 @@ test('an answer whose reply was lost does not fill the next question', async () 
   await pressIn(parts, 'Send answer');
   const read = {option: null, text: 'The blue one', at: new Date().toISOString(), read: {by: 'Pi', at: new Date().toISOString()}};
   assert.doesNotMatch(textOf(page.taskView(askedTask({group: 'doing', question: null, answer: read}))[2]), /was not sent/);
-  assert.equal(all(page.taskView(askedTask({choices: [], why: null, question: 'q3'})), node => node.tag === 'textarea')[0].value, '');
+  assert.equal(all(page.taskView(askedTask({choices: [], why: null, question: 'words.2.c'})), node => node.tag === 'textarea')[0].value, '');
 });
 
 test('words for a changed question wait for a button that says so, and stay in the tab', () => {
@@ -2084,7 +2113,7 @@ test('words for a changed question wait for a button that says so, and stay in t
   const again = listPage({sessionStorage}).taskView(askedTask());
   assert.equal(all(again, node => node.tag === 'textarea')[0].value, 'Ask the buyer');
   assert.doesNotMatch(textOf(again[2]), /changed while/);
-  assert.deepEqual(labelsIn(listPage({sessionStorage}).taskView(askedTask({question: 'q2'}))), ['Card', 'Credit', 'Send it anyway']);
+  assert.deepEqual(labelsIn(listPage({sessionStorage}).taskView(askedTask({question: 'words.2.b'}))), ['Card', 'Credit', 'Send it anyway']);
 });
 
 test('a direct link opens the group that holds its task, and a refresh leaves a closed one closed', async () => {
