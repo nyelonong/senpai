@@ -2358,6 +2358,16 @@ test('a park needs a reason, and a page that got no answer keeps the words', asy
   assert.deepEqual([page.boxes.length, page.said, page.drafts.size], [0, ['Shop is parked.'], 0]);
 });
 
+test('a change that fails after its box is closed is still told', async () => {
+  const page = statePage(inShop(), [{problem: 'Nothing is changed. The disk is full.', status: 500}]);
+  page.context.stateBox('shop', 'parked').turnTo('parked');
+  await page.press('Now and then');
+  const sending = page.press('Park');
+  page.boxes[0].close();
+  await sending;
+  assert.deepEqual([page.boxes.length, page.said, page.drafts.size], [0, ['Nothing is changed. The disk is full.'], 1]);
+});
+
 test('a reason has room for 200 characters, with the picked one', () => {
   const page = statePage(inShop(), []);
   page.context.stateBox('shop', 'parked').turnTo('parked');

@@ -376,7 +376,6 @@ impl Store {
         Ok(work)
     }
 
-    /// None when one more work can be active, once `without` are parked.
     pub(crate) fn no_room(&self, max_active: Option<usize>, without: &[&str]) -> Outcome<Option<NoRoom>> {
         let Some(max) = max_active else { return Ok(None) };
         let mut active = Vec::new();
@@ -481,8 +480,7 @@ impl Work {
         self.dir.join("log.jsonl")
     }
 
-    /// The text of `work.yaml` now, and with `keys`.
-    pub(crate) fn replace_keys(&self, keys: &[(&str, Option<&str>)]) -> Outcome<(String, String)> {
+    pub(crate) fn old_and_new_text(&self, keys: &[(&str, Option<&str>)]) -> Outcome<(String, String)> {
         let path = self.path_of_details();
         let old = fs::read_to_string(&path).map_err(|e| failed("read", &path, &e))?;
         let replaced = |line: &str| keys.iter().any(|(key, _)| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));

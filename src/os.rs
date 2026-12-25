@@ -372,7 +372,6 @@ pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
     Ok(Some(file))
 }
 
-/// The new content of a file on the same disk, not in its place yet.
 pub struct Staged {
     staging: PathBuf,
     path: PathBuf,

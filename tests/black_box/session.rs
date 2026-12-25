@@ -14,6 +14,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("only_active_work_is_found_and_a_closed_one_does_not_come_back", only_active_work_is_found_and_a_closed_one_does_not_come_back),
     ("a_parked_work_tells_its_session_to_wait", a_parked_work_tells_its_session_to_wait),
     ("a_work_that_stops_is_told_once_to_the_agent_that_works_on_it", a_work_that_stops_is_told_once_to_the_agent_that_works_on_it),
+    ("a_start_never_hides_that_the_work_stopped", a_start_never_hides_that_the_work_stopped),
     ("each_kind_of_agent_is_told_at_its_next_step", each_kind_of_agent_is_told_at_its_next_step),
     ("a_reached_goal_is_ready_to_close", a_reached_goal_is_ready_to_close),
     ("the_goal_comes_back_with_the_task", the_goal_comes_back_with_the_task),
@@ -310,6 +311,25 @@ fn a_work_that_stops_is_told_once_to_the_agent_that_works_on_it() {
     assert_eq!(sessions.tool("one"), "");
     let refused = run(&mut sessions.desk.command(&["task", "set", "2", "--status", "doing"]));
     assert!(refused.code == EXIT_ERROR && refused.stderr.contains("Do not reopen it yourself; when the user wants it back"), "{refused:?}");
+}
+
+fn a_start_never_hides_that_the_work_stopped() {
+    let sessions = Sessions::new();
+    sessions.record("one", "2");
+    let park = || sessions.desk.ok(&["work", "park", "build-with-ai", "--note", "Other work first"]);
+    park();
+    let details = sessions.desk.file("tasks/1.yaml");
+    let kept = read(&details);
+    write(&details, "name: [\n");
+    assert!(sessions.start("one", "compact").contains("cannot read it"));
+    assert!(sessions.tool("one").contains("is parked now"), "the start did not say it");
+    write(&details, &kept);
+    assert!(sessions.start("one", "compact").contains("is parked"));
+    assert_eq!(sessions.tool("one"), "", "the start said it");
+    sessions.desk.ok(&["work", "resume", "build-with-ai"]);
+    assert!(sessions.start("one", "clear").contains("This session continues"));
+    park();
+    assert!(sessions.tool("one").contains("is parked now"), "the same reason again");
 }
 
 fn each_kind_of_agent_is_told_at_its_next_step() {

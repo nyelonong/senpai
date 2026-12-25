@@ -11,8 +11,6 @@ use crate::pystr::PyStr;
 use crate::question::Question;
 use crate::work::{check_work_id, one_line, work_rules, NoRoom, Outcome, Store, Work, OPEN_STATUSES};
 
-const CLOSED_AS: &str = "Closed as ";
-
 pub(crate) enum Change {
     Park { reason: String },
     Finish { note: Option<String>, answers: Vec<String> },
@@ -99,7 +97,7 @@ pub(crate) struct Planned<'a> {
 
 impl<'a> Planned<'a> {
     pub(crate) fn new(work: &'a Work, keys: &Keys, entry: Option<Object>) -> Outcome<Self> {
-        let (old, new) = work.replace_keys(keys)?;
+        let (old, new) = work.old_and_new_text(keys)?;
         Ok(Self { work, old, new, entry })
     }
 
@@ -139,7 +137,7 @@ fn plan<'a>(store: &Store, work: &'a Work, change: &Change, parked_before: &[&st
             return Err(Refused::UnreadAnswer(task));
         }
         let answers = answered(&work_rules()?.close_questions, answers)?;
-        let mut entry = entry(format!("{CLOSED_AS}{outcome}{}", with_reason(note)));
+        let mut entry = entry(closed_as(outcome, note));
         if !answers.is_empty() {
             entry.insert("answers", Value::Array(answers));
         }
@@ -176,11 +174,14 @@ fn plan<'a>(store: &Store, work: &'a Work, change: &Change, parked_before: &[&st
     }
 }
 
+fn closed_as(outcome: &str, note: Option<&str>) -> String {
+    format!("Closed as {outcome}{}", with_reason(note))
+}
+
 fn with_reason(note: Option<&str>) -> String {
     note.map(|note| format!(": {note}")).unwrap_or_default()
 }
 
-/// All of `changes` or none, in this order. A work that an earlier one parks leaves its place to the next.
 pub(crate) fn make(store: &Store, changes: &[(Work, Change)]) -> Result<Saved, Refused> {
     let mut parked = Vec::new();
     let mut planned = Vec::new();
@@ -193,12 +194,10 @@ pub(crate) fn make(store: &Store, changes: &[(Work, Change)]) -> Result<Saved, R
     save(store, planned)
 }
 
-/// The state is saved. The history can still miss it, and then says why.
 pub(crate) struct Saved {
     pub(crate) not_in_history: Option<String>,
 }
 
-/// Puts a log back to its old length when the change of its work was not saved.
 struct LogEntry {
     path: PathBuf,
     length: Option<u64>,
@@ -254,8 +253,7 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
 
 const LOG_END_BYTES: u64 = 64 * 1024;
 
-/// The answers to the closing questions, from the last entry of the log that closed the work. The page asks for
-/// them every 3 seconds, so this reads only the end of a long log.
+/// The page asks for them every 3 seconds, so this reads only the end of a long log.
 pub(crate) fn closing_answers(work: &Work) -> Option<Value> {
     if work.state() != "closed" {
         return None;
@@ -266,10 +264,11 @@ pub(crate) fn closing_answers(work: &Work) -> Option<Value> {
     let mut end = Vec::new();
     log.read_to_end(&mut end).ok()?;
     let end = String::from_utf8_lossy(&end);
+    let closing = closed_as(&work.text("outcome").unwrap_or_default(), work.text("note").as_deref());
     let closed = |line: &str| {
         let entry = json::loads_str(line).ok()?;
         let text = entry.get("text")?.as_pystr()?.display();
-        text.starts_with(CLOSED_AS).then_some(entry)
+        (text == closing).then_some(entry)
     };
     end.lines().rev().find_map(closed)?.get("answers").cloned()
 }

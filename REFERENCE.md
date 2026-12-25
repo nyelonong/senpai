@@ -697,7 +697,7 @@ Pi takes the extension in `integrations/pi`; link that folder into `~/.pi/agent/
 #### Tell an agent to stop
 
 When a work is parked or closed, `senpai session hook` tells each agent that works on it, once, after its
-next tool call. A closed work also says that the agent must not reopen it. The same hook gives an agent
+next tool call, and again only after a compaction. A closed work also says that the agent must not reopen it. The same hook gives an agent
 its task back after a start, `/clear` or a compaction, and asks it at 60% of its context to save its
 state. Leave it out when another hook of yours does that.
 

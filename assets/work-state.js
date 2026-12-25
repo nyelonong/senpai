@@ -95,7 +95,6 @@ function line(label, placeholder, value) {
 
 const lineOf = text => text ? text.value.trim().replace(/\s+/g, " ") : "";
 
-// `host` shows one step at a time: show(title, parts) replaces it, turnTo(state) goes to another change, close() ends it.
 function stateForm(work, to, host, swap = null, notice = "") {
   const before = notice ? el("p", "notice", notice) : null;
   before?.setAttribute("role", "alert");
@@ -143,11 +142,10 @@ function stateForm(work, to, host, swap = null, notice = "") {
     if (!answer.problem) {
       keepDraft(key, null);
       host.close();
-      const title = list.querySelector(".about");
-      if (title) title.open = false;
       toast(swap ? work.title + " is parked, " + swap.work.title + " is active." : work.title + said);
       return drawWork();
     }
+    if (!host.isOpen()) return toast(capital(answer.problem));
     show(capital(answer.problem));
     if (!answer.reason && !answer.limit) return;
     await refresh();
@@ -218,6 +216,7 @@ function stateBox(id, cameFrom) {
       else box.close();
     },
     close: () => box.close(),
+    isOpen: () => box.open,
     show(title, parts) {
       // Over the lock of a phone, this would show the work.
       if (isLocked()) return void lock.opened().then(() => host.show(title, parts));
@@ -252,6 +251,8 @@ async function resume(work, node) {
 
 // The buttons of the new state are where the old ones were, so a second press must not reach them.
 async function drawWork() {
+  const title = list.querySelector("details.about");
+  if (title) title.open = false;
   shown.list = shown.body = null;
   await refresh();
   const acts = [...list.querySelectorAll(".acts")];

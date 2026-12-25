@@ -134,6 +134,15 @@ fn the_page_follows_the_rules_of_the_command() {
     let answer = json!({"work": ID, "task": 1, "question": question, "text": "By card"}).to_string();
     assert_eq!(page.service.call("POST", &page.service.host(), "/api/task-answer", Some(&page.key), &[], &answer).status, 204);
     assert_eq!(page.refused(drop.clone(), 409)["reason"], json!("unread"));
+    let by_hand = desk.file("tasks/1.yaml");
+    let waiting = read(&by_hand);
+    let done = waiting.lines().filter(|line| !line.starts_with("waits:")).map(|line| if line.starts_with("status:") { "status: done\n".into() } else { format!("{line}\n") });
+    write(&by_hand, &done.collect::<String>());
+    assert_eq!(page.refused(finish.clone(), 409)["reason"], json!("unread"));
+    write(&by_hand, &waiting);
+    let mut no_reason = drop.clone();
+    no_reason["note"] = json!(" ");
+    page.refused(no_reason, 400);
     page.ok(park(ID));
     assert_eq!((page.state(ID), &desk.work(ID)["note"]), ("parked".into(), &json!("Waits for somebody: the bank")));
     page.ok(json!({"work": ID, "from": "parked", "to": "active"}));
@@ -273,6 +282,7 @@ fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
     let answers = json!([{"question": "What still runs?", "answer": "The mail"}]);
     desk.ok(&["work", "close", ID, "--outcome", "done", "--answer", "The mail"]);
     assert_eq!(data()["works"][0]["closing"], answers);
+    desk.ok(&["work", "log", "Closed as planned, the notes are in the wiki"]);
     desk.ok(&["work", "log", &"A long note. ".repeat(4000)]);
     assert_eq!(data()["works"][0]["closing"], answers);
     desk.ok(&["work", "log", &"A long note. ".repeat(4000)]);

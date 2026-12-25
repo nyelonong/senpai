@@ -153,7 +153,7 @@ impl Session {
     }
 
     pub(crate) fn was_told(&self, work: &Work) -> bool {
-        stop_of(work).is_some_and(|stop| self.read("told").is_ok_and(|told| told == Some(stop)))
+        stop_key(work).is_some_and(|stop| self.read("told").is_ok_and(|told| told == Some(stop)))
     }
 
     fn is_parked(&self) -> bool {
@@ -166,8 +166,7 @@ impl Session {
     }
 }
 
-/// Another one for each new reason to stop, so that the agent gets each one once.
-fn stop_of(work: &Work) -> Option<String> {
+fn stop_key(work: &Work) -> Option<String> {
     let state = work.state();
     let text = |key| work.text(key).unwrap_or_default();
     (state != "active").then(|| [work.id.clone(), state, text("outcome"), text("note")].join("\n"))
@@ -401,8 +400,7 @@ fn set(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("work", work).with("task", task).with("session", id))))
 }
 
-fn task_text(target: &Target) -> Outcome<String> {
-    let progress = Progress::read(&target.work)?;
+fn task_text(target: &Target, progress: &Progress) -> Outcome<String> {
     let current = progress.current(target.task)?;
     if progress.is_over() || current.is_some_and(|(_, task)| task.status == "done") {
         return Ok(String::new());
@@ -444,36 +442,38 @@ enum Start {
 }
 
 fn start_text(session: &Session, start: Start) -> Outcome<String> {
+    session.remove("told")?;
     if start == Start::Compacted {
         session.remove("context")?;
         session.remove("asked")?;
-        session.remove("told")?;
     }
     let target = match session.target() {
         Ok(Some(target)) => target,
         Ok(None) => return Ok(String::new()),
         Err(e) => return Ok(format!("senpai cannot read the task of this session ({e}). Tell the user before you continue.")),
     };
-    let text = task_text(&target).unwrap_or_else(|e| {
-        format!("This session continues {} in senpai, but senpai cannot read it ({e}). Tell the user before you continue.", target.describe())
-    });
-    if let Some(stop) = read_work(&target).and_then(|work| stop_of(&work)).filter(|_| !text.is_empty()) {
-        let _ = session.write("told", &stop);
+    let progress = Progress::read(&target.work);
+    let text = progress.as_ref().map_err(String::clone).and_then(|progress| task_text(&target, progress));
+    if text.as_ref().is_ok_and(|text| !text.is_empty()) {
+        if let Some(stop) = progress.ok().and_then(|progress| stop_key(&progress.work)) {
+            let _ = session.write("told", &stop);
+        }
     }
-    Ok(text)
+    Ok(text.unwrap_or_else(|e| {
+        format!("This session continues {} in senpai, but senpai cannot read it ({e}). Tell the user before you continue.", target.describe())
+    }))
 }
 
 fn read_work(target: &Target) -> Option<Work> {
     Work::read(&unlocked_works_folder().ok()?, &target.work).ok()
 }
 
-/// Nothing while the work is active, and once when it is not.
 fn stop_text(session: &Session) -> Outcome<String> {
     let nothing = Ok(String::new());
     let Ok(Some(target)) = session.target() else { return nothing };
     session.hear();
     let Some(work) = read_work(&target) else { return nothing };
-    let Some(stop) = stop_of(&work) else {
+    let Some(stop) = stop_key(&work) else {
         session.remove("told")?;
         return nothing;
     };
