@@ -2091,6 +2091,43 @@ test('your own choice and words stay when another device answers first', async (
   assert.deepEqual(pressed(page.taskView(askedTask({question: 'words.2.b'}))), [], 'a choice does not move to another question');
 });
 
+test('an answer whose reply was lost is known after a reload, also on a task with one choice', async () => {
+  const at = new Date().toISOString();
+  for (const label of ['I restarted it', 'Send only the note']) {
+    const kept = new Map();
+    const sessionStorage = {getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)};
+    const page = answerPage({problem: 'the service did not answer'});
+    page.sessionStorage = sessionStorage;
+    const parts = page.taskView(askedTask({choices: ['I restarted it'], why: null}));
+    const field = all(parts, node => node.tag === 'textarea')[0];
+    field.value = 'The cart was empty';
+    field.listeners.input();
+    await pressIn(parts, label);
+    const option = label === 'I restarted it' ? label : null;
+    const saved = {choices: ['I restarted it'], why: null, answer: {option, text: 'The cart was empty', at, read: null}};
+    for (const more of [{group: 'answered', question: 'words.1.b'}, {group: 'doing', question: null, answer: {...saved.answer, read: {by: 'Pi', at}}}]) {
+      const reloaded = listPage({sessionStorage: {...sessionStorage, removeItem() {}}}).taskView(askedTask({...saved, ...more}));
+      assert.doesNotMatch(textOf(reloaded[2]), /not sent/, label);
+      assert.match(textOf(reloaded[2]), /^Your answer, /);
+    }
+  }
+});
+
+test('a choice that you cleared again does not hide the answer of another device', async () => {
+  const page = answerPage({});
+  const parts = page.taskView(askedTask());
+  await pressIn(parts, 'Card');
+  page.taskView(askedTask({next: 'Call them'}));
+  await pressIn(parts, 'Card');
+  const at = new Date().toISOString();
+  const answered = more => askedTask({group: 'answered', question: 'words.1.b', answer: {option: 'Credit', text: '', at, read: null}, ...more});
+  assert.deepEqual(labelsIn(page.taskView(answered())), ['Copy', 'Change answer']);
+  await pressIn(page.taskView(answered()), 'Change answer');
+  assert.deepEqual(labelsIn(page.taskView(answered())), ['Card', 'Credit', 'Keep my answer', 'Send answer']);
+  const newer = answered({question: 'words.1.c', answer: {option: 'Card', text: '', at, read: null}});
+  assert.match(textOf(page.taskView(newer)[2]), /^Your answer, .*Card/);
+});
+
 test('an answer whose reply was lost does not fill the next question', async () => {
   const page = answerPage({problem: 'the service did not answer'});
   const parts = page.taskView(askedTask({choices: [], why: null}));

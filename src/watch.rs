@@ -14,6 +14,7 @@ pub(crate) enum Event {
 
 pub(crate) struct Watch {
     events: OwnedFd,
+    process_ended: bool,
     #[cfg(target_os = "macos")]
     _folders: Vec<OwnedFd>,
     #[cfg(not(target_os = "macos"))]
@@ -65,9 +66,10 @@ impl Watch {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // SAFETY: as above. A failure is no error: the process ended already, and the caller looks for that.
-        unsafe { libc::kevent(events.as_raw_fd(), &end, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
-        Ok(Self { events, _folders: held })
+        // SAFETY: as above.
+        let added = unsafe { libc::kevent(events.as_raw_fd(), &end, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        let process_ended = added < 0 && is_no_process(&io::Error::last_os_error());
+        Ok(Self { events, process_ended, _folders: held })
     }
 
     pub(crate) fn wait(&self, most: Option<Duration>) -> io::Result<Event> {
@@ -101,10 +103,11 @@ impl Watch {
                 return Err(io::Error::last_os_error());
             }
         }
-        // SAFETY: the call takes no pointer. It fails when the process ended already, which the caller
-        // looks for, and before Linux 5.3, where only a change in a folder then shows the end.
-        let process = owned(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0) } as libc::c_int).ok();
-        Ok(Self { events, process })
+        // SAFETY: the call takes no pointer. It does not exist before Linux 5.3, where only a change in
+        // a folder then shows the end.
+        let process = owned(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0) } as libc::c_int);
+        let process_ended = process.as_ref().is_err_and(is_no_process);
+        Ok(Self { events, process_ended, process: process.ok() })
     }
 
     pub(crate) fn wait(&self, most: Option<Duration>) -> io::Result<Event> {
@@ -127,6 +130,17 @@ impl Watch {
     }
 }
 
+impl Watch {
+    /// True when the process was gone before the watch could start, so `wait` never reports its end.
+    pub(crate) fn process_ended(&self) -> bool {
+        self.process_ended
+    }
+}
+
+fn is_no_process(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ESRCH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +160,15 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(watch.wait(Some(Duration::from_secs(10))).unwrap(), Event::Change);
         assert!(Watch::new(&[&folder], own).is_err());
+    }
+
+    #[test]
+    fn a_process_that_ended_before_the_watch_is_known() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        child.wait().unwrap();
+        assert!(Watch::new(&[&folder], child.id() as libc::pid_t).unwrap().process_ended());
+        assert!(!Watch::new(&[&folder], std::process::id() as libc::pid_t).unwrap().process_ended());
     }
 
     #[test]

@@ -1338,6 +1338,7 @@ async function sendAnswer(form, task, option) {
   form.isSending = true;
   form.sent = null;
   form.show();
+  keepDraft(key, {question: task.question, text: form.text.value, option});
   const {problem, status, notSent} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
   form.isSending = false;
   form.show();
@@ -1452,11 +1453,12 @@ function answerParts(task) {
   if (isSaved(answerForms.get(key)?.draft() || readDraft(key), task.answer)) forgetForm(key);
   const form = answerForms.get(key);
   const draft = form ? form.draft() : readDraft(key);
-  if (draft && isSameQuestion(draft.question, task.question)) changingAnswers.add(key);
-  if (task.question && (task.group === "you" || changingAnswers.has(key))) {
+  const isOwn = draft && isSameQuestion(draft.question, task.question);
+  if (form && !draft && form.question !== task.question) changingAnswers.delete(key);
+  if (task.question && (task.group === "you" || changingAnswers.has(key) || isOwn)) {
     if (form?.question === task.question) return [form.node];
     const notice = draft && draft.question !== task.question ? changeNotice(task, form) : "";
-    const carried = draft && {...draft, option: isSameQuestion(draft.question, task.question) ? draft.option : null};
+    const carried = draft && {...draft, option: isOwn ? draft.option : null};
     answerForms.set(key, newAnswerForm(task, carried, notice));
     return [answerForms.get(key).node];
   }

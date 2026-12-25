@@ -372,7 +372,7 @@ pub(crate) fn wait(argv: &[String]) -> Outcome<Reply> {
     let mut waiting = None;
     let mut waits_for = None;
     let answer = loop {
-        if starter.is_gone() {
+        if watch.process_ended() || starter.is_gone() {
             return gone();
         }
         if let Some(answer) = take_answer(&work_id, id, &mut waits_for)? {
