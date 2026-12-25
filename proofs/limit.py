@@ -63,7 +63,13 @@ def main():
 
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
+    pause = 0.5  # `top` does not list a program that has just started
     while child.poll() is None:
+        try:
+            child.wait(pause)
+            break
+        except subprocess.TimeoutExpired:
+            pause = EVERY
         now = processes()
         seen = tree(now, child.pid)
         used = sum(now[p][1] for p in seen)
@@ -74,10 +80,6 @@ def main():
             why = f"it used {used:.0f} MB, the limit is {limit} MB" if seen else "its memory could not be read"
             print(f"limit.py: stopped the command: {why}", file=sys.stderr)
             sys.exit(99)
-        try:
-            child.wait(EVERY)
-        except subprocess.TimeoutExpired:
-            pass
     stop(tree(processes(), child.pid) - {child.pid}, child.pid)
     print(f"limit.py: at most {most:.0f} MB", file=sys.stderr)
     sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)

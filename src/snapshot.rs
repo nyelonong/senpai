@@ -47,6 +47,18 @@ pub struct StatusEntry {
     /// and for a staged entry.
     pub blob: String,
     pub staged: bool,
+    pub unstaged: Unstaged,
+}
+
+/// How the working tree differs from the index, as `git status` tells it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unstaged {
+    No,
+    Changed,
+    /// A file, a link and a repository can take each other's place.
+    Retyped,
+    Deleted,
+    Renamed,
 }
 
 impl StatusEntry {
@@ -64,6 +76,7 @@ pub struct FileSnapshot {
     pub content_hash: String,
     pub patch_hash: String,
     pub is_deleted: bool,
+    pub unstaged: Unstaged,
     pub staged: bool,
 }
 
@@ -136,6 +149,13 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
         mode_worktree: fields[wt].clone(),
         blob: String::new(),
         staged: false,
+        unstaged: match fields[1].as_wtf8() {
+            [_, b'.'] => Unstaged::No,
+            [_, b'T'] => Unstaged::Retyped,
+            [_, b'D'] => Unstaged::Deleted,
+            [_, b'R'] => Unstaged::Renamed,
+            _ => Unstaged::Changed,
+        },
     };
     while index < records.len() {
         let record = records[index];
@@ -154,6 +174,7 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
                 mode_worktree: PyStr::new(),
                 blob: String::new(),
                 staged: false,
+                unstaged: Unstaged::Changed,
             });
         } else if text.starts_with("1 ") {
             let fields = split_fixed_fields(&text, 8)
@@ -171,7 +192,7 @@ pub fn parse_porcelain_v2(data: &[u8]) -> Result<Vec<StatusEntry>> {
             let fields = split_fixed_fields(&text, 10)
                 .filter(|f| f.len() == 11)
                 .ok_or_else(|| Error::Git("invalid porcelain v2 unmerged record".into()))?;
-            entries.push(entry(EntryKind::Tracked, fields[10].clone(), None, &fields, 3, 5, 6));
+            entries.push(entry(EntryKind::Unmerged, fields[10].clone(), None, &fields, 3, 5, 6));
         }
     }
     Ok(entries)
@@ -565,6 +586,7 @@ pub fn parse_raw_diff(data: &[u8]) -> Result<Vec<StatusEntry>> {
             mode_worktree: field(1),
             blob: String::from_utf8_lossy(fields[3]).into_owned(),
             staged: false,
+            unstaged: Unstaged::No,
         });
     }
     Ok(entries)
@@ -627,9 +649,7 @@ fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], bas
     if let Some(path) = staged.iter().find(|s| !changes.iter().any(|e| covers(s, &e.path))) {
         return Err(Error::Result(format!("{} has no staged changes in {}", path.display(), repository.root.display())));
     }
-    if let Some(entry) = changes.iter().find(|e| e.kind == EntryKind::Unmerged) {
-        return Err(Error::Result(format!("{} has merge conflicts; resolve and stage it first", entry.path.display())));
-    }
+    refuse_conflicts(&changes)?;
     let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
     if let Some(entry) = others.iter().find(|e| !is_reviewed(e, sides())) {
         return Err(Error::Result(format!(
@@ -641,6 +661,13 @@ fn partial_entries(git: &dyn Git, repository: &Repository, staged: &[PyStr], bas
     entries.extend(changes.into_iter().map(|e| StatusEntry { staged: true, ..e }));
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+fn refuse_conflicts(entries: &[StatusEntry]) -> Result<()> {
+    match entries.iter().find(|e| e.kind == EntryKind::Unmerged) {
+        None => Ok(()),
+        Some(entry) => Err(Error::Result(format!("{} has merge conflicts; resolve and stage it first", entry.path.display()))),
+    }
 }
 
 pub fn raw_changes(git: &dyn Git, root: &[u8], compare: &[&str]) -> Result<Vec<StatusEntry>> {
@@ -824,6 +851,7 @@ pub fn range_files(git: &dyn Git, repository: &Repository, range: &Range) -> Res
 }
 
 fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry]) -> Result<PlannedTree> {
+    refuse_conflicts(entries)?;
     let planned = PlannedTree::build(git, root, &range.baseline, entries)?;
     let sides = || entries.iter().map(|e| (&e.path, e.original_path.as_ref()));
     match planned.changes.values().find(|change| !is_reviewed(change, sides())) {
@@ -872,6 +900,7 @@ pub fn read_repository(
             content_hash,
             patch_hash: if planned.is_some() { planned_patch_hash(&patch) } else { sha256_hex(&patch) },
             is_deleted: entry.is_deleted(),
+            unstaged: entry.unstaged,
             staged: entry.staged,
         };
         each(&ReadFile { root: &root, range: &range, entry, patch: &patch, snapshot: &snapshot, planned })?;
@@ -937,6 +966,7 @@ mod fingerprint_tests {
             content_hash: content.into(),
             patch_hash: patch.into(),
             is_deleted: false,
+            unstaged: Unstaged::Changed,
             staged: false,
         }
     }

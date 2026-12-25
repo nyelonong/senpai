@@ -135,7 +135,7 @@ impl<'a> Prepared<'a> {
 
     fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, mut plan: Plan, done: &[Done]) -> Result<Ended> {
         let name = self.snapshot.root.display();
-        let files = self.snapshot.files.iter().filter(|f| !f.staged).map(|f| Reviewed { path: &f.path, old_path: f.old_path.as_ref(), is_deleted: f.is_deleted });
+        let files = self.snapshot.files.iter().map(|f| Reviewed { path: &f.path, old_path: f.old_path.as_ref(), unstaged: f.unstaged });
         tree::stage(git, &self.root, files)?;
         // The person approved the content of the submodule, and its commit has an id only now.
         // So compare with the commit of the review, then take the new one.

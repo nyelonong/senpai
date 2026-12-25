@@ -14,7 +14,7 @@ use crate::git::{self, Git, GitWith};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::encode_path;
-use crate::snapshot::{absolute_path, is_reviewed, raw_changes, EntryKind, StatusEntry};
+use crate::snapshot::{is_reviewed, raw_changes, EntryKind, StatusEntry, Unstaged};
 
 const PATHS_PER_CALL: usize = 500;
 const INDEX_WAIT: Duration = Duration::from_secs(2);
@@ -45,31 +45,26 @@ fn folders_of(path: &PyStr) -> impl Iterator<Item = PyStr> + '_ {
 pub struct Reviewed<'a> {
     pub path: &'a PyStr,
     pub old_path: Option<&'a PyStr>,
-    pub is_deleted: bool,
+    pub unstaged: Unstaged,
 }
 
-/// A path that the page shows as deleted can still be on the disk: an ignored file, or a
-/// file of a folder that is a link or a submodule now. The other way round, a file outside a
-/// sparse checkout is not on the disk and not deleted, so its index entry stays.
+/// Takes over only what `git status` shows as different between the disk and the index. For
+/// all else the index is right and the disk can mislead: an ignored file that left Git is
+/// still there, and a file outside a sparse checkout is not.
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = Reviewed<'a>>) -> Result<()> {
     let (mut gone, mut attributes, mut others) = (Vec::new(), Vec::new(), Vec::new());
-    let is_absent = |path: &PyStr| -> Result<bool> {
-        let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
-        Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
-    };
     for file in files {
-        // A file that is back at the old path of a rename is a change nobody
-        // reviewed, unless it has its own entry, so only an absent one is staged.
-        if let Some(old) = file.old_path {
-            if is_absent(old)? {
-                gone.push(encode_path(old)?);
+        match (file.unstaged, file.old_path) {
+            (Unstaged::No, _) => continue,
+            (Unstaged::Deleted, _) => {
+                gone.push(encode_path(file.path)?);
+                continue;
             }
+            (Unstaged::Renamed, Some(old)) => gone.push(encode_path(old)?),
+            (Unstaged::Retyped, _) => gone.push(encode_path(file.path)?),
+            _ => {}
         }
-        if file.is_deleted {
-            gone.push(encode_path(file.path)?);
-        } else if !is_absent(file.path)? {
-            if is_attributes(file.path) { &mut attributes } else { &mut others }.push(encode_path(file.path)?);
-        }
+        if is_attributes(file.path) { &mut attributes } else { &mut others }.push(encode_path(file.path)?);
     }
     // Git converts a file by the .gitattributes in the index when the disk has none that it
     // reads, so what is gone goes first, then the attributes, then the other files.
@@ -260,8 +255,8 @@ impl PlannedTree {
         let is_new = |entry: &StatusEntry| {
             entry.kind == EntryKind::Untracked && !is_strict && !is_attributes(&entry.path) && !old.contains(&entry.path) && !folders_of(&entry.path).any(|folder| old.contains(&folder))
         };
-        let shown = entries.iter().filter(|entry| !entry.staged && !is_new(entry));
-        stage(&git, root, shown.map(|entry| Reviewed { path: &entry.path, old_path: entry.original_path.as_ref(), is_deleted: entry.is_deleted() }))?;
+        let shown = entries.iter().filter(|entry| !is_new(entry));
+        stage(&git, root, shown.map(|entry| Reviewed { path: &entry.path, old_path: entry.original_path.as_ref(), unstaged: entry.unstaged }))?;
         let not_stored: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
         let new: Vec<Vec<u8>> = not_stored.iter().map(encode_path).collect::<Result<_>>()?;
         call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;
