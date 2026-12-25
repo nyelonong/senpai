@@ -28,7 +28,7 @@ pub const TESTS: &[(&str, fn())] = &[
 const SPKI_P256: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
 const PRESENT: u8 = 0x01;
 const VERIFIED: u8 = 0x04;
-const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
+pub const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -41,16 +41,16 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 #[derive(Clone)]
-struct Answer {
-    host: String,
-    origin: String,
-    kind: &'static str,
-    flags: u8,
-    cross_origin: bool,
+pub struct Answer {
+    pub host: String,
+    pub origin: String,
+    pub kind: &'static str,
+    pub flags: u8,
+    pub cross_origin: bool,
 }
 
 impl Answer {
-    fn good() -> Self {
+    pub fn good() -> Self {
         Self { host: HOST.into(), origin: format!("https://{HOST}"), kind: "webauthn.get", flags: PRESENT | VERIFIED, cross_origin: false }
     }
 
@@ -63,7 +63,7 @@ impl Answer {
         json!({"type": self.kind, "challenge": base64url(&challenge), "origin": self.origin, "crossOrigin": self.cross_origin}).to_string().into_bytes()
     }
 
-    fn sign(&self, key: &SigningKey, nonce: &str, path: &str, body: &str) -> String {
+    pub fn sign(&self, key: &SigningKey, nonce: &str, path: &str, body: &str) -> String {
         let mut data = Sha256::digest(&self.host).to_vec();
         data.extend([self.flags, 0, 0, 0, 0]);
         let client = self.client(nonce, path, body);
@@ -74,7 +74,7 @@ impl Answer {
 
 pub struct FaceId {
     pub cookie: String,
-    key: SigningKey,
+    pub key: SigningKey,
 }
 
 fn new_key(seed: u8) -> SigningKey {
@@ -100,13 +100,13 @@ impl FaceId {
         phone
     }
 
-    fn nonce(&self, phones: &Phones) -> String {
+    pub fn nonce(&self, phones: &Phones) -> String {
         let answer = phones.call(&self.cookie, "POST", "/phone/challenge", "");
         assert_eq!(answer.status, 200, "{}", answer.text());
         answer.json()["nonce"].as_str().unwrap().to_string()
     }
 
-    fn send(&self, phones: &Phones, path: &str, body: &str, proof: &str) -> Response {
+    pub fn send(&self, phones: &Phones, path: &str, body: &str, proof: &str) -> Response {
         self.send_slowly(phones, path, body, proof, || ())
     }
 
@@ -119,14 +119,25 @@ impl FaceId {
         let proof = Answer::from(phones).sign(&self.key, &self.nonce(phones), path, body);
         self.send(phones, path, body, &proof)
     }
+
+    pub fn unlock(&self, phones: &Phones) -> String {
+        let answer = self.act(phones, "/phone/unlock", "");
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.json()["key"].as_str().expect("a key").to_string()
+    }
+
+    pub fn report(&self, phones: &Phones, key: &str) -> u16 {
+        let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), ("Senpai-Unlocked", key)];
+        phones.call_as(&headers, "POST", "/phone/in-front", "").status
+    }
 }
 
-fn still_waits(review: &mut Child) {
+pub fn still_waits(review: &mut Child) {
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(review.try_wait().unwrap().is_none(), "the review still waits");
 }
 
-fn stop(mut review: Child) {
+pub fn stop(mut review: Child) {
     review.kill().unwrap();
     review.wait().unwrap();
 }
