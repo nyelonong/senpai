@@ -3120,12 +3120,26 @@ test('a question goes out once, also after a double click and a lost reply', asy
   assert.equal(ui['composer-text'].value, 'Why two?');
   replies.push(new Error('lost'), {status: 200}, {status: 200});
   await context.askFromComposer();
-  take(talkOf([asked(1, 'waits')]));
+  take(talkOf([asked(1, 'waits', {id: posts[3][1].id})]));
   await press(cards()[0], 'Take it back');
   await settle();
   await context.askFromComposer();
   assert.equal(posts[4][0], '/review/api/take-back');
   assert.notEqual(posts[5][1].id, posts[3][1].id, 'senpai refuses the id of a question that was taken back');
+});
+
+test('a question whose reply was lost goes out once, also when another one is taken back', async () => {
+  const {context, ui, take, posts, replies, cards, press, settle} = talkPage();
+  take(talkOf([asked(1, 'waits')]));
+  context.openComposer(shopLine(3));
+  ui['composer-text'].value = 'Why three?';
+  replies.push(new Error('lost'), {status: 200}, {status: 200});
+  await context.askFromComposer();
+  await press(cards()[0], 'Take it back');
+  await settle();
+  await context.askFromComposer();
+  assert.deepEqual(posts.map(([url]) => url.split('/').pop()), ['ask', 'take-back', 'ask']);
+  assert.equal(posts[2][1].id, posts[0][1].id);
 });
 
 test('an agent that cannot answer gets no Ask button', () => {

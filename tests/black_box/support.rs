@@ -342,7 +342,6 @@ impl Response {
         serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("body is not JSON ({e}): {}", self.text()))
     }
 
-    /// The body as a browser reads it, from an answer that must be compressed.
     pub fn gunzipped(&self) -> String {
         assert_eq!((self.status, self.header("Content-Encoding")), (200, Some("gzip")));
         gunzip(&self.body)

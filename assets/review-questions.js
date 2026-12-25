@@ -155,9 +155,10 @@ function lockAskFields(isLocked) {
 async function takeBack(thread) {
   if (talk.isSending) return false;
   talk.isSending = true;
-  const isGone = await postQuestion("take-back", {number: openTurn(thread).number});
+  const {number, id} = openTurn(thread);
+  const isGone = await postQuestion("take-back", {number});
   talk.isSending = false;
-  if (isGone) talk.unsure = null;
+  if (isGone && talk.unsure?.id === id) talk.unsure = null;
   return isGone;
 }
 

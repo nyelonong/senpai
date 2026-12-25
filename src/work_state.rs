@@ -258,7 +258,6 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
 const LOG_END_BYTES: u64 = 64 * 1024;
 const CHANGES: [&str; 4] = ["Parked: ", "Closed as ", "Resumed; ", "Reopened; "];
 
-/// The last entry of a change of the state that is wanted.
 fn last_entry(work: &Work, is_wanted: impl Fn(&str) -> bool, most_bytes: u64) -> Option<(u64, Value)> {
     let mut log = File::open(work.log_path()).ok()?;
     let start = log.metadata().ok()?.len().saturating_sub(most_bytes);
@@ -290,9 +289,7 @@ pub(crate) fn stop_key(work: &Work) -> Option<String> {
     Some([work.id.clone(), work.state(), outcome, note, place].join("\n"))
 }
 
-/// Another one after each change of the state, so that a late copy of a request
-/// does not change it again.
-pub(crate) fn since(work: &Work) -> Option<i128> {
+pub(crate) fn last_state_change(work: &Work) -> Option<i128> {
     let is_change = |text: &str| CHANGES.iter().any(|start| text.starts_with(start));
     last_entry(work, is_change, LOG_END_BYTES).map(|(place, _)| place.into())
 }
@@ -312,7 +309,7 @@ struct Asked {
     id: String,
     /// The state that the person saw.
     from: String,
-    /// What `since` was for the person. A page from an earlier senpai does not send it.
+    /// The `last_state_change` that the person saw. A page from an earlier senpai does not send it.
     since: Option<Option<i128>>,
     change: Change,
     questions: Option<Vec<String>>,
@@ -368,7 +365,7 @@ pub(crate) fn change_from_page(body: &[u8]) -> Result<(), PageRefusal> {
     for Asked { id, from, since: seen, change, questions } in asked {
         let work = store.work(&id).map_err(failure)?;
         let now = work.state();
-        if now != from || seen.is_some_and(|seen| seen != since(&work)) {
+        if now != from || seen.is_some_and(|seen| seen != last_state_change(&work)) {
             return Err((409, says(&format!("{} changed in the meantime and is {now} now, so nothing is changed.", work.title)).with("reason", "moved")));
         }
         if let Some(questions) = questions {

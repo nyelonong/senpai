@@ -202,7 +202,7 @@ fn work_value(work: &Work) -> Outcome<Object> {
         .with("title", work.title.as_str())
         .with("label", work.details.get("label").cloned().unwrap_or(Value::Null))
         .with("repos", work.details.get("repos").cloned().unwrap_or(Value::Null))
-        .with("since", work_state::since(work).map(Value::Int))
+        .with("since", work_state::last_state_change(work).map(Value::Int))
         .with("closing", work_state::closing_answers(work));
     Ok(work.with_state(value).with("over", over).with("tasks", tasks))
 }

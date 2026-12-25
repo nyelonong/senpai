@@ -45,8 +45,6 @@ pub(crate) fn has_folders() -> bool {
     !folders.listed.is_empty() || !folders.unread.is_empty()
 }
 
-/// A disk answers many reads at once, and a first look mostly waits for it.
-/// The answers keep the order of the items.
 fn in_parts<T: Sync, R: Send>(items: &[T], look: impl Fn(&[T]) -> Vec<R> + Sync) -> Vec<R> {
     if items.len() < THREADS {
         return look(items);
