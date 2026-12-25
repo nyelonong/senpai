@@ -1,6 +1,10 @@
 const SEARCH_CHARS = 2;
 const SEARCH_PAUSE_MS = 300;
 const HITS_FIRST = 4;
+const HITS_MOST = 50;
+
+const askWords = text => ask("search?q=" + encodeURIComponent(text));
+const searchData = answer => answer ? JSON.parse(answer.body) : {error: "The senpai service did not answer."};
 
 function searcher(ask, show) {
   let wanted = "", timer = 0, isRunning = false;
@@ -70,6 +74,86 @@ function documentPart(text, result, isAll, showAll) {
     ...data.problems.map(line => say("error", capital(line)))]};
 }
 
+function titleHits({folders, documents}, words) {
+  const wanted = words.map(word => word.toLowerCase());
+  const named = documents.filter(({name, title}) => {
+    const text = (name.slice(name.lastIndexOf("/") + 1) + " " + (title || "")).toLowerCase();
+    return wanted.every(word => text.includes(word));
+  });
+  return named.slice(0, HITS_MOST).map(({folder: at, name, title, changed}) => ({path: folders[at].path + "/" + name, folder: folders[at].name, name, title, changed, text: null}));
+}
+
+function foundParts(list, text, data, tryAgain) {
+  const words = wordsOf(text);
+  const row = hit => {
+    const node = documentHit(hit, words);
+    node.dataset.pick = node.dataset.key = "#/" + documentAddress(hit.path);
+    if (hit.text !== null) node.className += " piece";
+    return node;
+  };
+  const isDone = Boolean(data) && !data.error;
+  const hits = isDone ? data.hits : titleHits(list, words);
+  const notes = isDone ? hitsNote(data, true) : [];
+  const count = () => many(data.total, "document") + (data.total === 1 ? " has " : " have ") + (words.length > 1 ? "these words" : "this word");
+  const status = !data ? [el("p", "", "Searching documents…")] : data.error ? [el("p", "red", data.error), button("Try again", tryAgain)]
+    : [el("p", "", data.total ? count() : notes.shift())];
+  return {status, rows: [section("In the title or file name", hits.filter(hit => hit.text === null).map(row)),
+    section("In the text", hits.filter(hit => hit.text !== null).map(row)), ...notes.map(note => el("p", "hint", note))]};
+}
+
+let finder = null;
+
+function newFinder() {
+  let words = "", data = null;
+  const input = el("input");
+  input.placeholder = "Search titles and text";
+  input.setAttribute("aria-label", "Search documents");
+  const clear = button("", () => {
+    input.value = "";
+    change();
+    input.focus();
+  });
+  clear.append(icon("clear"));
+  clear.title = "Clear search";
+  clear.setAttribute("aria-label", "Clear search");
+  clear.hidden = true;
+  const title = heading("Documents");
+  const top = el("div", "top keeps"), about = el("div"), rows = el("div");
+  const head = el("div", "head finds", top, el("div", "seek", icon("jump"), input, clear), about);
+  const search = searcher(askWords, (text, answer) => {
+    data = searchData(answer);
+    if (head.isConnected) show();
+  });
+  const show = () => {
+    const {list} = documents;
+    const count = () => [el("p", "", list.documents.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder"))];
+    const found = words ? foundParts(list, words, data, searchAgain) : {status: count(), rows: documentDays(list.documents)};
+    draw(top, [title, foldersButton()]);
+    draw(about, [el("div", "status", ...found.status), ...folderNotes(list)]);
+    draw(rows, found.rows);
+    mark(shown.pick);
+  };
+  const searchAgain = () => {
+    data = null;
+    search("");
+    search(words);
+    show();
+  };
+  const change = () => {
+    clear.hidden = !input.value;
+    const typed = input.value.trim();
+    const next = [...typed].length >= SEARCH_CHARS ? typed : "";
+    if (next === words) return;
+    words = next;
+    data = null;
+    search(words);
+    show();
+    list.scrollTop = 0;
+  };
+  input.addEventListener("input", change);
+  return {parts: [head, rows], show, searchAgain, isSearching: () => Boolean(words)};
+}
+
 function markWords(article, words) {
   for (const old of article.querySelectorAll("mark")) old.replaceWith(...old.childNodes);
   article.normalize();
@@ -114,4 +198,4 @@ function follow(node, block) {
 const scrollBackToSought = () => { if (followed?.node?.isConnected) followed.node.scrollIntoView({block: followed.block}); };
 const stopScrollingBack = () => { followed = null; };
 
-if (typeof module !== "undefined" && module.exports) module.exports = {searcher, splitAroundWords, hitsNote};
+if (typeof module !== "undefined" && module.exports) module.exports = {searcher, splitAroundWords, hitsNote, titleHits};

@@ -733,11 +733,14 @@ folders:
   image says **(not loaded)** and has a **Try again** button.
 - The text of a document shows before a slow answer about its links. senpai looks up 2,000 links in
   one document, and each one after that says **(too many links)**.
+- The field above the list searches all listed folders. From 2 characters, the titles and file names
+  that match show at once, and the documents with the words in their text follow when you pause. The
+  document that you read stays open until you click another one.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
   all the words, in any case, in its file name or text. First come those with all the words in the
   title or file name, then those where a heading has the rest, then the others, each group with the
-  last changed first. A hit opens at the first place with the words. Jump to shows 4 hits, and up to
-  50 when you ask for all.
+  last changed first. A hit opens at the first place with the words. The field shows up to 50
+  hits. Jump to shows 4, and up to 50 when you ask for all.
 - A search reads the documents that the list shows. It leaves out a document larger than 1 MB,
   finds one that is only in iCloud by its file name alone, and says how many it did not read. On a
   phone, a document with text that looks like a key gives no hit.

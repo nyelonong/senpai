@@ -1573,7 +1573,7 @@ function fakeShopPage(hash, isWide = true) {
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
-    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, finder: null, showsFolders: () => false, tellMenu() {}, stoppedQuery: () => '', wantsDocuments: true, documentsShown: 200, documentsList: () => [],
     documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'), readingOf: async () => undefined, hasOtherLinks: () => false, markedPhones: new Set(),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
@@ -2797,7 +2797,7 @@ test('a person sees how much a folder adds before the press', () => {
   assert.match(says({documents: 1990, copied: {documents: 1870, folder: 'old/libs'}})[2], /^1,870 are README and CHANGELOG files in old\/libs\./);
 });
 
-const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');
+const {searcher, splitAroundWords, hitsNote, titleHits} = require('../assets/find.js');
 
 test('a search waits for a pause, never runs twice at once and drops an old answer', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
@@ -2846,6 +2846,85 @@ test('a search says what it did not show', () => {
   assert.deepEqual(hitsNote(found(50, 80), true), ['These are the first 50 of 80. Add a word to find the others.']);
   assert.deepEqual(hitsNote(found(0, 0, 1)), ['No document has these words.', '1 document is larger than 1 MB or only in iCloud, so its text was not searched.']);
   assert.match(hitsNote(found(1, 1, 3))[0], /^3 documents are .* their text/);
+});
+
+const shelf = {folders: [{path: '/home/ada/shop', name: 'shop'}, {path: '/home/ada/notes', name: 'notes'}], sources: [source('~/shop')], unread: [], documents: [
+  {folder: 0, name: 'docs/refund.md', title: 'Rules for buyers', changed: 30},
+  {folder: 1, name: 'cups/faq.md', title: 'Partial REFUND', changed: 20},
+  {folder: 1, name: 'refund/plan.md', title: null, changed: 10},
+]};
+
+test('a title search needs every word in the title or the file name, not in the folder', () => {
+  const found = (...words) => titleHits(shelf, words).map(({path}) => path);
+  assert.deepEqual(found('Refund'), ['/home/ada/shop/docs/refund.md', '/home/ada/notes/cups/faq.md']);
+  assert.deepEqual(found('refund', 'buyers'), ['/home/ada/shop/docs/refund.md'], 'one word in each');
+  assert.deepEqual(found('plan.md'), ['/home/ada/notes/refund/plan.md'], 'a document without a title');
+  assert.deepEqual(found('shop'), []);
+  const many = {...shelf, documents: Array(80).fill(shelf.documents[0])};
+  assert.equal(titleHits(many, ['refund']).length, 50, 'as many as the service gives');
+});
+
+function finderPage() {
+  const asked = [];
+  const page = foldersPage({sources: []});
+  Object.assign(page, {setTimeout, clearTimeout, encodeURIComponent, list: {scrollTop: 9}, shown: {pick: null}, mark() {}, draw: (host, parts) => host.replaceChildren(...parts.filter(Boolean)),
+    pathAddress: path => path, ask: path => new Promise((resolve, reject) => asked.push({path, lost: () => reject(new Error('lost')), answer: (body, status = 200) => resolve({status, body: JSON.stringify(body)})}))});
+  vm.runInContext(pageOf('find.js') + 'documents = {error: "", list: ' + JSON.stringify(shelf) + '}; Object.assign(globalThis, {opened: documentsList})', page);
+  const parts = page.opened();
+  parts[0].isConnected = true;
+  const [input] = all(parts, node => node.tag === 'input');
+  const statusOf = () => textOf(all(parts, node => node.className === 'status')[0]);
+  return {asked, parts, page, statusOf, rows: () => rowsIn(parts).map(row => row.name + ' | ' + row.sub), type: text => { input.value = text; input.listeners.input(); },
+    press: label => all(parts, node => node.tag === 'button' && (node.title || textOf(node)) === label)[0].listeners.click(), settle: () => new Promise(setImmediate)};
+}
+
+test('the documents show titles at once and the text after a pause, and a failure keeps the titles', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {asked, parts, page, statusOf, rows, type, press, settle} = finderPage();
+  const days = rows();
+  const titles = ['Rules for buyers | shop · docs/refund.md', 'Partial REFUND | notes · cups/faq.md'];
+  assert.equal(statusOf(), '3 in 2 folders');
+  type('r');
+  assert.deepEqual([rows(), statusOf()], [days, '3 in 2 folders'], 'one letter changes nothing');
+  type('refund');
+  assert.deepEqual([rows(), statusOf(), titlesIn(parts)], [titles, 'Searching documents…', ['In the title or file name']]);
+  t.mock.timers.tick(300);
+  assert.equal(asked[0].path, 'search?q=refund');
+  asked[0].lost();
+  await settle();
+  assert.deepEqual([rows(), statusOf()], [titles, 'The senpai service did not answer.Try again']);
+
+  press('Try again');
+  assert.equal(statusOf(), 'Searching documents…');
+  t.mock.timers.tick(300);
+  const hit = (name, title, text) => ({path: '/home/ada/shop/' + name, folder: 'shop', name, title, changed: 5, text});
+  asked[1].answer({hits: [hit('docs/refund.md', 'Rules for buyers', null), hit('docs/till.md', 'Till', 'pay a refund')], total: 2, unsearched: 1, problems: []});
+  await settle();
+  assert.deepEqual([rows(), statusOf(), titlesIn(parts)], [['Rules for buyers | shop · docs/refund.md', 'Till | shop · pay a refund'], '2 documents have this word', ['In the title or file name', 'In the text']]);
+  assert.match(textOf(parts[1]), /1 document is larger than 1 MB/);
+  assert.equal(page.opened()[0], parts[0], 'a new drawing keeps the field');
+  assert.equal(statusOf(), '2 documents have this word');
+
+  press('Clear search');
+  assert.deepEqual([rows(), statusOf()], [days, '3 in 2 folders']);
+});
+
+test('a search says so when nothing has the words', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {asked, statusOf, rows, type, settle} = finderPage();
+  type('blue voucher');
+  t.mock.timers.tick(300);
+  asked[0].answer({hits: [], total: 0, unsearched: 0, problems: []});
+  await settle();
+  assert.deepEqual([rows(), statusOf()], [[], 'No document has these words.']);
+});
+
+test('the open document stays during a search that does not list it', () => {
+  const page = fakeShopPage('#/documents');
+  page.run('shown = {pick: "#/documents/home/ada/shop/till.md"}; Object.assign(globalThis, {openedNow: opened})');
+  const isOpen = isSearching => { page.context.finder = {isSearching: () => isSearching}; return page.context.openedNow({place: 'documents'}, false).document; };
+  assert.equal(isOpen(true), '/home/ada/shop/till.md');
+  assert.equal(isOpen(false), undefined, 'without a search the list decides');
 });
 
 // A barcode reader read these grids when they were recorded.
