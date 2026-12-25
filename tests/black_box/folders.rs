@@ -230,7 +230,7 @@ fn only_the_computer_changes_the_folders() {
         if *method == "POST" {
             assert_eq!(pocket.act(phones, path, body).status, 403, "{path}: a phone with Face ID");
         }
-        assert_eq!(phones.call(&tablet, method, path, body).status, on_phone, "{path}: a phone that only looks");
+        assert_eq!(phones.call(&tablet, method, path, body).status, on_phone, "{path}: a phone that is unlocked");
         assert_eq!(phones.call("", method, path, body).status, 401, "{path}");
         let with_key = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", tablet.as_str()), ("X-Senpai-Key", shop.key.as_str())];
         assert_eq!(phones.call_as(&with_key, method, path, body).status, on_phone, "{path}: the key does not count at the door for phones");
@@ -357,20 +357,20 @@ fn a_person_knows_how_much_a_folder_lists_before_it_is_added() {
 fn the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page() {
     let shop = Shop::new("");
     let tablet = shop.phones.add("tablet");
-    let row = |page: Response| {
-        let text = page.text();
-        let start = text.find("<a data-place=\"documents\"")?;
-        Some(text[start..start + text[start..].find('>')?].contains("data-empty"))
+    let link = |page: Response| page.text().split("<a data-place=\"documents\" href=\"#/documents\"").nth(1).and_then(|rest| Some(rest.split('>').next()?.to_string()));
+    let on_computer = || link(shop.get("/")).unwrap();
+    let on_phone = || {
+        assert_eq!(link(shop.phones.get(&tablet, "/")).unwrap(), " hidden", "a page that is still locked says nothing");
+        shop.phones.get(&tablet, "/api/works").json()["documents"].clone()
     };
-    let on_computer = || row(shop.get("/"));
-    let on_phone = || row(shop.phones.call(&tablet, "GET", "/", ""));
-    assert_eq!((on_computer(), on_phone()), (Some(true), None));
+    let (empty, some) = ((" data-empty".to_string(), json!(false)), (String::new(), json!(true)));
+    assert_eq!((on_computer(), on_phone()), empty);
     assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
-    assert_eq!((on_computer(), on_phone()), (Some(false), Some(false)));
+    assert_eq!((on_computer(), on_phone()), some);
     shop.stop("handbook");
-    assert_eq!((on_computer(), on_phone()), (Some(true), None));
+    assert_eq!((on_computer(), on_phone()), empty);
     write(&shop.saved(), "{");
-    assert_eq!((on_computer(), on_phone()), (Some(false), Some(false)), "a damaged list is not an empty one");
+    assert_eq!((on_computer(), on_phone()), some, "a damaged list is not an empty one");
 }
 
 fn a_huge_folder_is_not_counted_to_its_end() {

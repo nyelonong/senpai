@@ -53,7 +53,7 @@ Invoke the canonical client in the native gate subagent's foreground command.
 Do not generate launch scripts, PID files, shell redirection or detached commands.
 The native async run supplies ownership, waiting and cancellation; optional
 child-side progress messaging is not required. Set native run/tool deadlines
-longer than the client timeout (default 1800 seconds) plus preparation time.
+longer than the client timeout (default 3600 seconds) plus preparation time.
 
 `--recovery-dir` works with both `review` and `review-doc`. It is optional for
 manual callers and required by the delegated workflow. Supply a new or empty
@@ -443,9 +443,15 @@ senpai task list
   `blocked` needs `--note` with the reason. A new status drops the old reason.
 - A name of more than 45 characters is saved with a warning on stderr, because the page lists each
   task on one line.
+- `--due "2026-12-28 17:00"` is a day and a time of this computer. It stays until the task is done,
+  and `--due none` takes it away. `task list --json` gives it in UTC.
+- `--choice TEXT`, once for each, gives answers to pick for a task that waits for `me`. The first one
+  is the recommended one, and `--why TEXT` says why. A single one is an action, such as `I restarted it`.
+  Without any, the person writes the answer. New `--choice` options replace all the old ones, and
+  a new status drops them.
 - The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
   `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
-  `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
+  `tasks/<n>.question.json` with the deadline, the choices and the answer, `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
 - The status and the sketch are separate files, because `review-doc` approves the
   exact bytes of a document.
 - `work/` is a Git repository of its own with one commit for each change, so an
@@ -466,6 +472,32 @@ senpai task list
   cannot make without touching them.
 - An attachment can be up to 20 MiB, and its content stays in the history.
 
+#### Wait for the answer to a task
+
+`senpai task wait N [--work ID]` blocks until the person answers the task on the page, as `ask` does. It
+prints `{"version": "1", "work": …, "task": N, "option": TEXT or null, "text": TEXT, "question":
+{"name": …, "note": …, "choices": […]}}` with exit 0, and sets the task to `doing`. `question` is what the
+person saw. `task list --json` keeps it with an answer that was read.
+
+- Exit 2 means that there is no answer: the task does not wait for `me`, its question changed since the
+  command started, its work closed, another
+  agent read the answer first, or `TASK_REVIEW_TIMEOUT` seconds passed (3600; `0` waits without an end).
+  After a timeout the question stays on the page, so run the command again.
+- An answer that came before the command is printed at once. The same command prints it again
+  while the task is `doing`, so an interrupted wait loses nothing.
+- It needs no service and opens no page. The system wakes it when a file of the work changes, and when
+  the program that started it ends. Before Linux 5.3 it sees that end only at the next change of a file.
+- When a shell stands between the agent and the command, a wait can outlive its agent and read the answer. So
+  the [session hook](#the-agents-that-run-now) names an answer that was read until the first `task set` after it.
+- The first agent that reads an answer locks it. Until then the person can change it, and a `task set` that
+  would ask something else, and a `work close`, are refused. `task list --json` shows only the time of such an answer.
+- An answer counts for the question that the person saw. When its name, note or choices changed
+  in the meantime, the page keeps the typed words and asks to read the question again. When another
+  device answered first, it keeps your choice and words too, and names the other answer. Words that you did not send stay until you close the tab.
+- An answer is no approval of a review: it writes no ledger, and `verify` does not see it.
+- An older senpai still reads and changes the tasks, but does not know the deadline, the choices and the
+  answer. When it changes the question, the choices and the answer to the old one do not count any more.
+
 `senpai open` opens the page with your work and its tasks and prints
 `{"url": URL}`. While that page is still open in a browser tab, it opens no second one
 and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address.
@@ -475,14 +507,16 @@ and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address.
 One page shows everything, on a laptop and on a phone. Its parts are on the left, or at the bottom
 of a small screen:
 
-- **For you** lists the reviews and questions that an agent waits for, then the tasks of active works
-  that wait for you, one line each with its age, under the name of their work. On a wide screen the
-  first one is open.
+- **For you** lists the tasks of active works that wait for you and have a deadline, the nearest
+  first, then the reviews and questions that an agent waits for, then the other tasks that wait for you, one
+  line each with its age, under the name of their work. Tasks that you answered and no agent read yet
+  are at the end, and do not count. On a wide screen the first one is open.
 - **Works** lists every work. A work shows one line for each task. The tasks that wait for you, are
   blocked or are in progress are in view; each other state, **Done** too, is one row with its count
   that opens its tasks. A task that waits for you or is blocked also shows the first sentence of its
   reason or next step, and its age. A click on the title of the work shows its goal. A task shows
-  its reason, next step, age, sketch and files.
+  its reason, next step, deadline, age, sketch and files. A task that waits for you
+  [takes your answer](#wait-for-the-answer-to-a-task) there.
 - The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
 - **Documents** lists [your Markdown files](#documents), from the folders that you choose there. On a
@@ -500,12 +534,19 @@ in a folded state opens that state, and a row that you opened stays open while t
 it opens in the same tab, and you are back at **For you** after the decision. At an address with a token
 it opens in a new tab.
 
+The page says **Approved** only after the command of your agent has checked once more that nothing
+changed and has recorded the approval. **Changes requested** also waits for that record, but it still
+counts when the code changed. When the command fails, the page stays open and says **Not approved** or
+**Request failed**, with the reason. When no answer comes within 30 seconds, it says that your decision
+is not confirmed. In both cases your comments stay on the page, with **Copy comments**. The page of a
+review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decision.
+
 | Key | What it does |
 | --- | --- |
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
 
-- The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
+- In your work, the page changes only what you answer to a task. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
   fixed address updates the list beside it once a minute, and only on a wide screen.
 - When the works cannot be read, the page still shows each waiting review and question, with the error.
@@ -775,11 +816,33 @@ Tailscale.
   with `tailscale serve status`, and end it with `tailscale serve --https=PORT off`.
 - The host, and the origin of each signature, must have exactly this port. The passkey itself is
   for the name without the port, as browsers do it.
-- A cookie goes to every port of a name, so another page there can get it, but with the cookie
-  alone it can only look: each action needs a new signature of the passkey, and adding a passkey
-  needs the code.
+- A cookie goes to every port of a name, so another page there can get it, but the cookie alone
+  opens nothing: [the lock](#the-lock-of-a-phone) and each action need a new signature of the
+  passkey, and adding a passkey needs the code.
 - The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
   senpai shows such a page, but refuses its actions and new phones.
+
+#### The lock of a phone
+
+A phone opens senpai only with its passkey. The service then gives the page a random key, and the
+page sends it with each request.
+
+- Without a live key the service sends a phone only the empty pages, fonts, icons, the page that adds
+  a phone and the question for the passkey. Each other address gets the same refusal, `423`, also one
+  that does not exist.
+- The page asks by itself when it opens, when you come back after 5 minutes away, and when the key
+  ended. The browser can refuse a question that no tap started, so the **Unlock** button is always
+  there.
+- A page in front reports it every 30 seconds, and only that report keeps the key alive. The service
+  ends a key 5 minutes and 30 seconds after the last report, by the clock of the computer, so a key
+  also ends while the computer sleeps. A restart of the service and a removal of the phone end it too.
+- The key is in the memory of the service and in the `sessionStorage` of the page. It ends when you
+  close senpai on the phone.
+- The signature that opens the page names only that, so it cannot decide anything, and the signature
+  of a decision cannot open the page.
+- A phone shows an attached file inside the page, so the lock covers it. The address of a file works
+  only while its own phone has a live key. A browser cannot send the key with it.
+- A phone that was added without a passkey cannot open senpai. Remove it, then add it again.
 
 #### The phones that have access
 
@@ -822,7 +885,8 @@ and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
 click a line or drag across lines to select them, click **Comment**, then
 **Approve** or **Request changes**. Every decision asks
 for confirmation first. `senpai tui --item ID` opens one item and exits once it
-is decided, here or in the browser. Press `?` for all keys.
+is decided, here or in the browser. When a decision is not recorded or not confirmed, it stays open,
+says why and shows your comments. Press `?` for all keys.
 
 - **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, the split shows the real review page (a question shows **For you**); otherwise it runs `senpai tui --item ID`. The split closes after the decision. By default, if neither can open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use `senpai tui`.
 - **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.

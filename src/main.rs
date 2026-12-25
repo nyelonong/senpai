@@ -30,11 +30,14 @@ mod lint_comments;
 mod lint_docs;
 mod markdown;
 mod os;
+mod outcome;
 mod passkey;
 mod phone;
+mod phone_lock;
 mod phone_page;
 mod process;
 mod pystr;
+mod question;
 mod recovery;
 mod request;
 mod skill;
@@ -46,6 +49,7 @@ mod screenshots;
 mod session;
 mod snapshot;
 mod tui;
+mod watch;
 mod work;
 mod work_page;
 mod yaml;
@@ -59,6 +63,7 @@ use crate::json::{Object, Value};
 use crate::pystr::PyStr;
 use crate::recovery::Recovery;
 use crate::request::{normalize_paths, Repository, ReviewRequest};
+use crate::result::ReviewResult;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_NOT_APPROVED: i32 = 1;
@@ -196,8 +201,8 @@ fn recovery_dir(args: &Args) -> Option<&PyStr> {
 /// failure in them before it is reported.
 fn with_recovery(
     recovery: Option<Recovery>,
-    run: impl FnOnce(Option<&mut Recovery>) -> Result<i32>,
-) -> Result<i32> {
+    run: impl FnOnce(Option<&mut Recovery>) -> Result<ReviewResult>,
+) -> Result<ReviewResult> {
     let Some(mut recovery) = recovery else {
         return run(None);
     };
@@ -264,10 +269,12 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
             }
             None => None,
         };
-        return with_recovery(recovery, |recovery| {
+        let outcome = with_recovery(recovery, |recovery| {
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review(git, &request, &launcher_name, launcher, timeout, recovery, directory)
         });
+        outcome::tell(&request.review_id, &outcome);
+        return outcome.map(|result| result.exit_code());
     }
     let repositories = if let Some(json) = args.value("--json") {
         require_no_json_with_flags(args, &["--repo", "--paths", "--staged", "--base", "--head", "--pr"])?;
@@ -301,10 +308,12 @@ fn dispatch_document(args: &Args, git: &dyn Git, launcher: &mut dyn commands::La
             None => None,
         };
         let launcher_name = reviewer::resolve_reviewer();
-        return with_recovery(recovery, |recovery| {
+        let outcome = with_recovery(recovery, |recovery| {
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review_doc(git, &request, &launcher_name, launcher, timeout, recovery)
         });
+        outcome::tell(&request.review_id, &outcome);
+        return outcome.map(|result| result.exit_code());
     }
     // verify and consume need the criterion the approval was recorded with,
     // because it is part of the fingerprint; take it from the ledger when the

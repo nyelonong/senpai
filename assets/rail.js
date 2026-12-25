@@ -60,7 +60,9 @@ function forYou(data) {
   const now = [...data.items.map(item => itemRow(item, data.items)), ...data.agents.filter(isAsking).map(agent => askingRow(agent))];
   const works = data.works.filter(isOpen).map(work => ({title: work.title, work: work.id,
     rows: work.tasks.filter(task => task.group === "you").map(task => taskRow(work, task, "#/you/"))}));
-  return [{title: "An agent is waiting now", rows: now}, ...works].filter(group => group.rows.length);
+  const dated = works.flatMap(group => group.rows.filter(row => row.task.due)).sort((a, b) => a.task.due < b.task.due ? -1 : 1);
+  const undated = works.map(group => ({...group, rows: group.rows.filter(row => !row.task.due)}));
+  return [{title: "With a deadline", rows: dated}, {title: "An agent is waiting now", rows: now}, ...undated].filter(group => group.rows.length);
 }
 
 const waitingCount = data => forYou(data).reduce((sum, group) => sum + group.rows.length, 0);
@@ -101,6 +103,8 @@ function keyHeader() {
     return key ? {"X-Senpai-Key": key} : {};
   } catch { return {}; }
 }
+
+const readData = url => PHONE ? lock.read(url) : fetch(url, {cache: "no-store", headers: keyHeader()});
 
 const ICONS = {folder: "M4 6h6l2 2h8v11H4z", you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
   documents: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5",
@@ -150,6 +154,7 @@ function showRail(data, base, route) {
   if (!data) return;
   showNumber(railLinks.find(link => link.dataset.place === "you"), waitingCount(data), true);
   showPhonesLink(railLinks.find(link => link.dataset.place === "phones"), data.phones);
+  if ("documents" in data) railLinks.find(link => link.dataset.place === "documents").hidden = !data.documents;
   const heading = (text, to) => {
     const title = document.createElement("h2");
     title.append(to ? railLink(to, text, route.place === "works") : text);

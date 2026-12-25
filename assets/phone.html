@@ -20,15 +20,24 @@ input{width:100%;height:60px;border:1px solid var(--line);border-radius:16px;bac
 button{width:100%;margin:14px 0 0;padding:15px;border:0;border-radius:26px;background:var(--ok);color:var(--bg);font:inherit;font-weight:650}
 input:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.6}
-button.quiet{background:none;color:var(--muted)}
+.new .if-again,.again .if-new{display:none}
+ol{margin:0 0 20px;padding-left:28px;color:var(--muted)}
+li{padding-left:2px;margin:0 0 8px}
+li b{color:var(--fg)}
 .problem{margin:14px 0 0;color:var(--hot)}
 </style>
 </head>
 <body><main>
-<section id="with-code">
-<h1>Add this phone</h1>
+<section id="with-code" class="__SENPAI_ADD_CLASS__">
+<h1>__SENPAI_ADD_TITLE__</h1>
+<div class="if-new">
 <p id="install">First put senpai on your Home Screen: tap Share, then Add to Home Screen. Open it from there and type the code, because the Home Screen and the browser sign in separately.</p>
 <p>On your computer, run <code>senpai phone add</code>. It prints a code that works once, for 5 minutes.</p>
+</div>
+<ol class="if-again">
+<li>On your computer, open <b>Phones</b> and disconnect this phone.</li>
+<li>Run <code>senpai phone add</code> there. It prints a code.</li>
+</ol>
 <form id="form">
 <label for="code">Code</label>
 <input id="code" maxlength="6" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" required>
@@ -37,18 +46,17 @@ button.quiet{background:none;color:var(--muted)}
 </form>
 </section>
 <section id="with-face" hidden>
-<h1>Decide from this phone</h1>
-<p>Turn on Face ID, or your fingerprint, to approve reviews, answer questions and stop programs here. Your phone asks for it each time.</p>
-<button id="turn-on">Turn on Face ID</button>
-<button id="only-look" class="quiet">Only look</button>
+<h1>Turn on Face ID</h1>
+<p>Only you can open senpai here. Your phone asks for your face, your finger or its passcode.</p>
+<button id="turn-on">Turn on</button>
 <p id="face-problem" class="problem" role="alert" hidden></p>
 </section>
 </main>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 __SENPAI_SEND__
-const [install, form, code, send, problem, withCode, withFace, turnOn, onlyLook, faceProblem] =
-  ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "only-look", "face-problem"].map(id => document.getElementById(id));
+const [install, form, code, send, problem, withCode, withFace, turnOn, faceProblem] =
+  ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "face-problem"].map(id => document.getElementById(id));
 install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const enter = () => location.pathname === "/" ? location.reload() : location.replace("/" + location.hash);
 form.addEventListener("submit", async event => {
@@ -56,22 +64,23 @@ form.addEventListener("submit", async event => {
   send.disabled = true;
   problem.hidden = true;
   try {
+    if (!window.PublicKeyCredential) throw new NotSent("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
     const answer = await fetch("/phone/code", {method: "POST", cache: "no-store", body: JSON.stringify({code: code.value})});
     if (answer.ok) {
-      if (!window.PublicKeyCredential) return enter();
       withCode.hidden = true;
       withFace.hidden = false;
       return;
     }
     problem.textContent = (await answer.json()).error;
-  } catch {
-    problem.textContent = "Your computer does not answer. Check that it is awake, then try again.";
+  } catch (failure) {
+    problem.textContent = failure instanceof NotSent ? failure.message : "Your computer does not answer. Check that it is awake, then try again.";
   }
   problem.hidden = false;
   send.disabled = false;
 });
-onlyLook.addEventListener("click", enter);
+let isMaybeOn = false;
 turnOn.addEventListener("click", async () => {
+  if (isMaybeOn) return enter();
   turnOn.disabled = true;
   faceProblem.hidden = true;
   const path = "/phone/passkey";
@@ -93,10 +102,11 @@ turnOn.addEventListener("click", async () => {
     faceProblem.textContent = (await answer.json()).error;
   } catch (failure) {
     if (isSent) {
-      faceProblem.textContent = "No answer came back, so Face ID is maybe on. Open senpai to see if you can decide there.";
-      onlyLook.textContent = "Open senpai";
+      faceProblem.textContent = "No answer came back, so Face ID is maybe on. Open senpai to see it.";
+      turnOn.textContent = "Open senpai";
+      isMaybeOn = true;
     } else {
-      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Try again, or only look.";
+      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Check that this phone has a passcode, then try again.";
     }
   }
   faceProblem.hidden = false;

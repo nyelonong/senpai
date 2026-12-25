@@ -31,6 +31,8 @@ use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Rang
 
 pub const PRODUCER: &str = "html_review.py";
 const HOST: &str = "127.0.0.1";
+pub(crate) const NOT_WAITING: &str =
+    "This review is no longer waiting, so this decision does not count. It was decided already, or the command that asked for it ended.";
 const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
 const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 const LIFETIME_ENV: &str = "HTML_REVIEW_LIFETIME";
@@ -46,6 +48,8 @@ const PAGE_TEMPLATE: &str = include_str!("../assets/review-page.html");
 const LOOK: &str = include_str!("../assets/look.css");
 const SEND: &str = include_str!("../assets/send.js");
 const DIFF_VIEW: &str = include_str!("../assets/review-diff.js");
+const LOCK: &str = include_str!("../assets/lock.html");
+const LOCK_SCRIPT: &str = include_str!("../assets/lock.js");
 const RAIL: &str = include_str!("../assets/rail.js");
 const GUIDE_VIEW: &str = include_str!("../assets/review-guide.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
@@ -68,15 +72,17 @@ pub(crate) fn with_look(page: &str, asset_base: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Visitor {
     Computer,
-    Phone { acts: bool },
+    Phone,
 }
 
 impl Visitor {
     pub(crate) fn page(self, page: String) -> String {
         match self {
-            Visitor::Computer => page,
-            Visitor::Phone { acts } => page
-                .replacen("<html lang=\"en\">", if acts { "<html lang=\"en\" data-phone=\"acts\">" } else { "<html lang=\"en\" data-phone>" }, 1)
+            Visitor::Computer => page.replace("__SENPAI_LOCK__\n", "").replace("__SENPAI_LOCK_SCRIPT__\n", ""),
+            Visitor::Phone => page
+                .replace("__SENPAI_LOCK__", LOCK)
+                .replace("__SENPAI_LOCK_SCRIPT__", LOCK_SCRIPT)
+                .replacen("<html lang=\"en\">", "<html lang=\"en\" data-phone>", 1)
                 .replacen("<title>", "<link rel=\"manifest\" href=\"/phone/manifest.json\"><link rel=\"apple-touch-icon\" href=\"/phone/icon.png\"><title>", 1),
         }
     }
@@ -84,27 +90,23 @@ impl Visitor {
     pub(crate) fn policy(self, policy: String) -> String {
         match self {
             Visitor::Computer => policy,
-            Visitor::Phone { .. } => format!("{policy}; manifest-src 'self'"),
+            Visitor::Phone => format!("{policy}; manifest-src 'self'"),
         }
-    }
-
-    fn can_decide(self) -> bool {
-        !matches!(self, Visitor::Phone { acts: false })
     }
 }
 
+/// A phone gets the page before it is unlocked, so the page must not show that
+/// there are documents.
 pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
     let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
     let until_there_are_phones = " hidden";
-    let until_there_are_folders = " data-empty";
     format!(
         "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
-        match (documents::has_folders(), visitor) {
-            (true, _) => link("documents", "/documents", "Documents", ""),
-            (false, Visitor::Computer) => link("documents", "/documents", "Documents", until_there_are_folders),
-            (false, Visitor::Phone { .. }) => String::new(),
+        match visitor {
+            Visitor::Phone => link("documents", "/documents", "Documents", " hidden"),
+            Visitor::Computer => link("documents", "/documents", "Documents", if documents::has_folders() { "" } else { " data-empty" }),
         },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
@@ -809,7 +811,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu: Option<&str>) -> String {
+fn boot(token: &str, mode: &str, page: u64) -> Value {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -818,10 +820,14 @@ pub(crate) fn render_page(token: &str, mode: &str, page: u64, nonce: &str, menu:
         .with("mode", mode)
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
         .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
+    Value::Object(boot)
+}
+
+fn render_page(boot: &Value, nonce: &str, menu: Option<&str>) -> String {
     with_look(PAGE_TEMPLATE, "")
         .replace("__SENPAI_MENU__", menu.unwrap_or_default())
         .replace("__SENPAI_NONCE__", nonce)
-        .replace("__HTML_REVIEW_BOOT__", &json::dumps(&Value::Object(boot), json::COMPACT))
+        .replace("__HTML_REVIEW_BOOT__", &json::dumps(boot, json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .replace("__HTML_GUIDE_VIEW__", GUIDE_VIEW)
 }
@@ -892,7 +898,7 @@ impl Session {
         if accepted {
             Ok(())
         } else {
-            Err("this review is no longer waiting for a decision".into())
+            Err(NOT_WAITING.into())
         }
     }
 
@@ -941,6 +947,10 @@ impl Session {
 
     pub(crate) fn stop(&self) {
         self.submit(self.cancelled());
+    }
+
+    fn boot(&self) -> Value {
+        boot(&self.token, self.mode, self.next_page())
     }
 
     fn next_page(&self) -> u64 {
@@ -996,7 +1006,8 @@ impl Session {
         while state.result.is_none() {
             state = self.decided.wait(state).expect("session state");
         }
-        state.result.take().expect("decided")
+        // The session keeps its decision, so a late one is refused.
+        state.result.clone().expect("decided")
     }
 }
 
@@ -1125,12 +1136,11 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
     if !constant_time_eq(first, &session.token) {
         return None;
     }
-    if visitor.can_decide() {
-        session.requests.fetch_add(1, Ordering::SeqCst);
-    }
+    session.requests.fetch_add(1, Ordering::SeqCst);
     let rest = &parts[1..];
     Some(match rest {
         [] => "page".into(),
+        ["api", "boot"] if visitor != Visitor::Computer => "boot".into(),
         ["api", "review"] => "review".into(),
         ["api", "decision"] => "decision".into(),
         ["api", "doc"] => "doc".into(),
@@ -1170,11 +1180,20 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
             if open {
                 respond(request, 204, Vec::new(), "");
             } else {
-                fail(request, 409, "this review is no longer waiting for a decision");
+                fail(request, 409, NOT_WAITING);
             }
         }),
         Err(DecisionError(message)) => fail(request, 400, &message),
     }
+}
+
+/// The same bytes for each address, because a phone gets this page before it is
+/// unlocked: the page asks for the rest with its key.
+pub(crate) fn serve_phone_review(request: tiny_http::Request, visitor: Visitor) {
+    let nonce = os::token_urlsafe(24);
+    let body = visitor.page(render_page(&Value::Null, &nonce, Some(&review_menu(visitor)))).into_bytes();
+    let policy = visitor.policy(format!("{PAGE_POLICY}; img-src 'self' blob:; script-src 'nonce-{nonce}'"));
+    respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
 }
 
 pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_menu: bool, visitor: Visitor) {
@@ -1185,13 +1204,13 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
     match request.method() {
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
-                let page = session.next_page();
                 let nonce = os::token_urlsafe(24);
-                let body = visitor.page(render_page(&session.token, session.mode, page, &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
+                let body = visitor.page(render_page(&session.boot(), &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let policy = visitor.policy(format!("{PAGE_POLICY}{images}; script-src 'nonce-{nonce}'"));
                 respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
             }
+            Some("boot") => respond(request, 200, json::dumps(&session.boot(), json::COMPACT).into_bytes(), "application/json; charset=utf-8"),
             Some("screenshot") => {
                 match session.screenshots.as_ref().and_then(|images| images.get(&last)) {
                     Some(bytes) => respond(request, 200, bytes.to_vec(), "image/png"),
@@ -1217,7 +1236,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         },
         tiny_http::Method::Post => match route.as_deref() {
             Some("screenshot") => fail(request, 405, "screenshot needs GET"),
-            Some(other @ ("page" | "review" | "doc" | "font" | "vendor")) => {
+            Some(other @ ("page" | "boot" | "review" | "doc" | "font" | "vendor")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
             }
@@ -1482,6 +1501,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_session_that_gave_its_decision_away_takes_no_other() {
+        let payload = Value::Object(Object::new().with("repositories", Value::Array(vec![])));
+        let prepared = Prepared { title: "t".into(), places: vec![], review_id: "r1".into(), document: None, payload, mode: "diff", screenshots: None };
+        let session = Session::new(&prepared, "token".into(), None);
+        let approve = json::loads_str(r#"{"decision":"approve","annotations":[]}"#).unwrap();
+        assert_eq!(session.decide_value(&approve), Ok(()));
+        assert_eq!(session.wait().decision, "approve");
+        assert_eq!(session.decide_value(&approve), Err(NOT_WAITING.into()));
+    }
+
+    #[test]
     fn patches_number_both_sides() {
         let patch = b"diff --git a/a.py b/a.py\nindex 1..2 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,4 +1,4 @@ def handler():\n keep\n-gone\n+fresh\n \n\\ No newline at end of file\n";
         let (lines, added, removed, binary) = parse_patch(patch);
@@ -1513,7 +1543,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = render_page("tok", "document", 3, "once", None);
+        let page = render_page(&boot("tok", "document", 3), "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!page.contains("__HTML_DIFF_VIEW__") && !page.contains("__HTML_GUIDE_VIEW__") && !page.contains("__SENPAI_NONCE__"));
     }

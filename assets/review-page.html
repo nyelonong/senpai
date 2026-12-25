@@ -437,7 +437,6 @@ footer{
   padding:10px 14px; display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:4px 18px; align-items:start;
 }
 footer textarea{display:block; min-height:38px}
-[data-phone=""] :is(footer>div,#composer){display:none}
 footer .actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end}
 #counts{color:var(--muted); font-size:13.5px; font-weight:500; margin-right:6px; font-variant-numeric:tabular-nums}
 #message{grid-column:1 / -1; font-size:13.5px; color:var(--muted)}
@@ -620,11 +619,15 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
 [data-phone] :is(#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
+#overlay-comments{margin:0; max-width:min(100%,72ch); max-height:45vh; overflow:auto; background:var(--sunken); border-radius:12px; padding:14px 16px;
+  font-size:14px; font-weight:400; line-height:1.55; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere}
+#overlay-more{margin:0; max-width:44ch; font-size:15px; font-weight:400; line-height:1.55; overflow-wrap:anywhere}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
 </style>
 </head>
 <body>
+__SENPAI_LOCK__
 __SENPAI_MENU__
 <header>
   <div class="rhead">
@@ -714,7 +717,6 @@ __SENPAI_MENU__
   </div>
 </div>
 <footer>
-  <p class="on-phone" style="margin:0">This phone can only look. Decide on your computer, or remove this phone and add it again with Face ID.</p>
   <div>
     <textarea id="review-comment" rows="1" aria-label="Comment on the whole change" placeholder="Comment on the whole change (optional)"></textarea>
   </div>
@@ -739,7 +741,7 @@ __SENPAI_MENU__
     <div class="acts" id="dialog-acts"></div>
   </div>
 </div>
-<div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
+<div id="overlay" role="status" hidden><span id="overlay-title">Decision sent. You can close this tab.</span><p id="overlay-more" hidden></p><pre id="overlay-comments" tabindex="0" aria-label="Your comments" hidden></pre><button id="overlay-copy" type="button" hidden>Copy comments</button><a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
@@ -754,7 +756,7 @@ __HTML_GUIDE_VIEW__
 </script>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
-const boot = JSON.parse(document.getElementById("boot").textContent);
+const boot = JSON.parse(document.getElementById("boot").textContent) ?? {url: location.pathname.replace(/\/?$/, "/")};
 const el = (id) => document.getElementById(id);
 
 // markdown-it renders the inside of a block; the block boundaries and their
@@ -802,10 +804,23 @@ const state = {
 // ---------------------------------------------------------------- transport
 
 __SENPAI_SEND__
+__SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 
+const readReview = path => PHONE ? lock.read(boot.url + path) : fetch(boot.url + path, {cache: "no-store", credentials: "omit"});
+
 async function loadReview() {
-  const response = await fetch(boot.url + boot.reviewUrl, {cache: "no-store", credentials: PHONE ? "same-origin" : "omit"});
+  if (PHONE) {
+    const answer = await readReview("api/boot");
+    if (answer.status === 404) {
+      try { sessionStorage.setItem("senpai-said", "This review does not wait any more."); } catch {}
+      location.replace("/");
+      return new Promise(() => {});
+    }
+    if (!answer.ok) throw new Error("the review could not be read (" + answer.status + ")");
+    Object.assign(boot, await answer.json());
+  }
+  const response = await readReview(boot.reviewUrl);
   if (!response.ok) throw new Error("the review payload could not be read (" + response.status + ")");
   return response.json();
 }
@@ -849,15 +864,80 @@ async function sendDecision(decision) {
   }
   state.submitted = true;
   dropDraft();
+  if (decision === "cancelled") leave("Review cancelled.");
+  else await followDecision(DECISION_WORDS[decision], annotations);
+  return true;
+}
+
+function showOverlay(title, more) {
+  el("overlay-title").textContent = title;
+  el("overlay-more").textContent = more || "";
+  el("overlay-more").hidden = !more;
+  el("overlay").hidden = false;
+}
+
+function leave(said) {
   el("overlay").hidden = false;
   // Browsers close only tabs that a script or the OS opened with a single
   // history entry; any other tab ignores this and keeps the overlay.
   window.close();
-  if (rail) {
-    try { sessionStorage.setItem("senpai-said", {approve: "Approved.", cancelled: "Review cancelled."}[decision] || "Changes requested."); } catch {}
-    location.replace("/");
+  if (!rail) return;
+  try { sessionStorage.setItem("senpai-said", said); } catch {}
+  location.replace("/");
+}
+
+// The service itself waits at most 30 seconds.
+const OUTCOME_MS = 40000;
+
+async function askOutcome() {
+  try {
+    const url = boot.url + "api/outcome";
+    const response = PHONE ? await lock.read(url, OUTCOME_MS) : await fetch(url, {cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(OUTCOME_MS)});
+    if (response.ok) return await response.json();
+  } catch {}
+  return {state: "unknown"};
+}
+
+const DECISION_WORDS = {
+  "approve": {
+    sent: "Approval sent", untilThen: "It counts after a last check that nothing changed.", recorded: "Approved.",
+    refused: "Not approved", afterRefusal: "Your agent knows this and can open a new review.",
+    unknown: "No answer came back, so this page cannot tell if your approval counts. Ask your agent.",
+  },
+  "request-changes": {
+    sent: "Request sent", untilThen: "It counts after your agent's command has recorded it.", recorded: "Changes requested.",
+    refused: "Request failed", afterRefusal: "Your agent may not have your comments. Copy them and give them to your agent.",
+    unknown: "No answer came back, so this page cannot tell if your agent has your comments. Copy them to be safe.",
+  },
+};
+
+async function followDecision(words, annotations) {
+  showOverlay(words.sent, words.untilThen);
+  const answer = await askOutcome();
+  if (answer.state === "recorded") {
+    showOverlay(words.recorded + " You can close this tab.");
+    leave(words.recorded);
+    return;
   }
-  return true;
+  if (answer.state === "refused") showOverlay(words.refused, (answer.reason ? answer.reason + " " : "") + words.afterRefusal);
+  else showOverlay(words.sent + ", not confirmed", words.unknown);
+  keepComments(annotations);
+}
+
+function keepComments(annotations) {
+  if (!annotations.length) return;
+  const text = annotations.map((note) => (note.target.repository ? note.target.repository + "/" : "") + threadLocation(note.target) + "\n" + note.text).join("\n\n");
+  el("overlay-comments").textContent = text;
+  el("overlay-comments").hidden = el("overlay-copy").hidden = false;
+  el("overlay-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      el("overlay-copy").textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(el("overlay-comments"));
+      el("overlay-copy").textContent = "Not copied. Copy the selected text yourself.";
+    }
+  };
 }
 
 // Every tab with this review shares the draft: a tab that knows nothing of an
@@ -1762,6 +1842,17 @@ function onReviewTabKey(event) {
   el("tab-" + view).focus();
 }
 
+// The request of an <img> cannot carry the key of a phone.
+async function showImage(image, url) {
+  if (!PHONE) {
+    image.src = url;
+    return;
+  }
+  const answer = await lock.read(boot.url + url).catch(() => null);
+  if (answer?.ok) image.src = URL.createObjectURL(await answer.blob());
+  else image.dispatchEvent(new Event("error"));
+}
+
 function screenshotPair(shot) {
   const pair = document.createElement("div");
   pair.className = "guide-pair";
@@ -1782,7 +1873,7 @@ function screenshotPair(shot) {
         message.textContent = side + " screenshot could not be displayed.";
         image.replaceWith(message);
       });
-      image.src = shot[side.toLowerCase()];
+      showImage(image, shot[side.toLowerCase()]);
       figure.append(image);
     }
     pair.append(figure);
@@ -3051,18 +3142,18 @@ async function fillRail() {
   if (!rail || !hasRailRoom.matches) return;
   isRailFilled = true;
   try {
-    const answer = await fetch("/api/works?page=" + (document.hidden ? "hidden" : "review"), {cache: "no-store", headers: keyHeader()});
+    const answer = await readData("/api/works?page=" + (document.hidden ? "hidden" : "review"));
     if (answer.ok) showRail(await answer.json(), "/", {place: "you"});
   } catch {}
 }
 
 function leaveRail() {
-  if (isRailFilled) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
+  if (isRailFilled && !PHONE) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
   isRailFilled = false;
 }
 
 fillRail();
-setInterval(fillRail, RAIL_SECONDS * 1000);
+setInterval(() => { if (!PHONE || !lock.isShut()) fillRail(); }, RAIL_SECONDS * 1000);
 hasRailRoom.addEventListener("change", () => hasRailRoom.matches ? fillRail() : leaveRail());
 // A page that closes becomes hidden too, and must not report itself after leaveRail.
 document.addEventListener("visibilitychange", () => setTimeout(fillRail, document.hidden ? 1000 : 0));

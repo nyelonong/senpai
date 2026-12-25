@@ -4,7 +4,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use sha2::{Digest, Sha256};
 
-use crate::phone::{waiting_review, Phones, HOST};
+use crate::phone::{NEEDS_FACE_ID, waiting_review, Phones, HOST};
 use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -13,6 +13,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_signature_works_once_and_only_for_its_phone", a_signature_works_once_and_only_for_its_phone),
     ("a_removed_phone_cannot_act", a_removed_phone_cannot_act),
     ("a_phone_removed_while_it_sends_cannot_act", a_phone_removed_while_it_sends_cannot_act),
+    ("a_phone_removed_while_it_waits_for_the_outcome_gets_none", a_phone_removed_while_it_waits_for_the_outcome_gets_none),
     ("a_phone_removed_while_it_adds_face_id_gets_none", a_phone_removed_while_it_adds_face_id_gets_none),
     ("an_approval_of_a_changed_document_does_not_count", an_approval_of_a_changed_document_does_not_count),
     ("face_id_is_added_only_with_a_code", face_id_is_added_only_with_a_code),
@@ -22,15 +23,17 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_with_face_id_cannot_close_a_review", a_phone_with_face_id_cannot_close_a_review),
     ("a_review_that_a_phone_can_decide_stays_open", a_review_that_a_phone_can_decide_stays_open),
     ("a_phone_answers_the_question_that_it_shows", a_phone_answers_the_question_that_it_shows),
+    ("a_phone_answers_a_task_with_face_id", a_phone_answers_a_task_with_face_id),
     ("a_phone_asks_for_programs_with_face_id", a_phone_asks_for_programs_with_face_id),
 ];
 
 const SPKI_P256: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
 const PRESENT: u8 = 0x01;
 const VERIFIED: u8 = 0x04;
-const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
+pub const UNLOCKED: &str = "Senpai-Unlocked";
+pub const APPROVE: &str = r#"{"decision":"approve","annotations":[]}"#;
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -41,16 +44,16 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 #[derive(Clone)]
-struct Answer {
-    host: String,
-    origin: String,
-    kind: &'static str,
-    flags: u8,
-    cross_origin: bool,
+pub struct Answer {
+    pub host: String,
+    pub origin: String,
+    pub kind: &'static str,
+    pub flags: u8,
+    pub cross_origin: bool,
 }
 
 impl Answer {
-    fn good() -> Self {
+    pub fn good() -> Self {
         Self { host: HOST.into(), origin: format!("https://{HOST}"), kind: "webauthn.get", flags: PRESENT | VERIFIED, cross_origin: false }
     }
 
@@ -63,7 +66,7 @@ impl Answer {
         json!({"type": self.kind, "challenge": base64url(&challenge), "origin": self.origin, "crossOrigin": self.cross_origin}).to_string().into_bytes()
     }
 
-    fn sign(&self, key: &SigningKey, nonce: &str, path: &str, body: &str) -> String {
+    pub fn sign(&self, key: &SigningKey, nonce: &str, path: &str, body: &str) -> String {
         let mut data = Sha256::digest(&self.host).to_vec();
         data.extend([self.flags, 0, 0, 0, 0]);
         let client = self.client(nonce, path, body);
@@ -74,7 +77,7 @@ impl Answer {
 
 pub struct FaceId {
     pub cookie: String,
-    key: SigningKey,
+    pub key: SigningKey,
 }
 
 fn new_key(seed: u8) -> SigningKey {
@@ -97,16 +100,17 @@ impl FaceId {
         let phone = Self { cookie, key: new_key(seed) };
         let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), &code));
         assert_eq!(answer.status, 204, "{}", answer.text());
+        phones.keep_unlocked(&phone);
         phone
     }
 
-    fn nonce(&self, phones: &Phones) -> String {
+    pub fn nonce(&self, phones: &Phones) -> String {
         let answer = phones.call(&self.cookie, "POST", "/phone/challenge", "");
         assert_eq!(answer.status, 200, "{}", answer.text());
         answer.json()["nonce"].as_str().unwrap().to_string()
     }
 
-    fn send(&self, phones: &Phones, path: &str, body: &str, proof: &str) -> Response {
+    pub fn send(&self, phones: &Phones, path: &str, body: &str, proof: &str) -> Response {
         self.send_slowly(phones, path, body, proof, || ())
     }
 
@@ -119,14 +123,25 @@ impl FaceId {
         let proof = Answer::from(phones).sign(&self.key, &self.nonce(phones), path, body);
         self.send(phones, path, body, &proof)
     }
+
+    pub fn unlock(&self, phones: &Phones) -> String {
+        let answer = self.act(phones, "/phone/unlock", "");
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.json()["key"].as_str().expect("a key").to_string()
+    }
+
+    pub fn report(&self, phones: &Phones, key: &str) -> u16 {
+        let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &self.cookie), (UNLOCKED, key)];
+        phones.call_as(&headers, "POST", "/phone/in-front", "").status
+    }
 }
 
-fn still_waits(review: &mut Child) {
+pub fn still_waits(review: &mut Child) {
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(review.try_wait().unwrap().is_none(), "the review still waits");
 }
 
-fn stop(mut review: Child) {
+pub fn stop(mut review: Child) {
     review.kill().unwrap();
     review.wait().unwrap();
 }
@@ -136,7 +151,7 @@ fn face_id_approves_a_review() {
     let phone = FaceId::add(&phones, "pocket", 7);
     let (review, path, _) = waiting_review(&phones);
     for page in ["/", "/inbox/", &path] {
-        assert!(phones.get(&phone.cookie, page).text().contains("<html lang=\"en\" data-phone=\"acts\">"), "{page}");
+        assert!(phones.get(&phone.cookie, page).text().contains("<html lang=\"en\" data-phone>"), "{page}");
     }
     let answer = phone.act(&phones, &format!("{path}api/doc-decision"), APPROVE);
     assert_eq!(answer.status, 204, "{}", answer.text());
@@ -247,6 +262,20 @@ fn a_phone_removed_while_it_sends_cannot_act() {
     stop(review);
 }
 
+fn a_phone_removed_while_it_waits_for_the_outcome_gets_none() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "lost", 7);
+    let (review, path, _) = waiting_review(&phones);
+    let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie)];
+    let answer = phones.call_slowly(&headers, "GET", &format!("{path}api/outcome"), "", || {
+        remove_during_the_request(&phones, "lost");
+        let computer = &phones.service;
+        assert_eq!(computer.call("POST", &computer.host(), &format!("{path}api/doc-decision"), None, &[], APPROVE).status, 204);
+    });
+    assert_eq!(answer.status, 401, "{}", answer.text());
+    assert_eq!(finish(review, 15).code, EXIT_OK);
+}
+
 fn a_phone_removed_while_it_adds_face_id_gets_none() {
     let phones = Phones::new();
     let (cookie, code) = phones.add_with_code("lost");
@@ -264,6 +293,9 @@ fn an_approval_of_a_changed_document_does_not_count() {
     assert_eq!(phones.get(&phone.cookie, &format!("{path}api/doc")).status, 200);
     write(&phones.service.desk.tmp.path().join("plan.md"), "# Plan\n\nSell the shop.\n");
     assert_eq!(phone.act(&phones, &format!("{path}api/doc-decision"), APPROVE).status, 204);
+    let answer = phones.get(&phone.cookie, &format!("{path}api/outcome"));
+    assert_eq!(answer.json(), json!({"state": "refused", "reason": "The document changed while the review was open."}));
+    assert_eq!(phones.get("", &format!("{path}api/outcome")).status, 401);
     let done = finish(review, 15);
     assert_ne!(done.code, EXIT_OK, "{done:?}");
 }
@@ -289,10 +321,10 @@ fn face_id_is_added_only_with_a_code() {
     phones.service.stop();
     phones.service.start();
     let refused = phones.call(&late.cookie, "POST", "/phone/challenge", "");
-    assert!(refused.status == 403 && refused.text().contains("can only look"), "the time of the code is over: {}", refused.text());
+    assert!(refused.status == 403 && refused.text().contains(NEEDS_FACE_ID), "the time of the code is over: {}", refused.text());
     assert_eq!(phones.call(&late.cookie, "POST", "/phone/passkey", &new_passkey(&late.key, "", &code)).status, 403);
     assert!(read(&phones.list()).matches("passkey").count() == before.matches("passkey").count());
-    assert!(phones.get(&late.cookie, "/").text().contains("<html lang=\"en\" data-phone>"), "it still looks");
+    assert!(phones.get(&late.cookie, "/").text().contains(NEEDS_FACE_ID));
     assert_eq!(phones.command(&["list"]).json()["phones"][1]["acts"], json!(false));
     phone.nonce(&phones);
 }
@@ -307,6 +339,7 @@ fn face_id_works_only_from_its_own_port() {
         assert_eq!(add(answer.clone()), 403, "{}", answer.origin);
     }
     assert_eq!(add(Answer::from(&phones)), 204);
+    phones.keep_unlocked(&phone);
 
     let (mut review, path, _) = waiting_review(&phones);
     let path = format!("{path}api/doc-decision");
@@ -329,9 +362,9 @@ fn a_cookie_without_the_code_cannot_add_face_id() {
         let mut stolen: Value = serde_json::from_str(&good).unwrap();
         stolen["code"] = wrong;
         let refused = phones.call(&phone.cookie, "POST", "/phone/passkey", &stolen.to_string());
-        assert!(refused.status == 403 && refused.text().contains("can only look"), "{name}: {}", refused.text());
+        assert!(refused.status == 403 && refused.text().contains(NEEDS_FACE_ID), "{name}: {}", refused.text());
         assert_eq!(phones.call(&phone.cookie, "POST", "/phone/challenge", "").status, 403, "{name}: nobody can try codes");
-        assert_eq!(phones.get(&phone.cookie, "/api/works").status, 200, "{name}: it still looks");
+        assert_eq!(phones.get(&phone.cookie, "/api/works").status, 403, "{name}: it opens nothing");
     }
     assert!(!read(&phones.list()).contains("passkey"));
 }
@@ -373,7 +406,7 @@ fn a_review_that_a_phone_can_decide_stays_open() {
     let path = wait_for(10.0, "the review", || {
         phones.get(&phone.cookie, "/inbox/api/items").json()["items"][0]["url"].as_str().map(str::to_string)
     });
-    assert_eq!(phones.get(&phone.cookie, &path).status, 200);
+    assert_eq!(phones.get(&phone.cookie, &format!("{path}api/boot")).status, 200);
     std::thread::sleep(std::time::Duration::from_secs(3));
     still_waits(&mut review);
     stop(review);
@@ -399,6 +432,27 @@ fn a_phone_answers_the_question_that_it_shows() {
     assert_eq!(accepted.status, 204, "{}", accepted.text());
     let done = finish(asking, 15);
     assert!(done.code == EXIT_OK && done.stdout.contains("blue"), "{done:?}");
+}
+
+fn a_phone_answers_a_task_with_face_id() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let desk = &phones.service.desk;
+    desk.ok(&["task", "add", "Refunds", "--status", "waiting", "--waits", "me", "--choice", "Card", "--choice", "Credit"]);
+    let task = || phones.get(&phone.cookie, "/api/works/build-with-ai/1").json();
+    let body = json!({"work": "build-with-ai", "task": 1, "question": task()["question"], "option": "Card", "text": ""}).to_string();
+    assert_eq!(phones.call(&phone.cookie, "POST", "/api/task-answer", &body).status, 403, "no signature");
+    let signed = Answer::from(&phones).sign(&phone.key, &phone.nonce(&phones), "/api/task-answer", &body);
+    let locked = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", &phone.cookie), ("Senpai-Passkey", &signed), (UNLOCKED, "")];
+    assert_eq!(phones.call_as(&locked, "POST", "/api/task-answer", &body).status, 423, "Face ID for an answer does not unlock");
+    let other = body.replace("Card", "Credit");
+    let proof = Answer::good().sign(&phone.key, &phone.nonce(&phones), "/api/task-answer", &other);
+    assert_eq!(phone.send(&phones, "/api/task-answer", &body, &proof).status, 403, "Face ID confirmed another answer");
+    assert_eq!(task()["answer"], Value::Null);
+    let accepted = phone.act(&phones, "/api/task-answer", &body);
+    assert_eq!(accepted.status, 204, "{}", accepted.text());
+    assert_eq!((&task()["group"], &task()["answer"]["option"]), (&json!("answered"), &json!("Card")));
+    assert!(read_entries(&desk.root().join(".git").join(LEDGER_NAME)).is_empty(), "an answer approves nothing");
 }
 
 fn a_phone_asks_for_programs_with_face_id() {

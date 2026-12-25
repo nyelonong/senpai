@@ -137,7 +137,7 @@ function unreadNotice({file, why}) {
   return el("p", "notice offline", ...missing);
 }
 
-function changeNotice() {
+function refusedNotice() {
   if (!change.problem) return null;
   const notice = el("p", "notice offline", change.problem);
   notice.setAttribute("role", "alert");
@@ -168,7 +168,7 @@ function foldersView(list) {
   const rows = folderRows(list);
   if (isChanging && !rows.length && !unread.length) return [link("back", "#/documents", "‹ Documents"), firstFolderView()];
   return [
-    link("back", "#/documents", "‹ Documents"), changeNotice(), ...unread.map(unreadNotice),
+    link("back", "#/documents", "‹ Documents"), refusedNotice(), ...unread.map(unreadNotice),
     el("div", "head", el("div", "top keeps", heading("Folders"), isChanging ? addButton("primary") : null), el("p", "", (rows.length ? many(all.length, "document") : "No folder yet") + ". ", ...whoReads(all.length))),
     rows.length ? el("table", "programs folders",
       el("thead", "", el("tr", "", headCell(["Folder", null]), headCell(["What it lists", null, "wide"]), PHONE ? null : headCell(["Added in", null, "wide"]), headCell(["Documents", null, "number"]), isChanging ? headCell(["", null]) : null)),
