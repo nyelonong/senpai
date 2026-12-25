@@ -30,6 +30,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_count_and_the_list_agree_about_linked_worktrees", the_count_and_the_list_agree_about_linked_worktrees),
     ("a_name_in_another_case_is_not_called_a_link", a_name_in_another_case_is_not_called_a_link),
     ("docs_folders_stay_a_choice_when_the_first_one_is_huge", docs_folders_stay_a_choice_when_the_first_one_is_huge),
+    ("a_folder_that_is_saved_twice_stops_at_once", a_folder_that_is_saved_twice_stops_at_once),
+    ("an_undo_brings_back_a_folder_that_is_gone_now", an_undo_brings_back_a_folder_that_is_gone_now),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -521,11 +523,11 @@ fn a_damaged_config_lets_nothing_in_through_stop_and_undo() {
     }
     assert_eq!(shop.post("undo", json!({"folder": outside, "at": 0})).status, 500);
     let saved = || serde_json::from_str::<Value>(&read(&shop.saved())).unwrap();
-    assert_eq!(shop.undo("notes", json!(null)).status, 200);
+    assert_eq!(shop.undo("notes", json!(null)).json(), json!({"isListed": false}), "it comes back with the config");
     assert_eq!(saved()["removed"], json!([]));
     assert_eq!(saved()["added"].as_array().unwrap().len(), 2, "a folder of the config is not one of the page: {}", saved());
     let at = shop.stop("handbook")["at"].clone();
-    assert_eq!(shop.undo("handbook", at).status, 200);
+    assert_eq!(shop.undo("handbook", at).json(), json!({"isListed": true}));
     assert_eq!(shop.names(), ["opening.md", "staff/tips.md"]);
     desk.configure("folders: [~/notes, ~/code/**/docs]\n");
     assert_eq!(shop.paths(), ["~/notes", "~/code", "~/handbook", "~/gone"]);
@@ -534,7 +536,7 @@ fn a_damaged_config_lets_nothing_in_through_stop_and_undo() {
 fn an_undo_passes_the_checks_of_an_added_folder() {
     let shop = Shop::everyday();
     write(&shop.person().join(".secret/a.md"), "# Secret\n");
-    for (name, why) in [(".secret", "does not offer"), ("vendor", "does not offer"), ("gone", "is gone"), ("notes/cups.md", "not a folder"), ("code/**/.secret", "does not offer")] {
+    for (name, why) in [(".secret", "does not offer"), ("vendor", "does not offer"), ("gone/.secret", "does not offer"), ("notes/cups.md", "not a folder"), ("code/**/.secret", "does not offer")] {
         let refused = shop.undo(name, json!(0));
         assert!(refused.status == 500 && refused.text().contains(why), "{name}: {}", refused.text());
     }
@@ -550,6 +552,32 @@ fn docs_folders_stay_a_choice_when_the_first_one_is_huge() {
     write(&shop.person().join("shops/b/docs/b.md"), "");
     let ways = shop.get("/api/folders/count?at=shops").json()["ways"].clone();
     assert_eq!(ways[0], json!({"only": "docs", "documents": 5000, "isMore": true, "isListed": false, "places": ["a", "b"], "left": 0}));
+}
+
+fn a_folder_that_is_saved_twice_stops_at_once() {
+    let shop = Shop::new("");
+    write(&shop.saved(), &json!({"added": [shop.full("handbook"), "~/notes", "~/handbook"], "removed": []}).to_string());
+    assert_eq!(shop.stop("handbook"), json!({"at": 0}));
+    assert_eq!(shop.paths(), ["~/notes"]);
+}
+
+fn an_undo_brings_back_a_folder_that_is_gone_now() {
+    let shop = Shop::new("");
+    shop.save(&["handbook", "old", "notes"], &[]);
+    let person = shop.person();
+    assert_eq!(shop.stop("handbook"), json!({"at": 0}));
+    assert_eq!(shop.stop("old"), json!({"at": 0}));
+    std::fs::rename(person.join("handbook"), person.join("moved")).unwrap();
+    assert_eq!(shop.undo("old", json!(0)).status, 200);
+    std::os::unix::fs::symlink("/usr", person.join("handbook")).unwrap();
+    let refused = shop.undo("handbook", json!(0));
+    assert!(refused.status == 500 && refused.text().contains("is a link"), "{}", refused.text());
+    std::fs::remove_file(person.join("handbook")).unwrap();
+    std::os::unix::fs::symlink("/usr/nothing", person.join("handbook")).unwrap();
+    assert_eq!(shop.undo("handbook", json!(0)).status, 500, "a link that leads nowhere now");
+    std::fs::remove_file(person.join("handbook")).unwrap();
+    assert_eq!(shop.undo("handbook", json!(0)).status, 200);
+    assert_eq!(shop.paths(), ["~/handbook", "~/old", "~/notes"]);
 }
 
 fn the_count_and_the_list_agree_about_linked_worktrees() {

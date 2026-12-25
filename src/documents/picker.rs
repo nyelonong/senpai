@@ -72,7 +72,7 @@ fn why(folder: &Path, error: &Error) -> String {
     }
 }
 
-fn place(at: &str) -> Outcome<PathBuf> {
+fn named(at: &str) -> Outcome<PathBuf> {
     let home = folders::home_folder().ok_or("senpai does not know your home folder.")?;
     let below = Path::new(at);
     let is_offered = |part: Component| matches!(part, Component::Normal(name) if !is_skipped(name));
@@ -82,7 +82,11 @@ fn place(at: &str) -> Outcome<PathBuf> {
     if at.contains('*') {
         return Err("senpai cannot list a folder with * in its name.".into());
     }
-    let folder: PathBuf = home.iter().chain(below).collect();
+    Ok(home.iter().chain(below).collect())
+}
+
+fn place(at: &str) -> Outcome<PathBuf> {
+    let folder = named(at)?;
     if !std::fs::metadata(&folder).map_err(|e| why(&folder, &e))?.is_dir() {
         return Err("This is not a folder.".into());
     }
@@ -256,10 +260,15 @@ pub(super) fn undo(folder: DocumentFolder, at: Option<usize>) -> Outcome<Object>
             if !below.as_os_str().is_empty() && below != Path::new(DOCS) {
                 return Err(NOT_OFFERED.into());
             }
-            offered(from_home.to_str().ok_or(NOT_OFFERED)?).map(drop)
+            let at = from_home.to_str().ok_or(NOT_OFFERED)?;
+            let folder = named(at)?;
+            match folder.symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => folders::refuse_way_out_of_home(&folder),
+                _ => offered(at).map(drop),
+            }
         })?;
     }
-    folders::undo(folder, at).map(|()| Object::new())
+    folders::undo(folder, at).map(|is_listed| Object::new().with("isListed", is_listed))
 }
 
 #[cfg(test)]

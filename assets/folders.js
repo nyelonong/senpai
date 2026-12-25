@@ -97,9 +97,9 @@ function stopFolderButton(source, index) {
 
 function undoButton(source) {
   const place = stoppedFolders.get(source.folder)?.place ?? null;
-  return folderButton(source, source.canUndo ? "Undo" : "List again", () => changeFolder("undo", source, {at: place}, () => {
+  return folderButton(source, source.canUndo ? "Undo" : "List again", () => changeFolder("undo", source, {at: place}, ({isListed}) => {
     stoppedFolders.delete(source.folder);
-    toast(lastName(source.path) + " is listed again.");
+    toast(lastName(source.path) + (isListed ? " is listed again." : " comes back when config.yaml is repaired."));
   }));
 }
 

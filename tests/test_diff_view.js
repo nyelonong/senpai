@@ -1884,7 +1884,7 @@ test('a path is traced step by step over the nodes that Mermaid drew', async () 
 function listPage() {
   const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
-    setAttribute(name, value) { this.attributes[name] = value; }, addEventListener() {}});
+    setAttribute(name, value) { this.attributes[name] = value; }, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }});
   const context = vm.createContext({BASE: '/', PHONE: false, LOGOS: {}, Date, location: {hash: '#shop/1'},
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
@@ -2091,6 +2091,16 @@ test('a stopped folder says what is true, and can be listed again later', () => 
   const onPhone = foldersPage({...list, isPhone: true}).foldersDetail().parts();
   assert.ok(!textOf({children: onPhone.filter(Boolean)}).includes('List again'));
   assert.match(textOf({children: onPhone.filter(Boolean)}), /~\/.notesStopped on this page/);
+});
+
+test('List again does not promise a folder that the damaged config hides', async () => {
+  const page = foldersPage({sources: []});
+  const said = [];
+  Object.assign(page, {shown: {}, setTimeout() {}, toast: text => said.push(text), readDocuments() {}, send: async () => ({isListed: said.length === 0})});
+  const listAgain = () => vm.runInContext(`undoButton(${JSON.stringify(source('~/notes'))})`, page).listeners.click();
+  await listAgain();
+  await listAgain();
+  assert.deepEqual(said, ['notes is listed again.', 'notes comes back when config.yaml is repaired.']);
 });
 
 test('without folders the computer asks for the first one, and a phone does not', () => {

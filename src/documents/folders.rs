@@ -143,7 +143,7 @@ pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
         if at.is_none() && config.is_none() {
             return Err("senpai cannot read config.yaml, so it does not know whether this folder is in the list. Repair the file, then try again.".into());
         }
-        at.map(|at| added.remove(at));
+        added.retain(|known| known != folder);
         if config.is_none_or(|config| config.contains(folder)) && !removed.contains(folder) {
             removed.push(folder.clone());
         }
@@ -152,19 +152,19 @@ pub(super) fn stop(folder: &Folder) -> Outcome<Option<usize>> {
 }
 
 /// `at` is the place of a folder that the page added. The caller has checked
-/// that folder like a new one.
-pub(super) fn undo(folder: Folder, at: Option<usize>) -> Outcome<()> {
+/// that folder. The answer is whether the folder is in the list now.
+pub(super) fn undo(folder: Folder, at: Option<usize>) -> Outcome<bool> {
     change(|added, removed, config| {
         let was_removed = removed.contains(&folder);
         removed.retain(|known| *known != folder);
         let is_listed = added.contains(&folder) || config.is_some_and(|config| config.contains(&folder));
         match at {
-            _ if is_listed => Ok(()),
+            _ if is_listed => Ok(true),
             Some(at) => {
                 added.insert(at.min(added.len()), folder);
-                Ok(())
+                Ok(true)
             }
-            None if was_removed && config.is_none() => Ok(()),
+            None if was_removed && config.is_none() => Ok(false),
             None => Err("Nothing to list again: this folder is not in config.yaml.".into()),
         }
     })
@@ -206,6 +206,13 @@ pub(super) fn refuse_outside_home(folder: &Path) -> Outcome<()> {
     } else {
         format!("The name of this folder is written in another way: {}. Choose it by that name.", real.display())
     })
+}
+
+/// A folder that is gone can come back behind a link, so the folder above it
+/// has to be a real one.
+pub(super) fn refuse_way_out_of_home(folder: &Path) -> Outcome<()> {
+    let nearest = folder.ancestors().find(|above| above.symlink_metadata().is_ok()).unwrap_or(folder);
+    refuse_outside_home(nearest)
 }
 
 pub(super) fn home_folder() -> Option<PathBuf> {
