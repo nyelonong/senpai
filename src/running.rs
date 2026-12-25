@@ -434,9 +434,10 @@ fn projects(rows: Vec<Row>, now: u64) -> Vec<Value> {
     let paths = projects.iter().filter_map(|(_, project, _)| project.clone()).collect::<Vec<_>>();
     let paths = paths.iter().map(PathBuf::as_path).collect::<Vec<_>>();
     let value = |(memory, project, rows): (u64, Option<PathBuf>, Vec<Row>)| {
+        let path = project.as_ref().map(|project| project.to_string_lossy().into_owned());
         let name = project.map_or(NO_PROJECT.to_string(), |project| shortest_name(&project, &paths));
         let programs = rows.into_iter().map(|row| row.into_value(now)).collect::<Vec<_>>();
-        Value::Object(Object::new().with("name", name).with("memory", Value::Int(memory.into())).with("programs", programs))
+        Value::Object(Object::new().with("name", name).with("path", path).with("memory", Value::Int(memory.into())).with("programs", programs))
     };
     projects.into_iter().map(value).collect()
 }

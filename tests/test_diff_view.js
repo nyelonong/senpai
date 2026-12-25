@@ -2226,7 +2226,7 @@ function listPage(more = {}) {
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
-  vm.runInContext(pageOf('rail.js') + part('const GROUPS = [', 'const questions = new Map')
+  vm.runInContext(pageOf('rail.js') + pageOf('work-state.js') + part('const GROUPS = [', 'const questions = new Map')
     + page.match(/function date\([\s\S]*?\n\}/)[0] + 'const capital = text => text;' + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
     + ['function count(', 'function button(', 'function headCell('].map(name => page.slice(page.indexOf(name)).match(/^[\s\S]*?\n\}/)[0]).join('\n') + '\n'
     + part('const DAY_SECONDS = ', 'let phonesAnswer') + part('function outside(', 'const LOGO_OF') + part('function otherFileView(', 'function toast(') + part('const isMarkdown = ', 'const isStale') + part('const pageOfFile = ', '// Notes can start')
@@ -2271,9 +2271,106 @@ test('the goal of a work opens from its title, and a work without tasks has no g
   const [about] = all(page.workList(calmWork(), []), node => node.className === 'about');
   assert.equal(about.dataset.key, 'about');
   assert.deepEqual([about.tag, about.children[0].tag, textOf(about.children[1])], ['details', 'summary', 'A buyer can pay by card']);
-  const empty = page.workList({id: 'new', title: 'New shop', state: 'active', over: false, tasks: []}, []);
+  const empty = listPage({BASE: '/token/work/'}).workList({id: 'new', title: 'New shop', state: 'active', over: false, tasks: []}, []);
   assert.deepEqual([titlesIn(empty), foldsIn(empty), all(empty, node => node.className === 'about').length], [[], [], 0]);
   assert.match(textOf(empty[1]), /New shop0 of 0 done/);
+});
+
+test('each state of a work has the buttons that can change it, only where the service takes them', () => {
+  const page = listPage(), elsewhere = listPage({BASE: '/token/work/'});
+  const doneWork = {...calmWork(), tasks: [shopTask(1, 'done'), shopTask(2, 'later')]};
+  const closed = {...calmWork(), state: 'closed', over: true, outcome: 'done', closing: [{question: 'What still runs?', answer: 'Nothing'}]};
+  const names = work => plain(buttonsIn(page.workList(work, [])).map(textOf));
+  assert.deepEqual(names(calmWork()), ['Park', 'Finish', 'Drop']);
+  assert.deepEqual(names(doneWork), ['Park', 'Drop', 'Finish']);
+  assert.deepEqual(names({...doneWork, goal: null, over: true}), ['Park', 'Finish', 'Drop'], 'without a goal it is finished already');
+  assert.deepEqual(names({...calmWork(), state: 'parked', note: 'Holiday'}), ['Finish', 'Drop', 'Resume']);
+  assert.deepEqual(names(closed), ['Reopen']);
+  for (const work of [calmWork(), doneWork, closed, {...calmWork(), state: 'parked'}]) assert.equal(buttonsIn(elsewhere.workList(work, [])).length, 0);
+  assert.deepEqual(['parked', 'closed'].map(state => page.stateText({state, outcome: 'done', note: 'x'})), ['Parked: x', 'Finished: x']);
+  assert.equal(page.stateText({state: 'closed', outcome: 'dropped', note: 'Too large'}), 'Dropped: Too large');
+});
+
+function statePage(works, answers, more = {}) {
+  const page = pageOf('work.html');
+  const sent = [], boxes = [], said = [], drafts = new Map();
+  const context = listPage({
+    works, isLocked: () => false, HOLD_MS: 0, setTimeout: () => 0, shown: {},
+    ask: async () => ({status: 500, body: '{}'}), refresh: async () => more.meanwhile?.(works),
+    send: async (action, body) => { sent.push(plain(body)); return answers.shift(); }, toast: text => said.push(text),
+    sessionStorage: {getItem: key => drafts.get(key) ?? null, setItem: (key, text) => drafts.set(key, text), removeItem: key => drafts.delete(key)}, ...more.context});
+  vm.runInContext(page.match(/function programName\([\s\S]*?\n\}/)[0] + page.match(/const listed = .*\n/)[0], context);
+  const make = context.document.createElement;
+  vm.runInContext('list.querySelectorAll = () => []; list.querySelector = () => null', context);
+  context.document.body = {append: box => boxes.push(box)};
+  context.document.createElement = tag => {
+    const node = make(tag);
+    if (tag === 'dialog') Object.assign(node, {open: false, showModal() { node.open = true; }, close() { node.open = false; node.listeners.close(); }, remove() { boxes.splice(boxes.indexOf(node), 1); }});
+    return node;
+  };
+  const inBox = is => all(boxes[0]?.children || [], is);
+  return {context, sent, said, drafts, boxes, inBox,
+    title: () => inBox(node => node.id === 'state-title').map(textOf)[0],
+    text: () => (boxes[0]?.children || []).map(textOf).join('|'),
+    named: name => inBox(node => node.tag === 'button' && (node.attributes['aria-label'] || node.textContent || textOf(node)) === name)[0],
+    async press(name) { const node = this.named(name); assert.ok(node && !node.disabled, name + ' in ' + this.text()); await node.listeners.click(); },
+    write(text, at = 0) { const node = inBox(node => node.tag === 'textarea')[at]; node.value = text; node.listeners.input(); }};
+}
+
+const inShop = more => ({works: [calmWork(), {...calmWork(), id: 'gifts', title: 'Gifts', state: 'parked', note: 'Holiday'}, {...calmWork(), id: 'stock', title: 'Stock'}], agents: [], items: [], ...more});
+
+test('a park needs a reason, and a page that got no answer keeps the words', async () => {
+  const problem = 'The senpai service did not answer, so this is maybe not done.';
+  const page = statePage(inShop(), [{problem}, {}]);
+  page.context.stateBox('shop', 'parked').turnTo('parked');
+  assert.equal(page.title(), 'Park Shop?');
+  assert.equal(page.named('Park').disabled, true);
+  page.write('   ');
+  assert.equal(page.named('Park').disabled, true, 'spaces are no reason');
+  await page.press('Waits for somebody');
+  page.write(' the\tbank ');
+  await page.press('Park');
+  assert.match(page.text(), /maybe not done/);
+  assert.deepEqual([page.boxes.length, page.said], [1, []]);
+  await page.press('Cancel');
+  page.context.stateBox('shop', 'parked').turnTo('parked');
+  assert.equal(page.inBox(node => node.tag === 'textarea')[0].value, ' the\tbank ');
+  await page.press('Park');
+  const body = {work: 'shop', from: 'active', to: 'parked', note: 'Waits for somebody: the bank', answers: []};
+  assert.deepEqual(page.sent, [body, body]);
+  assert.deepEqual([page.boxes.length, page.said, page.drafts.size], [0, ['Shop is parked.'], 0]);
+});
+
+test('a reason has room for 200 characters, with the picked one', () => {
+  const page = statePage(inShop(), []);
+  page.context.stateBox('shop', 'parked').turnTo('parked');
+  page.write('é'.repeat(200));
+  assert.equal(page.named('Park').disabled, false);
+  page.write('é'.repeat(203));
+  assert.match(page.text(), /Keep it to 200 characters\. This is 3 too long/);
+  assert.equal(page.named('Park').disabled, true);
+});
+
+test('a work with open tasks or an unread answer cannot finish, and says the way out', async () => {
+  const data = inShop();
+  const page = statePage(data, []);
+  page.context.stateBox('shop', 'done').turnTo('done');
+  assert.equal(page.title(), 'Shop is not finished yet');
+  assert.match(page.text(), /6 tasks are still open/);
+  assert.deepEqual(plain(page.inBox(node => node.tag === 'a').map(node => node.href)), [1, 2, 3, 4, 5, 6].map(id => '#shop/' + id));
+  await page.press('Drop it');
+  assert.equal(page.title(), 'Drop Shop?');
+  await page.press('Cancel');
+  data.works[0].tasks = [shopTask(1, 'answered', {status: 'doing', group: 'done', answer: {at: new Date().toISOString(), read: null}})];
+  for (const to of ['done', 'dropped']) {
+    page.context.stateBox('shop', to).turnTo(to);
+    assert.equal(page.title(), 'No agent has read your answer yet', to);
+    assert.match(page.text(), /Continue task 1 of shop in senpai/);
+    if (to === 'done') await page.press('Cancel');
+  }
+  await page.press('Park it');
+  assert.equal(page.title(), 'Park Shop?', 'a park is never held by an answer');
+  assert.deepEqual(page.sent, []);
 });
 
 test('a file on a phone opens inside senpai, where the lock covers it', () => {

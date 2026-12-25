@@ -1,0 +1,36 @@
+#list .about p{margin:6px 0 0;color:var(--muted)}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+#list .acts.now{margin-top:12px}
+.acts .primary{padding:5px 16px}
+dialog.state{width:min(480px,calc(100vw - 24px))}
+.state h2,.state h2:focus{margin:0 0 6px;outline:none}
+.state p{margin:0 0 14px;color:var(--muted)}
+.state .goal b{color:var(--fg);font-weight:600}
+.state .error{margin:12px 0 0;color:var(--hot)}
+.state .face{margin:12px 0 0;color:var(--faint);font-size:13.5px;text-align:center}
+.state .choices{margin-top:16px;flex-wrap:wrap}
+.state .choices button{min-height:42px;padding:9px 18px;border-radius:21px}
+.state .answers{margin:0 0 10px}
+.state .answers button{min-height:36px;padding:6px 14px}
+.state textarea{min-height:46px}
+.state .hand{margin:0 0 4px}
+.facts{margin:0 0 16px;padding:0;list-style:none;border-top:1px solid var(--line-soft)}
+.facts li,.facts a{display:flex;align-items:center;gap:12px;min-height:38px;color:inherit;text-decoration:none}
+.facts li{border-bottom:1px solid var(--line-soft)}
+.facts a{flex:1;min-width:0}
+.facts span:first-child{flex:none;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facts span:last-child{flex:1;min-width:0;text-align:right;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facts.tasks span:first-child{flex:1;max-width:none}
+.facts.tasks span:last-child{flex:none}
+.facts a:hover span:first-child{text-decoration:underline}
+@media (max-width:820px){
+  .acts button{min-height:44px;padding:9px 20px;border-radius:22px;font-size:15px}
+  #list .about summary{min-height:40px;align-items:center}
+  dialog.state{margin-top:calc(12px + env(safe-area-inset-top));max-height:calc(100dvh - 24px);overflow:auto}
+  .state .choices button{flex:1;min-height:50px;border-radius:25px}
+  .state .answers button{min-height:44px;border-radius:22px}
+  .facts li,.facts a{min-height:44px}
+  .facts:not(.tasks) :is(li:not(:has(a)),a){flex-direction:column;align-items:flex-start;gap:0;padding:7px 0}
+  .facts:not(.tasks) span:is(:first-child,:last-child){flex:none;max-width:100%;text-align:left}
+  .facts.tasks span:first-child{white-space:normal}
+}
