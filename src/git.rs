@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::process::{Command, Stdio};
 
 use crate::error::{Error, Result};
@@ -14,11 +14,16 @@ pub struct SystemGit;
 
 impl Git for SystemGit {
     fn run(&self, root: &[u8], args: &[OsString], allowed: &[i32]) -> Result<Vec<u8>> {
-        run_with(&[], root, args, allowed)
+        run_with(&[as_stored()], root, args, allowed)
     }
 }
 
 pub type Variables = Vec<(OsString, OsString)>;
+
+/// `git replace` shows other content than the object that a commit holds.
+pub fn as_stored() -> (OsString, OsString) {
+    ("GIT_NO_REPLACE_OBJECTS".into(), "1".into())
+}
 
 /// Git with more variables in its environment.
 pub struct GitWith(pub Variables);
@@ -52,29 +57,38 @@ fn run_with(variables: &[(OsString, OsString)], root: &[u8], args: &[OsString], 
 const CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
 
 /// Settings for one command, after those that the caller of senpai already gave this way.
-pub fn settings(settings: &[(&str, OsString)]) -> Variables {
+pub fn settings<K: AsRef<OsStr>>(settings: &[(K, OsString)]) -> Variables {
     let before = settings_count();
     let mut variables: Variables = vec![(CONFIG_COUNT.into(), (before + settings.len()).to_string().into())];
     for (index, (key, value)) in settings.iter().enumerate() {
         let number = before + index;
-        variables.push((format!("GIT_CONFIG_KEY_{number}").into(), key.into()));
+        variables.push((format!("GIT_CONFIG_KEY_{number}").into(), key.as_ref().into()));
         variables.push((format!("GIT_CONFIG_VALUE_{number}").into(), value.clone()));
     }
     variables
 }
 
-fn settings_count() -> usize {
+pub fn settings_count() -> usize {
     std::env::var(CONFIG_COUNT).ok().and_then(|count| count.parse().ok()).unwrap_or(0)
 }
 
-/// Takes the one setting away again that `settings` gave to this process.
-pub fn undo_last_setting(command: &mut Command) {
-    let Some(last) = settings_count().checked_sub(1) else { return };
-    command.env_remove(format!("GIT_CONFIG_KEY_{last}")).env_remove(format!("GIT_CONFIG_VALUE_{last}"));
-    match last {
+/// Leaves the first `count` settings, those from before `settings` added its own.
+pub fn keep_settings(command: &mut Command, count: usize) {
+    for number in count..settings_count() {
+        command.env_remove(format!("GIT_CONFIG_KEY_{number}")).env_remove(format!("GIT_CONFIG_VALUE_{number}"));
+    }
+    match count {
         0 => command.env_remove(CONFIG_COUNT),
-        _ => command.env(CONFIG_COUNT, last.to_string()),
+        _ => command.env(CONFIG_COUNT, count.to_string()),
     };
+}
+
+/// The same for a command that Git gives to the shell.
+pub fn keeping_settings(command: &str, count: usize) -> String {
+    match count {
+        0 => format!("unset {CONFIG_COUNT}; {command}"),
+        _ => format!("export {CONFIG_COUNT}={count}; {command}"),
+    }
 }
 
 pub fn args(items: &[&str]) -> Vec<OsString> {
@@ -83,4 +97,13 @@ pub fn args(items: &[&str]) -> Vec<OsString> {
 
 pub fn run(git: &dyn Git, root: &[u8], items: &[&str]) -> Result<Vec<u8>> {
     git.run(root, &args(items), &[0])
+}
+
+/// Where Git keeps one of its own files.
+pub fn path(git: &dyn Git, root: &[u8], name: &str) -> Result<Vec<u8>> {
+    let mut output = run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", name])?;
+    if output.ends_with(b"\n") {
+        output.pop();
+    }
+    Ok(output)
 }

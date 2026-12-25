@@ -829,12 +829,9 @@ fn refuses_a_folder_that_replaces_an_unreviewed_file() {
     commit(&case.root, "base");
     std::fs::remove_file(case.root.join("a.py")).expect("unlink");
     write(&case.root.join("a.py/x"), "x\n");
-    case.approve(&[&case.root], &["--paths", "a.py/x"]);
-    let before = (head(&case.root), status(&case.root));
-    let result = case.commit(&case.root, &["folder"]);
+    let result = case.client(&["review", "--criterion", "c", "--repo", &s(&case.root), "--paths", "a.py/x"], APPROVE);
     assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
-    assert!(result.stderr.contains("not part of the approval"), "{}", result.stderr);
-    assert_eq!((head(&case.root), status(&case.root)), before);
+    assert!(result.stderr.contains("not part of the review"), "{}", result.stderr);
     case.approve(&[&case.root], &["--paths", "a.py"]);
     let result = case.commit(&case.root, &["folder"]);
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);

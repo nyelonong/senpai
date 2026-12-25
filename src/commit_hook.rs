@@ -11,7 +11,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -34,14 +34,6 @@ const PLAN: &str = "plan.json";
 const REFUSED: &str = "refused.json";
 const HOOK: &str = "reference-transaction";
 
-pub fn git_path(git: &dyn Git, root: &[u8], name: &str) -> Result<Vec<u8>> {
-    let mut output = git::run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", name])?;
-    if output.ends_with(b"\n") {
-        output.pop();
-    }
-    Ok(output)
-}
-
 fn failed(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Other(os_error(&e, Some(&os::path_bytes(path))))
 }
@@ -59,6 +51,8 @@ pub struct Plan {
     /// One for each repository, in the same order.
     pub ledgers: Vec<Vec<u8>>,
     pub hooks: Vec<u8>,
+    /// How many settings the caller of senpai gave to Git by its environment.
+    pub settings: usize,
 }
 
 pub struct Refused {
@@ -79,6 +73,7 @@ impl Plan {
                 .with("decision", self.decision.clone())
                 .with("criterion", self.criterion.clone())
                 .with("repositories", Value::Array(self.repositories.iter().map(Repository::payload).collect()))
+                .with("settings", self.settings as i64)
                 .with("hooks", PyStr::decode_surrogateescape(&self.hooks))
                 .with("ledgers", Value::Array(self.ledgers.iter().map(|path| Value::Str(PyStr::decode_surrogateescape(path))).collect())),
         )
@@ -103,6 +98,7 @@ impl Plan {
             criterion: field("criterion"),
             repositories: list("repositories")?.iter().map(normalize_repository).collect::<Result<_>>()?,
             hooks: encode_path(&string("hooks")?)?,
+            settings: field("settings").as_int().and_then(|count| count.try_into().ok()).ok_or_else(broken)?,
             ledgers: strings("ledgers")?.iter().map(encode_path).collect::<Result<_>>()?,
         })
     }
@@ -159,17 +155,18 @@ pub struct HookFolder {
 }
 
 impl HookFolder {
-    pub fn create(root: &[u8], plan: &Plan) -> Result<HookFolder> {
+    pub fn create(git: &dyn Git, root: &[u8], plan: &Plan) -> Result<HookFolder> {
         let folder = PrivateFolder::create(FOLDER_PREFIX)?;
         let path = &folder.0;
-        let mut variables = git::settings(&[("core.hooksPath", path.clone().into_os_string())]);
+        let mut settings = vec![("core.hooksPath".to_string(), path.clone().into_os_string())];
+        settings.extend(config_hooks(git, root, plan.settings)?);
+        let mut variables = git::settings(&settings);
         variables.push((FOLDER_ENV.into(), path.clone().into_os_string()));
         let git = GitWith(variables);
         let file = path.join(PLAN);
         fs::write(&file, json::dumps(&plan.to_value(), json::DEFAULT)).map_err(failed(&file))?;
         let senpai = std::env::current_exe().map_err(|e| Error::Other(format!("unable to locate senpai: {e}")))?;
-        let theirs = fs::read_dir(os::os_path(&plan.hooks)).into_iter().flatten().flatten();
-        let names = theirs.filter(|file| os::is_program(&file.path())).map(|file| file.file_name()).filter(|name| name != HOOK);
+        let names = files_in(os::os_path(&plan.hooks))?.into_iter().filter(|file| os::is_program(&file.path())).map(|file| file.file_name()).filter(|name| name != HOOK);
         for name in names.chain([HOOK.into()]) {
             let link = path.join(name);
             symlink(&senpai, &link).map_err(failed(&link))?;
@@ -178,7 +175,7 @@ impl HookFolder {
         if !os::is_program(&path.join(HOOK)) {
             return Err(Error::Other(format!("{} is no program any more, so nothing was committed; run the command again", senpai.display())));
         }
-        if git_path(&git, root, "hooks")? != os::path_bytes(path) {
+        if git::path(&git, root, "hooks")? != os::path_bytes(path) {
             return Err(Error::Git(
                 "Git does not take its hooks from senpai for this commit, so nothing was committed; it needs Git 2.31, and no `git -c core.hooksPath` around senpai".into(),
             ));
@@ -193,18 +190,35 @@ impl HookFolder {
     }
 }
 
+/// Every file in the folder of hooks. A folder that cannot be listed could hide one that must run.
+fn files_in(folder: &Path) -> Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(folder).and_then(|files| files.collect()) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(Vec::new()),
+        files => files.map_err(failed(folder)),
+    }
+}
+
+/// A hook from a Git config gets the environment of `git commit`, and Git in
+/// it would take its hooks from senpai. So each command drops that first.
+fn config_hooks(git: &dyn Git, root: &[u8], settings: usize) -> Result<Vec<(String, OsString)>> {
+    let found = git.run(root, &git::args(&["config", "-z", "--get-regexp", r"^hook\..*\.command$"]), &[0, 1])?;
+    let found = String::from_utf8_lossy(&found);
+    let commands = found.split('\0').filter_map(|entry| entry.split_once('\n')).filter(|(_, command)| !command.trim().is_empty());
+    Ok(commands.map(|(key, command)| (key.to_string(), git::keeping_settings(command, settings).into())).collect())
+}
+
 /// The hook of the person, called as Git calls it without senpai.
-fn theirs(hook: &Path, arguments: &[OsString]) -> Command {
+fn theirs(hook: &Path, arguments: &[OsString], settings: usize) -> Command {
     let mut command = Command::new(hook);
-    git::undo_last_setting(&mut command);
+    git::keep_settings(&mut command, settings);
     command.args(arguments);
     command
 }
 
 /// Git too gives a hook without a first line to the shell.
-fn in_shell(hook: &Path, arguments: &[OsString]) -> Command {
+fn in_shell(hook: &Path, arguments: &[OsString], settings: usize) -> Command {
     let arguments: Vec<OsString> = [hook.into()].into_iter().chain(arguments.iter().cloned()).collect();
-    theirs(Path::new("/bin/sh"), &arguments)
+    theirs(Path::new("/bin/sh"), &arguments, settings)
 }
 
 fn is_no_format(error: &std::io::Error) -> bool {
@@ -212,18 +226,18 @@ fn is_no_format(error: &std::io::Error) -> bool {
 }
 
 /// Turns this process into the hook of the person.
-fn become_theirs(hook: &Path, arguments: &[OsString]) -> i32 {
-    let mut error = theirs(hook, arguments).exec();
+fn become_theirs(hook: &Path, arguments: &[OsString], settings: usize) -> i32 {
+    let mut error = theirs(hook, arguments, settings).exec();
     if is_no_format(&error) {
-        error = in_shell(hook, arguments).exec();
+        error = in_shell(hook, arguments, settings).exec();
     }
     crate::diag::write(&format!("senpai: unable to start the Git hook {}: {error}\n", hook.display()));
     EXIT_NOT_APPROVED
 }
 
-fn run_theirs(hook: &Path, arguments: &[OsString], input: &[u8]) -> std::io::Result<i32> {
+fn run_theirs(hook: &Path, arguments: &[OsString], settings: usize, input: &[u8]) -> std::io::Result<i32> {
     let start = |mut command: Command| command.stdin(Stdio::piped()).spawn();
-    let mut child = start(theirs(hook, arguments)).or_else(|e| if is_no_format(&e) { start(in_shell(hook, arguments)) } else { Err(e) })?;
+    let mut child = start(theirs(hook, arguments, settings)).or_else(|e| if is_no_format(&e) { start(in_shell(hook, arguments, settings)) } else { Err(e) })?;
     // A hook does not have to read what Git sends.
     let _ = child.stdin.take().expect("piped stdin").write_all(input);
     let status = child.wait()?;
@@ -307,10 +321,11 @@ pub fn called_as_hook() -> Option<i32> {
 }
 
 fn run_hook(folder: &Path, name: &OsStr, arguments: &[OsString]) -> Result<i32> {
-    let hook = os::os_path(&Plan::read(folder)?.hooks).join(name);
+    let plan = Plan::read(folder)?;
+    let hook = os::os_path(&plan.hooks).join(name);
     let has_theirs = os::is_program(&hook);
     if name != HOOK || (has_theirs && !is_last_phase(arguments)) {
-        return Ok(become_theirs(&hook, arguments));
+        return Ok(become_theirs(&hook, arguments, plan.settings));
     }
     let mut changes = Vec::new();
     std::io::stdin().read_to_end(&mut changes).map_err(|e| Error::Other(os_error(&e, None)))?;
@@ -318,7 +333,7 @@ fn run_hook(folder: &Path, name: &OsStr, arguments: &[OsString]) -> Result<i32> 
         return Ok(EXIT_OK);
     }
     if has_theirs {
-        let code = run_theirs(&hook, arguments, &changes).map_err(failed(&hook))?;
+        let code = run_theirs(&hook, arguments, plan.settings, &changes).map_err(failed(&hook))?;
         if code != 0 {
             return Ok(code);
         }

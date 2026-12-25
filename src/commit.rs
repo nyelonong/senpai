@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::commands::emit;
 use crate::config::{interruption, Check, Config};
-use crate::commit_hook::{self, git_path, HookFolder, Plan};
+use crate::commit_hook::{self, HookFolder, Plan};
 use crate::error::{Error, Result};
 use crate::git::{self, Git};
 use crate::json::{Object, Value};
@@ -16,7 +16,7 @@ use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
 use crate::reviewer::{interrupted, SignalGuard};
-use crate::snapshot::{collect_snapshot, is_reviewed, merge_heads, raw_changes, FileSnapshot, RepositorySnapshot, Snapshot};
+use crate::snapshot::{collect_snapshot, absolute_path, commit_parents, is_reviewed, raw_changes, FileSnapshot, RepositorySnapshot, Snapshot};
 use crate::tree::{self, line, IndexCopy};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
@@ -84,6 +84,11 @@ struct Prepared<'a> {
     index: IndexCopy,
 }
 
+struct Done<'a> {
+    repository: &'a Prepared<'a>,
+    id: String,
+}
+
 enum Ended {
     Committed { id: String, problem: Option<String> },
     /// Git did not move the branch, so the index is as it was.
@@ -93,7 +98,7 @@ enum Ended {
 impl<'a> Prepared<'a> {
     fn new(git: &dyn Git, snapshot: &'a RepositorySnapshot) -> Result<Self> {
         let root = encode_path(&snapshot.root)?;
-        let index_path = git_path(git, &root, "index")?;
+        let index_path = git::path(git, &root, "index")?;
         Ok(Prepared { index: IndexCopy::read(&index_path)?, root, snapshot, index_path })
     }
 
@@ -117,28 +122,51 @@ impl<'a> Prepared<'a> {
         Ok((tree, plan.parents.clone()))
     }
 
-    fn commit(&self, git: &dyn Git, message: &PyStr, plan: &Plan) -> Result<Ended> {
-        let outcome = self.stage_and_commit(git, message, plan);
+    fn commit(&self, git: &dyn Git, message: &PyStr, plan: Plan, done: &[Done]) -> Result<Ended> {
+        let outcome = self.stage_and_commit(git, message, plan, done);
         if !matches!(outcome, Ok(Ended::Committed { .. })) {
             self.index.write(&self.index_path)?;
         }
         outcome
     }
 
-    fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, plan: &Plan) -> Result<Ended> {
+    /// The submodules of this repository that got a commit just now, by their path.
+    fn new_submodules<'d>(&self, done: &'d [Done]) -> Result<Vec<(&PyStr, &'d Done<'d>)>> {
+        let mut found = Vec::new();
+        for file in self.snapshot.files.iter().filter(|file| !file.staged) {
+            let path = absolute_path(&self.root, &file.path)?;
+            found.extend(done.iter().filter(|done| done.repository.root == path).map(|done| (&file.path, done)));
+        }
+        Ok(found)
+    }
+
+    fn stage_and_commit(&self, git: &dyn Git, message: &PyStr, mut plan: Plan, done: &[Done]) -> Result<Ended> {
         let name = self.snapshot.root.display();
         let files = self.snapshot.files.iter().filter(|f| !f.staged).map(|f| (&f.path, f.old_path.as_ref()));
+        tree::stage(git, &self.root, files)?;
+        // The person approved the content of the submodule, and its commit has an id only now.
+        // So compare with the commit of the review, then take the new one.
+        let submodules = self.new_submodules(done)?;
+        for (path, done) in &submodules {
+            tree::point_submodule(git, &self.root, path, &done.repository.snapshot.baseline)?;
+        }
         // The last check would find this too, but only after the hooks of the person ran.
-        if tree::write(git, &self.root, files)? != plan.tree {
+        if tree::write(git, &self.root)? != plan.tree {
             return Err(Error::Result(format!("the reviewed files in {name} changed while they were staged; nothing was committed. Review them again")));
         }
-        let hooks = HookFolder::create(&self.root, plan)?;
+        for (path, done) in &submodules {
+            tree::point_submodule(git, &self.root, path, &done.id)?;
+        }
+        if !submodules.is_empty() {
+            plan.tree = tree::write(git, &self.root)?;
+        }
+        let hooks = HookFolder::create(git, &self.root, &plan)?;
         let mut args = git::args(&["commit", "--quiet", "-m"]);
         args.push(os::os_string(encode_path(message)?));
         let outcome = hooks.git.run(&self.root, &args, &[0]);
         let Some(id) = plan.committed()? else {
             return match outcome {
-                Ok(_) => self.committed_unchecked(git, plan),
+                Ok(_) => self.committed_unchecked(git, &plan),
                 Err(error) => match hooks.refused() {
                     Some(refused) => Ok(Ended::Refused { is_over: refused.is_over, reason: refused.reason }),
                     None => Err(error),
@@ -245,10 +273,9 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     }
     let run = os::uuid4_hex();
     let field = |key: &str| approval.get(key).cloned().unwrap_or(Value::Null);
-    let mut commits: Vec<(String, String)> = Vec::new();
+    let mut commits: Vec<Done> = Vec::new();
     let mut failure = None;
     for (index, repository) in &prepared {
-        let name = repository.snapshot.root.display();
         let (tree, parents) = repository.planned()?;
         let plan = Plan {
             run: run.clone(),
@@ -260,11 +287,12 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
             criterion: field("criterion"),
             repositories: repositories.clone(),
             ledgers: ledgers.clone(),
-            hooks: git_path(git, &repository.root, "hooks")?,
+            hooks: git::path(git, &repository.root, "hooks")?,
+            settings: git::settings_count(),
         };
-        match repository.commit(git, messages.get(*index).unwrap_or(&messages[0]), &plan) {
+        match repository.commit(git, messages.get(*index).unwrap_or(&messages[0]), plan, &commits) {
             Ok(Ended::Committed { id, problem }) => {
-                commits.push((name, id));
+                commits.push(Done { repository, id });
                 failure = problem;
             }
             Ok(Ended::Refused { is_over: true, reason }) if commits.is_empty() => return refuse(reason),
@@ -276,7 +304,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
         }
     }
     if let Some(failure) = failure {
-        let done: Vec<String> = commits.iter().map(|(name, commit)| format!("{commit} in {name}")).collect();
+        let done: Vec<String> = commits.iter().map(|done| format!("{} in {}", done.id, done.repository.snapshot.root.display())).collect();
         return Err(Error::Result(if done.is_empty() {
             failure
         } else {
@@ -285,7 +313,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
     }
     let commits = commits
         .iter()
-        .map(|(name, commit)| Value::Object(Object::new().with("root", name.as_str()).with("commit", commit.as_str())))
+        .map(|done| Value::Object(Object::new().with("root", done.repository.snapshot.root.display()).with("commit", done.id.as_str())))
         .collect();
     emit(&Value::Object(Object::new().with("state", "consumed").with("commits", Value::Array(commits))))?;
     Ok(EXIT_OK)
@@ -294,7 +322,7 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
 pub fn command_gate(git: &dyn Git) -> Result<i32> {
     let root = b".";
     for replay in ["CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        if Path::new(&os::os_string(git_path(git, root, replay)?)).exists() {
+        if Path::new(&os::os_string(git::path(git, root, replay)?)).exists() {
             return Ok(EXIT_OK);
         }
     }
@@ -302,9 +330,9 @@ pub fn command_gate(git: &dyn Git) -> Result<i32> {
     let head = |what: &str| -> Result<String> {
         Ok(line(&git.run(root, &git::args(&["rev-parse", "--verify", "--quiet", what]), &[0, 1, 128])?))
     };
-    let merged = merge_heads(git, root)?;
-    let is_merging = !merged.is_empty();
-    let parents: Vec<String> = Some(head("HEAD")?).filter(|id| !id.is_empty()).into_iter().chain(merged).collect();
+    let last = Some(head("HEAD")?).filter(|id| !id.is_empty());
+    let parents = commit_parents(git, root, last.clone())?;
+    let is_merging = !parents.iter().eq(&last);
     if !is_merging && head("HEAD^{tree}")? == tree {
         return Ok(EXIT_OK);
     }

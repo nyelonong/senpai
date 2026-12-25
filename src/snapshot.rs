@@ -6,6 +6,7 @@
 //! Paths are kept as Python strings so they sort and hash as they did in the
 //! Python client.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -14,7 +15,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::git::{self, Git};
+use crate::git::{self, Git, GitWith};
 use crate::github::PullRequest;
 use crate::os;
 use crate::pystr::PyStr;
@@ -316,6 +317,7 @@ pub fn absolute_path(root: &[u8], path: &PyStr) -> Result<Vec<u8>> {
 }
 
 const SUBMODULE: &str = "160000";
+const CHANGES_EACH_TIME: &str = "changed while senpai read it, so try again. If a Git filter stores it differently each time, run `git add` for it first";
 
 /// The content of a file in the planned tree, or None when the tree has no such file.
 pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Result<Option<Vec<u8>>> {
@@ -334,8 +336,25 @@ pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Resu
         return Ok(None);
     }
     // A Git filter makes the two differ, such as one for line ends or for large files.
-    let on_disk = fs::read(os::os_path(&absolute_path(root, path)?)).ok().filter(|data| git_blob_hash(data) == blob);
-    on_disk.map_or_else(|| planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]), Ok).map(Some)
+    let absolute = absolute_path(root, path)?;
+    let on_disk = match fs::read_link(os::os_path(&absolute)) {
+        Ok(target) => Some(os::path_bytes(&target)),
+        Err(_) => fs::read(os::os_path(&absolute)).ok(),
+    };
+    if let Some(data) = on_disk.filter(|data| git_blob_hash(data) == blob) {
+        return Ok(Some(data));
+    }
+    let stored = || planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]);
+    if let Ok(data) = stored() {
+        return Ok(Some(data));
+    }
+    // The plan holds only the id of a new file.
+    let mut args = git::args(&["hash-object", "-w", "--"]);
+    args.push(os::os_string(encode_path(path)?));
+    if tree::line(&planned.git.run(root, &args, &[0])?) != blob {
+        return Err(Error::Result(format!("{} {CHANGES_EACH_TIME}", path.display())));
+    }
+    stored().map(Some)
 }
 
 /// Git shortens the ids in the `index` line by the size of the repository, so
@@ -357,7 +376,7 @@ fn planned_patch(git: &dyn Git, planned: &PlannedTree, root: &[u8], range: &Rang
             return entry_patch(git, root, range, entry);
         }
         let Some(data) = planned_content(planned, root, &entry.path)? else {
-            return Err(Error::Result(format!("{} changed while senpai read it; try again", entry.path.display())));
+            return Err(Error::Result(format!("{} {CHANGES_EACH_TIME}", entry.path.display())));
         };
         let mode = planned.changes.get(&entry.path).map(|change| change.mode_worktree.display()).unwrap_or_default();
         return synthesize_added_patch(&entry.path, &mode, &data);
@@ -647,15 +666,32 @@ fn fingerprint_commit(plan: &CommitPlan, inner: &str) -> String {
     sha256_hex(format!("senpai-commit-v1\0{tree}\0{}\0{inner}", plan.parents.join(" ")).as_bytes())
 }
 
-/// The commits that an open merge will add as parents.
-pub fn merge_heads(git: &dyn Git, root: &[u8]) -> Result<Vec<String>> {
-    let path = git::run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"])?;
-    let path = path.strip_suffix(b"\n").unwrap_or(&path);
-    match fs::read_to_string(os::os_path(path)) {
-        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(Error::Other(crate::error::os_error(&e, Some(path)))),
+/// The parents that `git commit` will give to a commit on `head`, also when a merge is open.
+pub fn commit_parents(git: &dyn Git, root: &[u8], head: Option<String>) -> Result<Vec<String>> {
+    let read = |name: &str| -> Result<String> {
+        let path = git::path(git, root, name)?;
+        match fs::read_to_string(os::os_path(&path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            other => other.map_err(|e| Error::Other(crate::error::os_error(&e, Some(&path)))),
+        }
+    };
+    let mut parents: Vec<String> = head.into_iter().collect();
+    let merged = read("MERGE_HEAD")?;
+    if merged.is_empty() {
+        return Ok(parents);
     }
+    // MERGE_HEAD can name a tag, and the commit gets what the tag points to.
+    for id in merged.lines() {
+        parents.push(resolve_commit(git, root, id)?);
+    }
+    if read("MERGE_MODE")? != "no-ff" {
+        // Git drops a parent that another one contains. It does honour `git replace` here.
+        let mut args = git::args(&["merge-base", "--independent"]);
+        args.extend(parents.iter().map(OsString::from));
+        let kept = GitWith(Vec::new()).run(root, &args, &[0])?;
+        parents = String::from_utf8_lossy(&kept).lines().map(str::to_string).collect();
+    }
+    Ok(parents)
 }
 
 /// A review with staged paths hashes under its own label and binds their
@@ -776,7 +812,7 @@ fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry])
     match planned.changes.values().find(|change| !is_reviewed(change, sides())) {
         None => Ok(planned),
         Some(change) => Err(Error::Result(format!(
-            "the commit would also change {}, which is not part of the approval; review it too",
+            "the commit would also change {}, which is not part of the review; review it too",
             change.path.display()
         ))),
     }
@@ -827,8 +863,7 @@ pub fn read_repository(
     let plan = match planned {
         None => None,
         Some(planned) => {
-            let mut parents = if range.baseline == EMPTY_TREE { Vec::new() } else { vec![range.baseline.clone()] };
-            parents.extend(merge_heads(git, &root)?);
+            let parents = commit_parents(git, &root, Some(range.baseline.clone()).filter(|id| id != EMPTY_TREE))?;
             Some(CommitPlan { tree: planned.map(|planned| planned.id.clone()).map_err(|error| error.message()), parents })
         }
     };

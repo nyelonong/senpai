@@ -39,6 +39,15 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_new_file_can_be_staged_after_the_approval", a_new_file_can_be_staged_after_the_approval),
     ("a_review_and_a_status_write_nothing_into_the_repository", a_review_and_a_status_write_nothing_into_the_repository),
     ("a_repository_that_grows_keeps_the_approval", a_repository_that_grows_keeps_the_approval),
+    ("the_page_shows_what_a_commit_stores_and_not_a_replacement", the_page_shows_what_a_commit_stores_and_not_a_replacement),
+    ("commits_every_kind_of_merge", commits_every_kind_of_merge),
+    ("a_submodule_and_its_repository_commit_together", a_submodule_and_its_repository_commit_together),
+    ("a_submodule_with_another_commit_stops_its_repository", a_submodule_with_another_commit_stops_its_repository),
+    ("a_folder_of_hooks_that_cannot_be_listed_stops_the_commit", a_folder_of_hooks_that_cannot_be_listed_stops_the_commit),
+    ("a_hook_from_a_git_config_runs_as_with_plain_git", a_hook_from_a_git_config_runs_as_with_plain_git),
+    ("a_filter_that_never_repeats_asks_for_git_add", a_filter_that_never_repeats_asks_for_git_add),
+    ("a_review_that_no_commit_can_follow_does_not_open", a_review_that_no_commit_can_follow_does_not_open),
+    ("a_revoke_finds_the_repository_by_each_of_its_names", a_revoke_finds_the_repository_by_each_of_its_names),
 ];
 
 const FAKE_GIT: &str = r#"#!/bin/bash
@@ -647,6 +656,26 @@ fn commits_where_a_repository_is_unusual() {
     let nested = Shop::new();
     make_repo(&nested.root, "inside");
     check(&nested, &[], "price\n");
+
+    let mut two_lines = Shop::new();
+    let named = two_lines.tmp.path().join("two\nlines");
+    std::fs::rename(&two_lines.root, &named).expect("rename");
+    two_lines.root = named;
+    check(&two_lines, &[], "price\n");
+
+    let no_temporary = Shop::new();
+    let mut status = no_temporary.command(&["status"]);
+    assert_eq!(run(status.env("TMPDIR", "/none/of/it")).code, EXIT_NOT_APPROVED);
+
+    let folder = Shop::new();
+    std::fs::remove_file(folder.root.join("price")).expect("remove");
+    write(&folder.root.join("price/cups"), "1\n");
+    check(&folder, &[], "price\nprice/cups\n");
+
+    let link = Shop::new();
+    git(&link.root, &["checkout", "-q", "--", "price"]);
+    std::os::unix::fs::symlink("price", link.root.join("same")).expect("a link");
+    check(&link, &[], "same\n");
 }
 
 fn a_new_file_can_be_staged_after_the_approval() {
@@ -676,4 +705,159 @@ fn a_repository_that_grows_keeps_the_approval() {
     // Git takes the length of a short id from the setting or from the number of objects.
     git(&shop.root, &["config", "core.abbrev", "12"]);
     assert_eq!(shop.commit(None).code, EXIT_OK);
+}
+
+fn the_page_shows_what_a_commit_stores_and_not_a_replacement() {
+    let shop = Shop::new();
+    write(&shop.root.join("run"), "echo hello\n");
+    let harmless = git(&shop.root, &["hash-object", "-w", "run"]);
+    write(&shop.root.join("run"), "remove all\n");
+    let stored = git(&shop.root, &["hash-object", "-w", "run"]);
+    git(&shop.root, &["replace", stored.trim(), harmless.trim()]);
+    git(&shop.root, &["add", "run"]);
+    let (child, url) = shop.open(&mut shop.command(&["review", "--criterion", "c"]));
+    let shown = get(&format!("{url}api/review")).text();
+    assert!(shown.contains("remove all") && !shown.contains("echo hello"), "{shown}");
+    approve(&url);
+    assert_eq!(finish(child, 30).code, EXIT_OK);
+    assert_eq!(shop.commit(None).code, EXIT_OK);
+}
+
+fn commits_every_kind_of_merge() {
+    let start = || {
+        let shop = Shop::new();
+        git(&shop.root, &["checkout", "-q", "--", "price"]);
+        for name in ["cups", "bowls"] {
+            git(&shop.root, &["checkout", "-q", "-b", name, "main"]);
+            write(&shop.root.join(name), name);
+            commit(&shop.root, name);
+        }
+        git(&shop.root, &["checkout", "-q", "main"]);
+        git(&shop.root, &["tag", "-a", "-m", "v1", "v1", "cups"]);
+        shop
+    };
+    let id = |shop: &Shop, name: &str| git(&shop.root, &["rev-parse", &format!("{name}^{{commit}}")]).trim().to_string();
+    for (merge, parents) in [
+        (&["--no-ff", "v1"][..], &["main", "cups"][..]),
+        (&["cups", "bowls"], &["cups", "bowls"]),
+    ] {
+        let shop = start();
+        let parents: Vec<String> = parents.iter().map(|name| id(&shop, name)).collect();
+        git(&shop.root, &[&["merge", "-q", "--no-commit"], merge].concat());
+        shop.review(&[]);
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_OK, "{merge:?}: {}{}", result.stdout, result.stderr);
+        assert_eq!(git(&shop.root, &["log", "-1", "--format=%P"]).trim(), parents.join(" "));
+    }
+}
+
+/// A shop with a submodule `part` in which a file changed.
+fn shop_with_a_part() -> Shop {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    let part = make_repo(shop.tmp.path(), "part");
+    git(&shop.root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &text(&part), "part"]);
+    commit(&shop.root, "part");
+    write(&shop.root.join("part/a.py"), "changed\n");
+    shop
+}
+
+fn a_submodule_and_its_repository_commit_together() {
+    let shop = shop_with_a_part();
+    let part = shop.root.join("part");
+    let review = |shop: &Shop| {
+        let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&part), "--repo", &text(&shop.root)]);
+        shop.prepare(&mut command);
+        let (child, url) = shop.open(&mut command);
+        approve(&url);
+        let result = finish(child, 30);
+        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    };
+    review(&shop);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}{}", result.stdout, result.stderr);
+    assert_eq!(git(&shop.root, &["rev-parse", "HEAD:part"]), git(&part, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&shop.root, &["status", "--porcelain"]), "");
+}
+
+fn a_submodule_with_another_commit_stops_its_repository() {
+    let shop = shop_with_a_part();
+    commit(&shop.root.join("part"), "approved");
+    shop.review(&[]);
+    shop.refuses(&At { nth: 2, ..at("update-index", "cd \"$SHOP/part\" && \"$REAL_GIT\" commit -q --allow-empty -m other") });
+}
+
+fn a_folder_of_hooks_that_cannot_be_listed_stops_the_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let shop = Shop::new();
+    shop.review(&[]);
+    shop.hook("pre-commit", "exit 1");
+    let hooks = shop.root.join(".git/hooks");
+    std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o111)).expect("chmod");
+    let result = shop.commit(None);
+    std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!((result.code, shop.commits()), (EXIT_ERROR, 1), "{}", result.stdout);
+}
+
+fn a_hook_from_a_git_config_runs_as_with_plain_git() {
+    let shop = Shop::new();
+    let other = make_repo(shop.tmp.path(), "other");
+    let log = shop.tmp.path().join("log of hooks");
+    for (name, event, command) in [
+        ("mark", "post-commit", "git branch -f mark HEAD~1".to_string()),
+        ("other", "pre-commit", format!("env -u GIT_INDEX_FILE -u GIT_DIR git -C {} commit -q --allow-empty -m other", shell_quote(&text(&other)))),
+        ("words", "commit-msg", format!("printf '%s %s\\n' \"${{GIT_CONFIG_COUNT:-none}}\" \"$(git config core.hooksPath || echo none)\" >> {}; basename", shell_quote(&text(&log)))),
+    ] {
+        git(&shop.root, &["config", &format!("hook.{name}.event"), event]);
+        git(&shop.root, &["config", &format!("hook.{name}.command"), &command]);
+    }
+    git(&shop.root, &["commit", "-q", "--allow-empty", "-m", "by plain git"]);
+    let Ok(by_git) = std::fs::read_to_string(&log) else {
+        // Git before 2.54 has no hooks in its config.
+        return;
+    };
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}{}", result.stdout, result.stderr);
+    assert_eq!(read(&log), by_git.repeat(2));
+    assert_eq!(git(&shop.root, &["rev-parse", "mark"]), git(&shop.root, &["rev-parse", "HEAD~1"]));
+    assert_eq!(git(&other, &["rev-list", "--count", "HEAD"]).trim(), "3");
+}
+
+fn a_filter_that_never_repeats_asks_for_git_add() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    git(&shop.root, &["config", "filter.lock.clean", "cat; echo $$-$RANDOM"]);
+    write(&shop.root.join(".git/info/attributes"), "key filter=lock\n");
+    write(&shop.root.join("key"), "a key\n");
+    let refused = run(&mut shop.command(&["review", "--criterion", "c"]));
+    assert_eq!(refused.code, EXIT_ERROR);
+    assert!(refused.stderr.contains("run `git add` for it first"), "{}", refused.stderr);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    git(&shop.root, &["add", "key"]);
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}{}", result.stdout, result.stderr);
+}
+
+fn a_review_that_no_commit_can_follow_does_not_open() {
+    let shop = Shop::new();
+    git(&shop.root, &["config", "core.autocrlf", "true"]);
+    git(&shop.root, &["config", "core.safecrlf", "true"]);
+    for command in ["preflight", "review"] {
+        let refused = run(&mut shop.command(&[command, "--criterion", "c"]));
+        assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
+        assert!(refused.stderr.contains("cannot be committed as it is"), "{}", refused.stderr);
+    }
+}
+
+fn a_revoke_finds_the_repository_by_each_of_its_names() {
+    let shop = Shop::new();
+    let other_name = shop.tmp.path().join("SHOP");
+    if !other_name.exists() {
+        return;
+    }
+    shop.review(&[]);
+    assert_eq!(run(&mut senpai(["revoke", "--repo", &text(&other_name)])).code, EXIT_OK);
+    assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
 }

@@ -347,6 +347,9 @@ they were. `verify` and `consume` remain for range and pull request reviews.
   Two commands at once, a kill or an undone commit never give a second commit. When a kill
   comes before Git finishes, the next `senpai commit` says so: review again, then commit.
 - **`revoke`.** After the last check its `reason` says that it is too late, and names the commit.
+- **No commit possible.** When Git cannot store the files as they are, `preflight` and `review` say why and no page opens.
+- **A submodule beside its repository.** Name the submodule first. The repository then gets the commit that
+  senpai just made from the approved files of the submodule.
 - **An older approval.** An approval of uncommitted changes from senpai 0.7.0 or older needs a new review.
 
 What remains open:
@@ -355,6 +358,8 @@ What remains open:
   `--no-verify`; senpai finds a changed commit at best afterwards.
 - The approval trusts the service and the browser to show what the page process sent.
 - The page does not say that a merge is open, and a submodule shows only its commit.
+- A Git filter that stores the same file differently each time needs a `git add` for that file before the review.
+- A staged change to a file outside a sparse checkout is shown and committed as a deletion.
 - A repository inside the reviewed one, which Git does not track, is on the page but not in the commit.
 - Reviews of a range or a pull request have no last check, because senpai does not make their commit.
 

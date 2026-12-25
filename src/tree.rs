@@ -2,7 +2,7 @@
 //! files into an index in the same way, so the approval can name the tree that
 //! the commit must have.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -15,7 +15,7 @@ use crate::git::{self, Git, GitWith};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::encode_path;
-use crate::snapshot::{absolute_path, is_reviewed, raw_changes, StatusEntry};
+use crate::snapshot::{absolute_path, is_reviewed, raw_changes, EntryKind, StatusEntry};
 
 const PATHS_PER_CALL: usize = 500;
 
@@ -33,8 +33,8 @@ fn call_with_paths(git: &dyn Git, root: &[u8], command: &[&str], paths: &[Vec<u8
     Ok(())
 }
 
-/// Puts the files, given as `(path, old path)`, into the index and returns the tree of the whole index.
-pub fn write<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<String> {
+/// Puts the files, given as `(path, old path)`, into the index.
+pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
     let (mut gone, mut present) = (Vec::new(), Vec::new());
     for (path, old) in files {
         // A file that is back at the old path of a rename is a change nobody
@@ -47,8 +47,21 @@ pub fn write<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
         present.push(encode_path(path)?);
     }
     call_with_paths(git, root, &["update-index", "--force-remove"], &gone)?;
-    call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &present)?;
+    call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &present)
+}
+
+/// The tree of the whole index.
+pub fn write(git: &dyn Git, root: &[u8]) -> Result<String> {
     Ok(line(&git::run(git, root, &["write-tree"])?))
+}
+
+/// Makes a submodule in the index stand at a commit.
+pub fn point_submodule(git: &dyn Git, root: &[u8], path: &PyStr, commit: &str) -> Result<()> {
+    let mut entry = format!("160000,{commit},").into_bytes();
+    entry.extend(encode_path(path)?);
+    let mut args = git::args(&["update-index", "--cacheinfo"]);
+    args.push(os::os_string(entry));
+    git.run(root, &args, &[0]).map(drop)
 }
 
 /// An index file and when it was written. Git takes an entry for unchanged by
@@ -91,7 +104,7 @@ impl PrivateFolder {
     pub fn create(prefix: &str) -> Result<Self> {
         // Git answers with paths without links, and those are compared with this one.
         let temporary = std::env::temp_dir();
-        let temporary = fs::canonicalize(&temporary).map_err(|e| Error::Other(os_error(&e, Some(&os::path_bytes(&temporary)))))?;
+        let temporary = fs::canonicalize(&temporary).or_else(|_| fs::canonicalize("/tmp")).map_err(|e| Error::Other(os_error(&e, Some(&os::path_bytes(&temporary)))))?;
         let path = temporary.join(format!("{prefix}{}", os::uuid4_hex()));
         create_folder(&path)?;
         Ok(PrivateFolder(path))
@@ -128,15 +141,12 @@ pub struct PlannedTree {
 
 impl PlannedTree {
     pub fn build(git: &dyn Git, root: &[u8], baseline: &str, entries: &[StatusEntry]) -> Result<Self> {
-        let paths = git::run(git, root, &["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", "objects"])?;
-        let [index, objects, b""] = paths.split(|&b| b == b'\n').collect::<Vec<_>>()[..] else {
-            return Err(Error::Git("Git gave no clear path for its index and its objects".into()));
-        };
+        let (index, objects) = (git::path(git, root, "index")?, git::path(git, root, "objects")?);
         let folder = PrivateFolder::create("senpai-tree-")?;
         let inside = |name: &str| folder.0.join(name);
-        IndexCopy::read(index)?.write(&os::path_bytes(&inside("index")))?;
+        IndexCopy::read(&index)?.write(&os::path_bytes(&inside("index")))?;
         create_folder(&inside("objects"))?;
-        let mut alternates = quoted(objects);
+        let mut alternates = quoted(&objects);
         if let Some(more) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").filter(|more| !more.is_empty()) {
             alternates.push(b':');
             alternates.extend(os::path_bytes(Path::new(&more)));
@@ -151,6 +161,7 @@ impl PlannedTree {
             ("core.fsync", "none".into()),
         ]);
         variables.extend([
+            git::as_stored(),
             (OsString::from("GIT_INDEX_FILE"), inside("index").into_os_string()),
             ("GIT_OBJECT_DIRECTORY".into(), inside("objects").into_os_string()),
             ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), os::os_string(alternates)),
@@ -163,7 +174,18 @@ impl PlannedTree {
             .map(|change| encode_path(&change.path))
             .collect::<Result<_>>()?;
         call_with_paths(&git, root, &["--literal-pathspecs", "reset", "--quiet", baseline], &others)?;
-        let id = write(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged).map(|(sides, _)| sides))?;
+        // The page reads a new file from the disk, so its id is enough here, and thousands of new files stay fast.
+        // Only the diff of a file that became a folder needs what is in the folder.
+        let old: HashSet<&PyStr> = entries.iter().filter(|entry| entry.kind != EntryKind::Untracked).map(|entry| &entry.path).collect();
+        let is_new = |entry: &StatusEntry| {
+            let path = entry.path.as_wtf8();
+            let folders = path.iter().enumerate().filter(|(_, &byte)| byte == b'/').map(|(end, _)| PyStr::from_wtf8_unchecked(path[..end].to_vec()));
+            entry.kind == EntryKind::Untracked && !folders.into_iter().any(|folder| old.contains(&folder))
+        };
+        stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
+        let new: Vec<Vec<u8>> = entries.iter().filter(|entry| is_new(entry)).map(|entry| encode_path(&entry.path)).collect::<Result<_>>()?;
+        call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;
+        let id = line(&git::run(&git, root, &["write-tree", "--missing-ok"])?);
         let changes = raw_changes(&git, root, &[baseline, &id])?.into_iter().map(|change| (change.path.clone(), change)).collect();
         Ok(PlannedTree { id, changes, git, _folder: folder })
     }

@@ -26,7 +26,7 @@ pub(crate) const DOCUMENT_CHANGED: &str =
     "the document changed while the human was deciding; run the review again for the current text";
 
 pub(crate) const SHOWN_CODE_DIFFERS: &str =
-    "the files changed for a moment while the review page was built, so the page showed other content; run the review again";
+    "the files changed for a moment while the review page was built, so the page showed other content; run the review again. If a Git filter stores a new file differently each time, run `git add` for it first";
 pub(crate) const SHOWN_DOCUMENT_DIFFERS: &str =
     "the document changed for a moment while the review page was built, so the page showed other text; run the review again";
 
@@ -82,6 +82,11 @@ pub fn review_snapshot(git: &dyn Git, request: &ReviewRequest, launcher: &str) -
         return Err(Error::Usage("--staged reviews require TASK_REVIEW_REVIEWER=html".into()));
     }
     let snapshot = collect_snapshot(git, &request.repositories)?;
+    for repository in &snapshot.repositories {
+        if let Some(Err(reason)) = repository.plan.as_ref().map(|plan| &plan.tree) {
+            return Err(Error::Result(format!("the review did not open, because {} cannot be committed as it is: {reason}", repository.root.display())));
+        }
+    }
     if let Some(guide) = &request.guide {
         if launcher != HTML_REVIEWER {
             return Err(Error::Usage("guided reviews require TASK_REVIEW_REVIEWER=html".into()));

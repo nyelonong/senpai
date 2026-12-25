@@ -149,7 +149,9 @@ pub fn normalize_root(value: Option<&Value>) -> Result<PyStr> {
     if root.split_byte(b'/').iter().any(|part| part == "." || part == "..") {
         return Err(result_error(format!("repository root must not contain '.' or '..': {}", py_repr(root))));
     }
-    Ok(PyStr::decode_surrogateescape(&os::realpath(&bytes)))
+    // A disk that ignores case gives one folder many names, and the ledger must know it by one.
+    let real = std::fs::canonicalize(os::os_path(&bytes)).map(|path| os::path_bytes(&path));
+    Ok(PyStr::decode_surrogateescape(&real.unwrap_or_else(|_| os::realpath(&bytes))))
 }
 
 pub fn normalize_root_str(value: &PyStr) -> Result<PyStr> {
