@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios, markdownView} = require('../assets/review-diff.js');
 
+const {qrCode} = require('../assets/qr.js');
 const {pageRoute, forYou, jumpHits, shortName} = require('../assets/rail.js');
 
 const line = (type, old_line, new_line, text = type) => ({type, old_line, new_line, text});
@@ -1174,17 +1175,70 @@ test('a stop that nobody confirmed can be tried again', async () => {
   assert.deepEqual(sent.map(({force, rest}) => [force, rest]), [[false, undefined], [true, ['41']], [true, ['41']]]);
 });
 
-test('a phone says that Face ID is maybe on when no answer comes back', async () => {
-  const nodes = {};
+function addPage(start, answers) {
+  const page = pageOf('phone.html');
+  const nodes = {}, timers = [], sent = [];
+  const views = [...page.matchAll(/<section data-view="([a-z]+)" hidden>([\s\S]*?)<\/section>/g)].map(([, name, inside]) => {
+    const problem = inside.includes('class="problem"') ? fakeNode('p', '', []) : null;
+    const asking = inside.includes('data-ask') ? fakeNode('button', '', []) : null;
+    return Object.assign(fakeNode('section', '', []), {dataset: {view: name}, problem, asking, querySelector: () => problem});
+  });
+  const problems = views.map(view => view.problem).filter(Boolean);
+  const document = {hidden: false, documentElement: {dataset: {phone: ''}}, addEventListener() {}, getElementById: id => nodes[id] ??= fakeNode('p', '', []),
+    querySelectorAll: query => ({'[data-view]': views, '.problem': problems, '[data-ask]': views.map(view => view.asking).filter(Boolean)})[query]};
   const response = {getPublicKey: () => bytes('k'), clientDataJSON: bytes('c')};
-  const context = vm.createContext({TextEncoder, crypto, AbortController, Uint8Array, location: {hash: '', replace() {}}, matchMedia: () => ({matches: true}),
-    document: {documentElement: {dataset: {phone: ''}}, getElementById: id => nodes[id] ??= fakeNode('p', '', [])},
-    navigator: {standalone: true, credentials: {create: async () => ({rawId: bytes('i'), response})}},
-    fetch: async url => { if (url === '/phone/passkey') throw new TypeError('Load failed'); return {ok: true, json: async () => ({nonce: 'once'})}; }});
-  vm.runInContext(pageOf('phone.html').match(/<script[^>]*>([\s\S]*)<\/script>/)[1].replace('__SENPAI_SEND__', pageOf('send.js')), context);
-  await nodes['turn-on'].listeners.click();
-  assert.match(nodes['face-problem'].textContent, /maybe on/);
-  assert.equal(nodes['turn-on'].textContent, 'Open senpai');
+  const moves = [];
+  const context = vm.createContext({TextEncoder, crypto, AbortController, Uint8Array, document, PublicKeyCredential: {}, setInterval: run => timers.push(run), matchMedia: () => ({matches: true}),
+    location: {hash: '', pathname: '/', reload: () => moves.push('reload')},
+    navigator: {userAgent: 'iPhone', standalone: true, credentials: {create: async () => ({rawId: bytes('i'), response})}},
+    fetch: async url => {
+      sent.push(url);
+      const said = answers[url];
+      if (!said) throw new TypeError('Load failed');
+      return {ok: said.status === 200, status: said.status, json: async () => said.body};
+    }});
+  context.window = context;
+  vm.runInContext(page.match(/<script[^>]*>([\s\S]*)<\/script>/)[1].replace('__SENPAI_SEND__', pageOf('send.js')).replace('__SENPAI_ADD_VIEW__', start), context);
+  const shown = () => views.find(view => !view.hidden);
+  return {nodes, sent, moves, document, shown: () => shown().dataset.view, problem: () => shown().problem.hidden ? '' : shown().problem.textContent,
+    ask: () => shown().asking.listeners.click(), look: () => Promise.all(timers.map(run => run()))};
+}
+
+test('a phone says that Face ID is maybe on when no answer comes back', async () => {
+  const page = addPage('face', {'/phone/challenge': {status: 200, body: {nonce: 'once'}}});
+  await page.nodes['turn-on'].listeners.click();
+  assert.match(page.problem(), /maybe on/);
+  assert.equal(page.nodes['turn-on'].textContent, 'Open senpai');
+});
+
+test('a phone shows its number and looks for the answer only while the number is in front', async () => {
+  const answers = {'/phone/ask/start': {status: 200, body: {nonce: 'once'}}, '/phone/ask': {status: 200}, '/phone/ask/wait': {status: 200, body: {state: 'waiting', number: 47}}, '/phone/ask/stop': {status: 200}};
+  const page = addPage('start', answers);
+  await page.look();
+  assert.deepEqual(page.sent, []);
+  await page.ask();
+  assert.deepEqual([page.shown(), page.nodes.number.textContent, page.sent], ['waiting', 47, ['/phone/ask/start', '/phone/ask', '/phone/ask/wait']]);
+  page.document.hidden = true;
+  await page.look();
+  assert.equal(page.sent.length, 3, 'a page behind another app asks nothing');
+  page.document.hidden = false;
+  delete answers['/phone/ask/wait'];
+  await page.look();
+  assert.deepEqual([page.shown(), page.problem()], ['waiting', 'Your computer does not answer. Check that it is awake.']);
+  answers['/phone/ask/wait'] = {status: 200, body: {state: 'refused'}};
+  await page.look();
+  assert.deepEqual([page.shown(), page.moves], ['refused', []]);
+  answers['/phone/ask/start'] = {status: 403, body: {error: 'no'}};
+  await page.ask();
+  assert.deepEqual([page.shown(), page.problem()], ['refused', 'Your computer does not wait for a phone yet.']);
+  answers['/phone/ask/start'] = {status: 200, body: {nonce: 'once'}};
+  answers['/phone/ask'] = {status: 429, body: {error: 'Too many phones ask now.'}};
+  await page.ask();
+  assert.equal(page.problem(), 'Too many phones ask now.');
+  answers['/phone/ask'] = {status: 200};
+  answers['/phone/ask/wait'] = {status: 200, body: {state: 'in'}};
+  await page.ask();
+  assert.deepEqual(page.moves, ['reload']);
 });
 
 function phoneLock({saved = {}, answers = () => ({status: 200, json: async () => ({key: 'fresh'})}), focused = true, sign = async () => 'proof', isStorageFull = false, limits = []} = {}) {
@@ -2230,7 +2284,7 @@ function listPage(more = {}) {
     + page.match(/function date\([\s\S]*?\n\}/)[0] + 'const capital = text => text;' + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
     + ['function count(', 'function button(', 'function headCell('].map(name => page.slice(page.indexOf(name)).match(/^[\s\S]*?\n\}/)[0]).join('\n') + '\n'
     + part('const DAY_SECONDS = ', 'let phonesAnswer') + part('function outside(', 'const LOGO_OF') + part('function otherFileView(', 'function toast(') + part('const isMarkdown = ', 'const isStale') + part('const pageOfFile = ', '// Notes can start')
-    + part('function filesCard(', 'const route = ') + 'const route = () => pageRoute(location.hash);', context);
+    + part('function filesCard(', 'const route = ') + 'const HOLD_MS = 700, listed = words => words.join(" and ");' + pageOf('add-phone.js') + 'const route = () => pageRoute(location.hash);', context);
   return context;
 }
 
@@ -2299,8 +2353,33 @@ test('the phones that can open senpai are the ones with Face ID', () => {
   assert.match(textOf(parts[1]), /^1 phone can open senpai/);
   const red = all(parts, node => node.className === 'red');
   assert.deepEqual(plain(red.map(textOf)), ['Cannot open: no Face ID']);
-  assert.match(textOf(parts[2]), /Disconnect it, then add it again/);
+  assert.match(textOf(parts[3]), /Disconnect it, then add it again/);
   assert.match(textOf(shown([row('Old tablet', false)])[1]), /^No phone can open senpai/);
+});
+
+test('the card for a new phone follows the service, and says when it ended', () => {
+  const page = listPage({qrCode: () => [[true]]});
+  const data = card => ({phones: [{name: 'iPhone'}], address: 'https://desk.example.ts.net/', card});
+  const show = card => {
+    page.followCard(data(card), false);
+    return page.addPhoneCard(data(card));
+  };
+  const ask = (id, number, more = {}) => ({id, number, own: true, login: 'ada@example.com', device: {kind: 'iPhone', name: 'demo-phone', model: null}, ...more});
+  assert.equal(show(null), null);
+  assert.equal(textOf(page.addPhoneButton()), 'Add a phone');
+  const code = textOf(show({asks: [], online: []}));
+  assert.match(code, /Point the camera.*desk\.example\.ts\.net.*No phone is online/);
+  assert.equal(page.addPhoneButton(), null);
+  assert.match(textOf(show({asks: [], online: ['a', 'b', 'c']})), /3 phones are online/);
+  assert.doesNotMatch(textOf(show({asks: [], online: null})), /online/, 'nothing is known yet');
+  const one = show({asks: [ask('x', 47)], online: null});
+  assert.match(textOf(one), /Does your phone show 47\?iPhone · demo-phone · your Tailscale account/);
+  assert.equal(all([one], node => node.tag === 'input')[0].value, 'iPhone 2', 'a name that no other phone has');
+  const two = show({asks: [ask('x', 47), ask('y', 83, {own: false, login: 'sam@example.com'})], online: null});
+  assert.match(textOf(two), /Which number.*83iPhone · demo-phoneAnother Tailscale account: sam@example\.com/);
+  assert.match(textOf(show(null)), /^senpai stopped waiting/);
+  page.followCard(data(null), true);
+  assert.equal(page.addPhoneCard(data(null)), null, 'gone after a visit to another page');
 });
 
 test('for you is one line for each task, and agents that need nobody are folded', () => {
@@ -2627,4 +2706,13 @@ test('a search says what it did not show', () => {
   assert.deepEqual(hitsNote(found(50, 80), true), ['These are the first 50 of 80. Add a word to find the others.']);
   assert.deepEqual(hitsNote(found(0, 0, 1)), ['No document has these words.', '1 document is larger than 1 MB or only in iCloud, so its text was not searched.']);
   assert.match(hitsNote(found(1, 1, 3))[0], /^3 documents are .* their text/);
+});
+
+// A barcode reader read these grids when they were recorded.
+test('a QR code stays the one that a camera reads', () => {
+  const sum = text => require('node:crypto').createHash('sha256').update(qrCode(text).map(row => row.map(Number).join('')).join('\n')).digest('hex');
+  assert.equal(sum('https://desk.example.ts.net/'), '64119702019ad1a5e3aa1c4b946acac16d593d2c596b3a4f01b5b0b780b7e8e4');
+  assert.equal(sum('https://desk.example.ts.net:8443/'), '226029d9e0c1849bd667950e47f1949cefe1e979caeaa2ee266caadfc21a0274');
+  assert.equal(qrCode('x'.repeat(106)).length, 41);
+  assert.equal(qrCode('x'.repeat(107)), null, 'a longer address shows only as text');
 });

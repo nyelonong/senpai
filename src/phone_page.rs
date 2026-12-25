@@ -24,6 +24,8 @@ pub(crate) const TAILSCALE_ENV: &str = "SENPAI_TAILSCALE";
 /// The system starts the service without the `PATH` of the person.
 const TAILSCALE_FOLDERS: [&str; 3] = ["/usr/local/bin", "/opt/homebrew/bin", "/Applications/Tailscale.app/Contents/MacOS"];
 const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// A person waits for this answer: they turn Tailscale on, on their phone.
+const LOOK_EVERY_FOR_NEW_PHONE: Duration = Duration::from_secs(9);
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
 const LOOK_WAIT: Duration = Duration::from_millis(300);
 const MAX_AGENT_CHARS: usize = 300;
@@ -168,10 +170,10 @@ impl Visits {
 
     /// Tailscale can hang, so no lock is held while it runs, and nobody waits
     /// longer than `LOOK_WAIT` for it.
-    fn look_at_network(self: &Arc<Self>) {
+    fn look_at_network(self: &Arc<Self>, every: Duration) {
         {
             let mut look = self.look();
-            if look.asked.is_some_and(|asked| asked.elapsed() < LOOK_EVERY) {
+            if look.asked.is_some_and(|asked| asked.elapsed() < every) {
                 return;
             }
             look.asked = Some(Instant::now());
@@ -214,7 +216,8 @@ impl Visits {
             visits.iter().any(|visit| visit.ip.is_some() && phones.iter().any(|phone| phone.id() == visit.phone))
         };
         if has_address || waits_for_phone {
-            self.look_at_network();
+            let is_nobody_there = waits_for_phone && self.look().network.phones_online().is_none_or(|phones| phones.is_empty());
+            self.look_at_network(if is_nobody_there { LOOK_EVERY_FOR_NEW_PHONE } else { LOOK_EVERY });
         }
         let look = self.look();
         let visits = self.visits.lock().expect("the visits");

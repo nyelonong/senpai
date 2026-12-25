@@ -118,6 +118,8 @@ fn a_phone_is_in_only_after_allow() {
     shop.phones.keep_unlocked(&pocket.phone);
     assert_eq!(shop.phones.get(&pocket.phone.cookie, "/api/works").json()["works"][0]["title"], json!("Build with AI"));
     assert_eq!((shop.names(), shop.card()), (vec!["Pocket".to_string()], json!(null)));
+    let page = shop.phones.get(&pocket.phone.cookie, "/").text();
+    assert!(page.contains("Add or disconnect a phone on your computer") && !page.contains("Point the camera") && !page.contains("__SENPAI_ADD"), "only the computer has the card");
     let again = shop.from(POCKET, &pocket.phone.cookie, ASK, "{}");
     assert!(again.status == 409 && again.text().contains("added already"), "{}", again.text());
 }

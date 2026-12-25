@@ -268,6 +268,7 @@ iframe.file{height:calc(100dvh - 190px);min-height:300px}
   .tabs [aria-current]{color:var(--fg);background:var(--raised)}
   .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
 }
+__SENPAI_ADD_PHONE_STYLE__
 </style>
 </head>
 <body>
@@ -289,6 +290,7 @@ __SENPAI_SEND__
 __SENPAI_LOCK_SCRIPT__
 __SENPAI_RAIL__
 __SENPAI_FIND__
+__SENPAI_ADD_PHONE__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["answered", "Answered, not read yet"], ["blocked", "Blocked"], ["doing", "In progress"],
@@ -1068,7 +1070,7 @@ function askRow(name, title) {
   const cancel = phoneButton(name, "cancel", "Cancel", back);
   out.className = "out";
   out.disabled = cancel.disabled = disconnecting.isSent;
-  const text = el("span", "", "Its access ends now. To come back, it needs a new code.");
+  const text = el("span", "", "Its access ends now. To come back, add it again.");
   text.id = "disconnect-text";
   cancel.setAttribute("aria-describedby", text.id);
   const cell = el("td", "", el("div", "choices", text, out, cancel));
@@ -1096,25 +1098,23 @@ function phoneRow(phone, data) {
 
 function phonesLead(phones) {
   const inUse = phones.filter(isInUse).length;
-  if (!phones.length) return null;
-  if (PHONE) return el("p", "", "Disconnect a phone on your computer.");
+  if (PHONE) return el("p", "", "Add or disconnect a phone on your computer.");
+  if (!phones.length) return el("p", "", "Look at your work and decide from your phone.");
   return el("p", "", inUse ? inUse + (inUse === 1 ? " is" : " are") + " in use now." : "None is in use now.");
 }
 
 function phonesView(data) {
   const {phones} = data;
-  const command = data.set_up ? "senpai phone remove --all" : "senpai phone add";
-  const nobody = data.set_up ? "Its address still answers inside your Tailscale network, but shows only the question for a code. To close it too, run "
-    : "To look at your work from a phone, run ";
   const canOpen = phones.filter(phone => phone.acts).length;
   const hasModel = phones.some(phone => phone.device?.model);
   const problem = disconnecting.problem ? el("p", "notice offline", disconnecting.problem) : null;
   problem?.setAttribute("role", "alert");
   return [
     problem,
-    el("div", "head", heading((canOpen ? count(canOpen, "phone") : "No phone") + " can open senpai"), phonesLead(phones)),
+    el("div", "head top", el("div", "", heading((canOpen ? count(canOpen, "phone") : "No phone") + " can open senpai"), phonesLead(phones)), PHONE ? null : addPhoneButton()),
+    PHONE ? null : addPhoneCard(data),
     phones.length ? el("table", "programs phones", el("thead", "", el("tr", "", ...["Name", "Device", "What it can do", "Added", "Last used", ...(PHONE ? [] : [""])].map(name => headCell([name, null])))),
-      el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : el("p", "none", nobody, el("code", "", command), "."),
+      el("tbody", "", ...phones.map(phone => phoneRow(phone, data)))) : null,
     data.problem ? el("p", "hint", data.problem) : hasModel ? el("p", "hint", "The model comes from the name of the device in Tailscale. It is wrong when that name was changed.") : null,
   ];
 }
@@ -1130,7 +1130,9 @@ function drawPhones(moved = false) {
     Object.assign(disconnecting, {failed: "", problem: ""});
     toast(failed + " is disconnected.");
   }
+  if (!PHONE && status === 200) followCard(data, moved);
   draw(app, status === 200 ? phonesView(data) : [el("div", "head", heading("Phones")), el("p", "none", data.error)], moved);
+  if (!PHONE) holdNewCard();
 }
 
 function showPhones(answer, hash, moved) {
@@ -1138,8 +1140,9 @@ function showPhones(answer, hash, moved) {
   shown = {key: hash};
   phonesAnswer = answer;
   if (moved && !disconnecting.isSent) Object.assign(disconnecting, {name: "", failed: "", problem: ""});
-  if (moved || drawing !== drawnPhones) drawPhones(moved);
-  drawnPhones = drawing;
+  const isKept = !moved && !PHONE && isNamingPhone(answer);
+  if (!isKept && (moved || drawing !== drawnPhones)) drawPhones(moved);
+  if (!isKept) drawnPhones = drawing;
   finish(moved);
 }
 
@@ -1647,7 +1650,7 @@ async function load(hash, isOld) {
   if (here.place !== "documents") wantsDocuments = true;
   if (documents?.error && isStale(documents)) wantsDocuments = true;
   const isListOpened = here.place === "documents" && wantsDocuments && (isWide.matches || !here.document);
-  const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null, isPhones && !document.hidden ? ask("phones") : null]);
+  const answers = await Promise.all([ask("works?page=" + reportedAs), isScan ? scanPrograms() : null, isPhones && (!document.hidden || !PHONE && isAddingPhone()) ? ask("phones") : null]);
   if (isOld()) {
     needsScan ||= isScan;
     return;
