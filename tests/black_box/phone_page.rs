@@ -6,7 +6,7 @@ use crate::phone_acts::FaceId;
 use crate::support::*;
 
 pub const TESTS: &[(&str, fn())] = &[
-    ("without_phones_the_page_stays_as_it_is", without_phones_the_page_stays_as_it_is),
+    ("a_computer_without_phones_has_an_empty_list", a_computer_without_phones_has_an_empty_list),
     ("the_page_tells_which_device_a_phone_is", the_page_tells_which_device_a_phone_is),
     ("a_device_that_tailscale_does_not_know_is_not_guessed", a_device_that_tailscale_does_not_know_is_not_guessed),
     ("only_a_look_at_the_page_asks_tailscale", only_a_look_at_the_page_asks_tailscale),
@@ -60,10 +60,13 @@ fn asked(phones: &Phones) -> usize {
     read(&phones.tailscale.0.join("calls")).lines().filter(|call| *call == "status --json").count()
 }
 
-fn without_phones_the_page_stays_as_it_is() {
+fn a_computer_without_phones_has_an_empty_list() {
     let service = ActivatedService::new();
     let key = service.sign_in();
-    assert!(service.get("/api/works", Some(&key)).json().get("phones").is_none());
+    assert_eq!(service.get("/api/works", Some(&key)).json()["phones"], json!({"added": []}));
+    let (_, token) = split_url(service.desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap());
+    let at_token = service.call("GET", &format!("127.0.0.1:{}", service.port()), &format!("{token}api/works"), None, &[], "");
+    assert!(at_token.status == 200 && at_token.json().get("phones").is_none(), "that page cannot sign in, so it cannot add a phone");
     let page = service.get("/", None).text();
     let link = page.split("<a data-place=\"phones\"").nth(1).unwrap().split('>').next().unwrap();
     assert!(link.ends_with(" hidden"), "{link}");

@@ -1,6 +1,6 @@
 const CARD_MINUTES = 10;
 const POWER = "It can read all your work, and decide with Face ID.";
-const adding = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}};
+const adding = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}, setup: {}, port: null};
 
 const isAddingPhone = () => adding.stage === "wait";
 
@@ -9,7 +9,7 @@ const cardKey = card => (card?.asks || []).map(ask => ask.id).join(" ");
 // The card of the service can end without a click here.
 function followCard(data, moved) {
   if (moved) adding.problem = "";
-  if (moved && adding.stage === "ended") adding.stage = "";
+  if (moved && ["ended", "setup"].includes(adding.stage)) adding.stage = "";
   if (data.card) {
     if (adding.stage !== "wait") adding.opened = Date.now();
     adding.stage = "wait";
@@ -34,8 +34,9 @@ async function clickCard(action, body = {}) {
   if (adding.isSent) return false;
   Object.assign(adding, {isSent: true, problem: ""});
   drawPhones();
-  const {problem} = await send("phones/" + action, body);
+  const {problem, setup} = await send("phones/" + action, body);
   adding.isSent = false;
+  if (setup) Object.assign(adding, {stage: "setup", setup, changed: Date.now()});
   if (!problem && ["allow", "cancel"].includes(action)) {
     adding.stage = "";
     phonesAnswer.body = JSON.stringify({...JSON.parse(phonesAnswer.body), card: null});
@@ -48,6 +49,11 @@ async function clickCard(action, body = {}) {
   (app.querySelector(".adding h2") || app.querySelector("h1"))?.focus({preventScroll: true});
   return !problem;
 }
+
+const openCard = (port = adding.port) => {
+  adding.port = port;
+  return clickCard("open", {port});
+};
 
 async function allowPhone(ask, name) {
   if (await clickCard("allow", {id: ask.id, name})) toast(name + " can open senpai.");
@@ -67,6 +73,10 @@ const cardTitle = text => {
   node.tabIndex = -1;
   return node;
 };
+const closeButton = () => cardButton("close", "Cancel", () => {
+  adding.stage = "";
+  drawPhones();
+});
 const cancelButton = () => cardButton("cancel", "Cancel", () => clickCard("cancel"));
 
 function say(title, ...parts) {
@@ -146,14 +156,39 @@ function askersCard(asks, phones) {
 function endedCard() {
   const isOld = Date.now() - adding.opened >= CARD_MINUTES * 60000;
   return el("section", "card adding short", say(isOld ? "No phone came in " + CARD_MINUTES + " minutes" : "senpai stopped waiting",
-    [cardButton("open", "Wait again", () => clickCard("open"), "primary"), cardButton("close", "Cancel", () => { adding.stage = ""; drawPhones(); })]));
+    [cardButton("open", "Wait again", () => openCard(), "primary"), closeButton()]));
+}
+
+const NOT_READY = {
+  missing: () => ["This computer has no Tailscale", "Your phone reaches senpai through Tailscale, your own private network.", openLink("https://tailscale.com/download", "Get Tailscale")],
+  off: () => ["Tailscale is off on this computer", "Turn it on in the Tailscale app."],
+  certificates: () => ["Your Tailscale network has no HTTPS yet", "Turn on HTTPS Certificates at the end of its DNS page.", openLink("https://login.tailscale.com/admin/dns", "Open the DNS page")],
+  busy: ({count}) => [count === 1 ? "1 thing waits for you" : count + " things wait for you", "The setup restarts senpai. Decide " + (count === 1 ? "this" : "these") + " first.", link("open", "#", "For you")],
+  port: ({port, free}) => [port === 443 ? "Another page has the usual port, 443" : "Another page has port " + port, "senpai leaves it alone" + (free ? " and can use port " + free + "." : "."),
+    free && cardButton("port", "Use port " + free, () => openCard(free), "primary")],
+  other: ({text}) => ["senpai cannot give your phone an address", text.startsWith("tailscale ") ? text : capital(text)],
+};
+const openLink = (to, text) => outside(link("open", to, text));
+
+function setupCard() {
+  const {setup} = adding;
+  if (setup.state) {
+    const host = setup.address.slice("https://".length, -1);
+    return el("section", "card adding short", say("Give senpai an address for your phone", el("p", "", el("b", "", host)),
+      el("p", "", "Only devices in your Tailscale network can open it. The name goes into a public list of certificates and stays there."),
+      el("p", "", "Run ", el("code", "", "senpai phone add"), " in a terminal once."),
+      [cardButton("again", "Check again", () => openCard(), "primary"), closeButton()]));
+  }
+  const [title, text, action] = NOT_READY[setup.trouble](setup);
+  const again = setup.trouble === "port" && setup.free ? null : cardButton("again", "Check again", () => openCard(), action ? "" : "primary");
+  return el("section", "card adding short", say(title, el("p", "", text), [action || null, again, closeButton()]));
 }
 
 function addPhoneButton() {
   if (adding.stage) return null;
   return cardButton("open", "Add a phone", () => {
     Object.assign(disconnecting, {name: "", failed: "", problem: ""});
-    clickCard("open");
+    openCard(null);
   }, "primary");
 }
 
@@ -161,6 +196,7 @@ function addPhoneCard(data) {
   if (data.card?.asks.length === 1) return askCard(data.card.asks[0], data.phones);
   if (data.card?.asks.length) return askersCard(data.card.asks, data.phones);
   if (data.card) return qrCard(data);
-  if (adding.stage === "ended") return endedCard();
+  const card = {ended: endedCard, setup: setupCard}[adding.stage];
+  if (card) return card();
   return adding.problem ? el("p", "notice offline", adding.problem) : null;
 }

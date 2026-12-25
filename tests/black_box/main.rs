@@ -23,6 +23,7 @@ mod phone;
 mod phone_acts;
 mod phone_ask;
 mod phone_page;
+mod phone_setup;
 mod phone_unlock;
 mod running;
 mod session;
@@ -42,7 +43,7 @@ fn main() {
     }
     let args = Arguments::from_args();
     let mut trials = Vec::new();
-    for (module, tests) in [("address", address::TESTS), ("agents", agents::TESTS), ("answers", answers::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("lint", lint::TESTS), ("page", page::TESTS), ("phone", phone::TESTS), ("phone_acts", phone_acts::TESTS), ("phone_ask", phone_ask::TESTS), ("phone_page", phone_page::TESTS), ("phone_unlock", phone_unlock::TESTS), ("inbox", inbox::TESTS), ("running", running::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
+    for (module, tests) in [("address", address::TESTS), ("agents", agents::TESTS), ("answers", answers::TESTS), ("client", client::TESTS), ("commit", commit::TESTS), ("install", install::TESTS), ("lint", lint::TESTS), ("page", page::TESTS), ("phone", phone::TESTS), ("phone_acts", phone_acts::TESTS), ("phone_ask", phone_ask::TESTS), ("phone_page", phone_page::TESTS), ("phone_setup", phone_setup::TESTS), ("phone_unlock", phone_unlock::TESTS), ("inbox", inbox::TESTS), ("running", running::TESTS), ("session", session::TESTS), ("skill", skill::TESTS), ("work", work::TESTS), ("work_page", work_page::TESTS)] {
         for &(name, test) in tests {
             trials.push(Trial::test(format!("{module}::{name}"), move || {
                 test();

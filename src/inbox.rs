@@ -31,6 +31,7 @@ use crate::outcome::{self, Outcomes};
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
 use crate::phone_ask::{self, Asks};
+use crate::phone_setup;
 use crate::phone_lock::{LiveKeys, Moment};
 use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
@@ -985,6 +986,10 @@ impl Service {
         std::process::exit(crate::EXIT_OK);
     }
 
+    fn for_setup(&self) -> phone_setup::Computer<'_> {
+        phone_setup::Computer { asks: &self.asks, has_door: self.phone_port.is_some(), waiting: self.lock().items.len() }
+    }
+
     fn keep_running(&self) {
         self.lock().last_activity = Instant::now();
     }
@@ -1775,7 +1780,7 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
         (tiny_http::Method::Post, ["api", "phones", action @ ("remove" | "open" | "cancel" | "allow" | "refuse")]) => match read_answer(&mut request) {
             Ok(body) => match *action {
                 "remove" => phone_page::serve_remove(request, &body),
-                "open" => phone_ask::serve_open(&service.asks, request, service.phone_port),
+                "open" => service.for_setup().open(request, &body),
                 "cancel" => phone_ask::serve_cancel(&service.asks, request),
                 "allow" => phone_ask::serve_allow(&service.asks, request, &body),
                 _ => phone_ask::serve_refuse(&service.asks, request, &body),
@@ -1799,7 +1804,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
                 inbox.last_activity = Instant::now();
                 inbox.open_page = page.or(inbox.open_page);
             }
-            let phones = (base_path == "/").then(phone_page::summary).flatten();
+            let phones = (base_path == "/").then(phone_page::summary);
             work_page::serve_works(request, service.items_value(true), phones, visitor);
         }
         (tiny_http::Method::Get, ["api", "find", words]) => work_page::serve_find(request, words),

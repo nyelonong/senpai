@@ -71,7 +71,7 @@ pub const NEEDS_FACE_ID: &str = "needs Face ID";
 pub struct Tailscale(pub PathBuf);
 
 impl Tailscale {
-    fn new(desk: &Desk) -> Self {
+    pub fn new(desk: &Desk) -> Self {
         let dir = desk.tmp.path().join("tailscale");
         std::fs::create_dir(&dir).unwrap();
         let fake = Self(dir);
@@ -115,15 +115,15 @@ esac
         write(&self.0.join("status.json"), &value.to_string());
     }
 
-    fn serves(&self, value: Value) {
+    pub fn serves(&self, value: Value) {
         write(&self.0.join("serve.json"), &value.to_string());
     }
 
-    fn served(&self) -> String {
+    pub fn served(&self) -> String {
         read(&self.0.join("serve.json"))
     }
 
-    fn phone(&self, desk: &Desk, args: &[&str]) -> Run {
+    pub fn phone(&self, desk: &Desk, args: &[&str]) -> Run {
         run(self.command(desk, &[&["phone"], args].concat()))
     }
 
@@ -686,7 +686,7 @@ fn without_door() -> (Phones, std::net::TcpListener, u16) {
     (phones, program, door)
 }
 
-fn page_of_program(port: u16, door: u16) -> Value {
+pub fn page_of_program(port: u16, door: u16) -> Value {
     let mut shared = shop_at(port);
     shared["Web"][format!("{HOST}:{port}")]["Handlers"]["/"]["Proxy"] = json!(format!("http://127.0.0.1:{door}"));
     shared

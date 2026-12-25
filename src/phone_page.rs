@@ -127,10 +127,10 @@ pub(crate) fn forget_removed(home: &Path) {
     }
 }
 
-pub(crate) fn summary() -> Option<Object> {
-    match Phones::read(&inbox::home().ok()?) {
-        Ok(list) => list.map(|list| Object::new().with("added", list.all().iter().map(|phone| phone.added().into()).collect::<Vec<Value>>())),
-        Err(_) => Some(Object::new().with("damaged", true)),
+pub(crate) fn summary() -> Object {
+    match inbox::home().and_then(|home| Phones::read(&home)) {
+        Ok(list) => Object::new().with("added", list.iter().flat_map(Phones::all).map(|phone| phone.added().into()).collect::<Vec<Value>>()),
+        Err(_) => Object::new().with("damaged", true),
     }
 }
 
@@ -293,11 +293,24 @@ fn tailscale_program() -> Option<PathBuf> {
     }
 }
 
+/// Makes `tailscale` the first one in the `PATH` of `command`, or says that
+/// there is none.
+pub(crate) fn give_tailscale(command: &mut Command) -> bool {
+    let Some(program) = tailscale_program() else { return false };
+    let own = program.parent().map(Path::to_path_buf);
+    let before = std::env::var_os("PATH").unwrap_or_default();
+    let Ok(path) = std::env::join_paths(own.into_iter().chain(std::env::split_paths(&before))) else { return false };
+    command.env("PATH", path).env(AS_COMMAND_ENV, "1");
+    true
+}
+
 /// The program inside the Tailscale app can open the app instead of an answer,
-/// unless `TAILSCALE_BE_CLI` is set.
+/// unless this is set.
+const AS_COMMAND_ENV: &str = "TAILSCALE_BE_CLI";
+
 fn ask_tailscale() -> Network {
     let Some(program) = tailscale_program() else { return Network::Problem("senpai did not find Tailscale, so the names of the devices are missing.") };
-    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]).env("TAILSCALE_BE_CLI", "1").process_group(0), "tailscale", LOOK_LIMIT);
+    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]).env(AS_COMMAND_ENV, "1").process_group(0), "tailscale", LOOK_LIMIT);
     let status = answer.ok().filter(|(is_good, _)| *is_good).and_then(|(_, printed)| json::loads_str(std::str::from_utf8(&printed).ok()?).ok());
     match status {
         Some(status) if status.get("BackendState").is_some_and(|state| state.is_str("Running")) => known_network(&status),

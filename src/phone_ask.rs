@@ -270,16 +270,9 @@ pub(crate) fn serve_stop(asks: &Asks, request: tiny_http::Request) {
     html::respond(request, 204, Vec::new(), "");
 }
 
-pub(crate) fn serve_open(asks: &Asks, request: tiny_http::Request, door: Option<u16>) {
-    let list = inbox::home().and_then(|home| Phones::read(&home));
-    match list {
-        Ok(Some(_)) if door.is_some() => {
-            asks.open(Moment::now());
-            answer(request, Ok(()));
-        }
-        Ok(_) => html::fail(request, 409, "senpai has no address for a phone yet. Run `senpai phone add` in a terminal."),
-        Err(error) => html::fail(request, 500, &error.message()),
-    }
+pub(crate) fn serve_open(asks: &Asks, request: tiny_http::Request) {
+    asks.open(Moment::now());
+    answer(request, Ok(()));
 }
 
 pub(crate) fn serve_cancel(asks: &Asks, request: tiny_http::Request) {

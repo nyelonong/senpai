@@ -209,8 +209,9 @@ fn only_the_computer_opens_allows_and_refuses() {
             }
         }
     };
+    let shared = shop.phones.tailscale.served();
     try_all(&shop, "guess");
-    assert_eq!(shop.card(), json!(null), "nobody else opened it");
+    assert_eq!((shop.card(), shop.phones.tailscale.served()), (json!(null), shared), "nobody else opened it or turned it on");
     shop.open();
     let asker = shop.ask(POCKET, 7);
     try_all(&shop, &asker.id);

@@ -58,7 +58,7 @@ impl ActivatedService {
         Self::at(desk, Some(TcpListener::bind("127.0.0.1:0").unwrap()))
     }
 
-    fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
+    pub fn at(desk: Desk, phone_door: Option<TcpListener>) -> Self {
         let mut service = Self { desk, listeners: both_loopbacks(), phone_door, child: None };
         service.start();
         wait_for(10.0, "the service", || service.desk.home().join("senpai.sock").exists().then_some(()));
@@ -79,6 +79,7 @@ impl ActivatedService {
             }
         }
         command.env("PATH", format!("{}:/usr/bin:/bin", self.desk.tmp.path().join("bin").display()));
+        command.env("HOME", self.desk.tmp.path());
         command.env(TAILSCALE_ENV, self.desk.tmp.path().join("tailscale/tailscale"));
         let sockets: Vec<_> = self.listeners.iter().chain(&self.phone_door).map(AsRawFd::as_raw_fd).collect();
         // SAFETY: both calls are async-signal-safe and touch no Rust state. The

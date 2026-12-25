@@ -36,6 +36,7 @@ mod phone;
 mod phone_ask;
 mod phone_lock;
 mod phone_page;
+mod phone_setup;
 mod process;
 mod pystr;
 mod question;
