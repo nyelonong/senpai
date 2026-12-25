@@ -6,6 +6,7 @@
 
 mod address;
 mod agent_checks;
+mod agent_hooks;
 mod agents;
 mod answer;
 mod cli;
@@ -25,6 +26,7 @@ mod html;
 mod inbox;
 mod install;
 mod json;
+mod json_edit;
 mod keys;
 mod ledger;
 mod lint;
