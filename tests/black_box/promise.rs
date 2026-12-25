@@ -49,6 +49,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_change_that_git_stores_as_before_needs_no_commit", a_change_that_git_stores_as_before_needs_no_commit),
     ("a_file_that_is_gone_again_before_the_first_commit_needs_no_commit", a_file_that_is_gone_again_before_the_first_commit_needs_no_commit),
     ("a_repository_named_before_its_submodule_is_reported", a_repository_named_before_its_submodule_is_reported),
+    ("a_folder_that_becomes_a_submodule_is_committed_as_one", a_folder_that_becomes_a_submodule_is_committed_as_one),
     ("the_same_content_can_be_approved_again_during_a_commit", the_same_content_can_be_approved_again_during_a_commit),
     ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
     ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
@@ -1079,21 +1080,46 @@ fn a_file_that_is_gone_again_before_the_first_commit_needs_no_commit() {
 }
 
 fn a_repository_named_before_its_submodule_is_reported() {
-    let shop = Shop::new();
-    git(&shop.root, &["checkout", "-q", "--", "price"]);
-    let part = make_repo(&shop.root, "part");
-    git(&shop.root, &["add", "part"]);
-    git(&shop.root, &["commit", "-q", "-m", "part"]);
-    write(&part.join("a.py"), "changed\n");
-    let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&shop.root), "--repo", &text(&part)]);
-    shop.prepare(&mut command);
-    let (child, url) = shop.open(&mut command);
-    approve(&url);
-    assert_eq!(finish(child, 30).code, EXIT_OK);
-    let result = shop.commit(None);
-    assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
-    assert!(result.stderr.contains("; name part before"), "{}", result.stderr);
-    assert_eq!(git(&part, &["rev-list", "--count", "HEAD"]), "1\n");
+    for has_own_change in [true, false] {
+        let shop = Shop::new();
+        git(&shop.root, &["checkout", "-q", "--", "price"]);
+        let part = make_repo(&shop.root, "part");
+        git(&shop.root, &["add", "part"]);
+        git(&shop.root, &["commit", "-q", "-m", "part"]);
+        write(&part.join("a.py"), "changed\n");
+        if has_own_change {
+            write(&shop.root.join("price"), "price 2\n");
+        }
+        let mut command = senpai(["review", "--criterion", "c", "--repo", &text(&shop.root), "--repo", &text(&part)]);
+        shop.prepare(&mut command);
+        let (child, url) = shop.open(&mut command);
+        approve(&url);
+        assert_eq!(finish(child, 30).code, EXIT_OK);
+        let before = shop.head();
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_ERROR, "{}", result.stdout);
+        assert!(result.stderr.contains("name part before"), "{}", result.stderr);
+        assert_eq!((shop.head(), git(&part, &["rev-list", "--count", "HEAD"])), (before, "1\n".into()));
+    }
+}
+
+fn a_folder_that_becomes_a_submodule_is_committed_as_one() {
+    for file in ["a.py", ".gitattributes"] {
+        let shop = Shop::new();
+        git(&shop.root, &["checkout", "-q", "--", "price"]);
+        let part = make_repo(shop.tmp.path(), "part");
+        write(&part.join(file), "* text=auto\n");
+        commit(&part, "in the part");
+        write(&shop.root.join("part").join(file), "* text=auto\n");
+        commit(&shop.root, "a folder");
+        git(&shop.root, &["rm", "-q", "-r", "part"]);
+        git(&shop.root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &text(&part), "part"]);
+        shop.review(&[]);
+        let result = shop.commit(None);
+        assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+        assert!(git(&shop.root, &["ls-tree", "HEAD", "part"]).starts_with("160000 commit"));
+        assert_eq!(git(&shop.root, &["status", "--porcelain"]), "");
+    }
 }
 
 fn the_same_content_can_be_approved_again_during_a_commit() {

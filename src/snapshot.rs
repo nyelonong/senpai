@@ -395,7 +395,7 @@ fn planned_patch(git: &dyn Git, planned: &PlannedTree, root: &[u8], range: &Rang
     args.push(os::os_string(encode_path(&entry.path)?));
     let patch = planned.git.run(root, &args, &[0])?;
     // A submodule with uncommitted files changes nothing in the tree, but the person should know.
-    if patch.is_empty() && (entry.mode_worktree == SUBMODULE || entry.mode_index == SUBMODULE) {
+    if patch.is_empty() && entry.mode_head == SUBMODULE {
         return entry_patch(git, root, range, entry);
     }
     Ok(patch)

@@ -66,7 +66,14 @@ pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
     // Git converts a file by the .gitattributes in the index when the disk has none that it
     // reads, so what is gone goes first, then the attributes, then the other files.
     let folders: HashSet<PyStr> = present.iter().copied().flat_map(folders_of).collect();
-    let (replaced, present): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| folders.contains(*path));
+    let mut submodules = HashSet::new();
+    for path in present.iter().filter(|path| folders.contains(**path)) {
+        if is_submodule(git, root, path)? {
+            submodules.insert((*path).clone());
+        }
+    }
+    let is_replaced = |path: &PyStr| folders.contains(path) && !submodules.contains(path) || folders_of(path).any(|folder| submodules.contains(&folder));
+    let (replaced, present): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| is_replaced(path));
     let (attributes, others): (Vec<&PyStr>, Vec<&PyStr>) = present.into_iter().partition(|path| is_attributes(path));
     let encoded = |paths: Vec<&PyStr>| paths.into_iter().map(encode_path).collect::<Result<Vec<_>>>();
     gone.extend(encoded(replaced)?);
@@ -75,6 +82,16 @@ pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a Py
         call_with_paths(git, root, &["update-index", "--add", "--remove", "--replace"], &encoded(paths)?)?;
     }
     Ok(())
+}
+
+fn is_submodule(git: &dyn Git, root: &[u8], path: &PyStr) -> Result<bool> {
+    let absolute = absolute_path(root, path)?;
+    if fs::symlink_metadata(os::os_path(&absolute).join(".git")).is_err() {
+        return Ok(false);
+    }
+    let mut args = git::args(&["--literal-pathspecs", "ls-files", "--stage", "--"]);
+    args.push(os::os_string(encode_path(path)?));
+    Ok(git.run(root, &args, &[0])?.starts_with(b"160000 "))
 }
 
 fn is_behind_link(root: &[u8], path: &PyStr) -> Result<bool> {
@@ -257,7 +274,8 @@ impl PlannedTree {
         call_with_paths(&git, root, &["--literal-pathspecs", "reset", "--quiet", baseline], &others)?;
         // The page reads a new file from the disk, so its id is enough here, and thousands of new files stay fast.
         // Only the diff of a file that became a folder needs what is in the folder,
-        // and Git makes its check of line ends only when it stores a file.
+        // Git makes its check of line ends only when it stores a file, and it reads
+        // attributes in the index by their content.
         let is_strict = !matches!(line(&git.run(root, &git::args(&["config", "core.safecrlf"]), &[0, 1])?).as_str(), "" | "false" | "warn");
         let old: HashSet<&PyStr> = entries.iter().filter(|entry| entry.kind != EntryKind::Untracked).map(|entry| &entry.path).collect();
         let is_new = |entry: &StatusEntry| {

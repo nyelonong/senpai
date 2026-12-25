@@ -351,7 +351,8 @@ they were. `verify` and `consume` remain for range and pull request reviews.
 - **Nothing to store.** When Git would store what the last commit has already, `commit` makes no commit there
   and uses up the approval. `commits` in the result lists only the commits that exist.
 - **A submodule beside its repository.** Name the submodule first. The repository then gets the commit that
-  senpai just made from the approved files of the submodule.
+  senpai just made from the approved files of the submodule. With the repository first, `commit` stops with an
+  error before it commits anything.
 - **An older approval.** An approval of uncommitted changes from senpai 0.7.0 or older needs a new review.
 
 What remains open:
