@@ -1595,6 +1595,7 @@ function diagramFrame({dark = true} = {}) {
   return context;
 }
 const lettersOf = svg => svg.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const namesOf = svg => [...svg.matchAll(/class="node[^"]*"[^>]* data-id="([^"]+)"/g)].map(([, id]) => id);
 const nodeAt = (svg, id) => svg.match(new RegExp(`class="node[^"]*" data-id="${id}"[^>]*translate\\(([-\\d.]+),([-\\d.]+)\\)`)).slice(1).map(Number);
 
 test('each vendored file is the file that PROVENANCE names', () => {
@@ -1616,16 +1617,36 @@ test('a label can name a direction, and a line that cannot be drawn whole is not
     'stateDiagram-v2\n  a --> b: shelf direction LR cup\n  b --> last',
     'classDiagram\n  a --> last : shelf direction LR cup',
     'erDiagram\n  a ||--o{ last : "shelf direction LR cup"',
+    'erDiagram\n  a ||--o{ last : "shelf Direction LR cup DIRECTION TB"',
+    'flowchart TD\n  accTitleBox["shelf direction LR cup"] --> last',
+    'flowchart TD\n  a["shelf\n  direction LR\n  cup"] --> last',
   ]) {
     const text = lettersOf((await drawing(source, 900)).svg);
-    for (const word of ['direction', 'shelf', 'cup', 'last']) assert.ok(text.includes(word), `${word} in ${source}: ${text}`);
+    for (const word of ['direction', 'shelf', 'cup', 'last']) assert.ok(text.toLowerCase().includes(word), `${word} in ${source}: ${text}`);
     assert.ok(!text.includes('#'), text);
   }
   const {svg} = await drawing('flowchart TD\n  subgraph s [Shop]\n    direction LR\n    a --> b\n  end', 900);
   assert.equal(nodeAt(svg, 'a')[1], nodeAt(svg, 'b')[1], 'a real direction still turns its group');
-  for (const source of ['flowchart TD\n  a --> b; direction LR', 'flowchart TD\n  a --> direction\n  TB --> c']) {
-    assert.match((await drawing(source, 900)).reason, /direction LR.*own line/, source);
+  for (const source of [
+    'flowchart TD\n  a --> b; direction LR',
+    'flowchart TD\n  a --> direction\n  TB --> c',
+    'flowchart TD\n  direction LR # left to right\n  a --> b',
+    'stateDiagram-v2\n  state s { direction LR }\n  a --> b',
+    'stateDiagram-v2\n  a --> b; direction LR',
+    'stateDiagram-v2\n  direction TB; x --> y',
+    'stateDiagram-v2\n  DIRECTION TB; x --> y',
+    'erDiagram\n  a ||--o{ b : has direction LR',
+  ]) {
+    assert.match((await drawing(source, 900)).reason ?? 'drawn', /direction LR.*line of its own/, source);
   }
+  for (const end of ['', ';', ' %% left to right', ' # left to right', '#left', '; # left']) {
+    const {svg} = await drawing(`stateDiagram-v2\n  direction LR${end}\n  a --> b`, 900);
+    assert.equal(nodeAt(svg, 'a')[1], nodeAt(svg, 'b')[1], end);
+    assert.deepEqual(namesOf(svg), ['a', 'b'], end);
+  }
+  const {svg: told} = await drawing('---\ntitle: shelf direction LR\n---\nflowchart TD\n  accTitle: cup direction LR\n  accDescr {\n    last direction TB\n  }\n  a --> b', 900);
+  for (const text of ['shelf direction LR', 'cup direction LR', 'last direction TB']) assert.ok(told.includes(text), text);
+  assert.ok(!told.includes('#110;'), 'no code in the text for a screen reader');
   await assert.rejects(drawing('flowchart TD\n  a["direction LR"] --> b[', 900), 'another mistake is not blamed on the direction');
 });
 
@@ -1650,6 +1671,11 @@ test('a box is blue, the group around it is neutral, and bold has no asterisks',
   }
   const {svg} = await diagramFrame().drawing('flowchart LR\n  a["**all** of src/*.ts and lib/*.ts"] --> b["__init__.py"]', 900);
   for (const text of ['src/*.ts', 'lib/*.ts', '__init__.py']) assert.ok(lettersOf(svg).includes(text), text);
+  for (const text of ['f(**kwargs, **opts)', '2**8 and 3**2', 'a ** b ** c', 'f(**a) + g(**b)']) {
+    assert.ok(lettersOf((await diagramFrame().drawing(`flowchart LR\n  a["${text}"] --> b`, 900)).svg).includes(text), text);
+  }
+  const marked = await diagramFrame().drawing('flowchart LR\n  a["**Buy**, then (**pay**)"] --> b', 900);
+  assert.ok(!marked.svg.includes('**'), 'bold beside a comma or in brackets');
 });
 
 test('a hostile diagram gets no script, link, image or remote style into the drawing', async () => {
@@ -1667,13 +1693,18 @@ test('a hostile diagram gets no script, link, image or remote style into the dra
   }
   await assert.rejects(drawing('flowchart LR\n' + '  a --> b\n'.repeat(81), 900, false), /81|80/);
   await assert.rejects(drawing('flowchart LR\n' + '  a --> b\n'.repeat(501), 900, true), /501|500/);
+  for (const [head, line] of [['sequenceDiagram', 'a->>b: x'], ['stateDiagram-v2', 'a --> b'], ['erDiagram', 'a ||--o{ b : x'], ['classDiagram', 'a --> b']]) {
+    assert.ok((await drawing(`${head}\n` + `  ${line}\n`.repeat(100), 900, false)).svg, `100 lines of ${head} in a guide`);
+  }
 });
 
 test('a path is traced step by step over the nodes that Mermaid drew', async () => {
   const frame = diagramFrame();
-  const {svg} = await frame.drawing('flowchart LR\n  pick["Pick a cup of the shop that is still there"] --> pay{Pay}\n  pay -->|no| stop[Ask **again**]\n  pay --> send', 900);
+  const {svg} = await frame.drawing('flowchart LR\n  pick["Pick a cup of the shop that is still there"] --> pay{Pay}\n  pay -->|no| stop[Do **not** save the row]\n  pay --> send', 900);
+  const spansOf = text => [...text.matchAll(/<tspan([^>]*)>([^<]*)<\/tspan>/g)].map(([, attributes, textContent]) =>
+    ({textContent, hasAttribute: name => attributes.includes(` ${name}=`)}));
   const found = pattern => [...svg.matchAll(pattern)].map(([, id, text = '']) => ({id, classes: new Set(),
-    dataset: {id, ast: id}, textContent: lettersOf(text), querySelectorAll: () => text.match(/<tspan x[\s\S]*?(?=<tspan x|$)/g)?.map(line => ({textContent: line.replace(/<[^>]+>/g, '')})) ?? [],
+    dataset: {id, ast: id}, textContent: lettersOf(text), querySelectorAll: query => spansOf(text).filter(span => query === 'tspan' || span.hasAttribute('x')),
     getBoundingClientRect: () => ({left: 0, right: 9}), classList: {toggle(name, on) { on ? this.owner.classes.add(name) : this.owner.classes.delete(name); }}}));
   const nodes = found(/class="node[^"]*" data-id="([^"]+)"[^>]*>([\s\S]*?)<\/g>/g);
   const edges = found(/data-ast="(e:[^"]+)"/g).map(edge => ({dataset: {ast: edge.id.replace('&gt;', '>')}}));
@@ -1687,7 +1718,7 @@ test('a path is traced step by step over the nodes that Mermaid drew', async () 
   assert.equal(frame.parts.status.textContent, '1 / 3 · Pick a cup of the shop that is still there');
   step.run.click();
   step.run.click();
-  assert.equal(frame.parts.status.textContent, '3 / 3 · Ask again');
+  assert.equal(frame.parts.status.textContent, '3 / 3 · Do not save the row');
   assert.deepEqual(nodes.map(({id, classes}) => [id, ...classes]), [['pick', 'trace-visited'], ['pay', 'trace-visited'], ['stop', 'trace-current'], ['send']]);
 });
 
