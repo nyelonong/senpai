@@ -14,6 +14,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_last_use_is_written_once_a_day", the_last_use_is_written_once_a_day),
     ("a_removal_forgets_the_last_use", a_removal_forgets_the_last_use),
     ("a_damaged_list_is_shown_as_damaged", a_damaged_list_is_shown_as_damaged),
+    ("only_the_computer_disconnects_a_phone", only_the_computer_disconnects_a_phone),
+    ("a_disconnect_does_what_the_command_does", a_disconnect_does_what_the_command_does),
+    ("a_disconnect_that_failed_changes_nothing", a_disconnect_that_failed_changes_nothing),
 ];
 
 const POCKET: &str = "100.64.0.7";
@@ -37,6 +40,12 @@ fn network(phones: &Phones) {
 fn open_from(phones: &Phones, cookie: &str, ip: &str, agent: &str) {
     let headers = [("Host", phones.host.as_str()), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", cookie), ("X-Forwarded-For", ip), ("User-Agent", agent)];
     assert_eq!(phones.call_as(&headers, "GET", "/api/works", "").status, 200);
+}
+
+fn start_again(phones: &mut Phones) -> String {
+    phones.service.start();
+    assert_eq!(phones.service.get("/", None).status, 200);
+    phones.service.sign_in()
 }
 
 fn listed(phones: &Phones, key: &str) -> Value {
@@ -148,8 +157,7 @@ fn a_tailscale_that_does_not_answer_stops_nothing() {
     let mut problem_with = |prepare: &dyn Fn(&Phones)| {
         prepare(&phones);
         phones.service.stop();
-        phones.service.start();
-        let key = phones.service.sign_in();
+        let key = start_again(&mut phones);
         let list = listed(&phones, &key);
         assert_eq!(list["phones"][0]["name"], json!("pocket"), "{list}");
         list["problem"].as_str().expect("a problem").to_string()
@@ -184,8 +192,7 @@ fn the_last_use_is_written_once_a_day() {
     let time = saved["phones"][0]["seen"].as_i64().unwrap();
     saved["phones"][0]["seen"] = json!(time - 2 * 86_400);
     write(&seen, &saved.to_string());
-    phones.service.start();
-    let key = phones.service.sign_in();
+    let key = start_again(&mut phones);
     let phone = listed(&phones, &key)["phones"][0].clone();
     assert_eq!(phone["used"], json!({"day": time - 2 * 86_400}), "after a restart only the day is known");
     assert_eq!(phone["device"]["model"], json!("iPhone 15 Plus"));
@@ -197,8 +204,7 @@ fn the_last_use_is_written_once_a_day() {
     for damaged in ["", "[]", "{\"phones\": [5, {\"key\": 1}]}"] {
         phones.service.stop();
         write(&seen, damaged);
-        phones.service.start();
-        let key = phones.service.sign_in();
+        let key = start_again(&mut phones);
         assert_eq!(listed(&phones, &key)["phones"][0]["used"], json!(null), "{damaged}");
         assert_eq!(phones.get(&cookie, "/api/works").status, 200, "it gives and takes no access");
     }
@@ -226,4 +232,112 @@ fn a_damaged_list_is_shown_as_damaged() {
     assert_eq!(phones.service.get("/api/works", Some(&key)).json()["phones"], json!({"damaged": true}));
     let answer = phones.service.get("/api/phones", Some(&key));
     assert!(answer.status == 500 && answer.text().contains("senpai phone remove --all"), "{}", answer.text());
+}
+
+const REMOVE: &str = "/api/phones/remove";
+
+fn disconnect(phones: &Phones, key: Option<&str>, name: &str) -> Response {
+    phones.service.call("POST", &phones.service.host(), REMOVE, key, &[], &json!({"name": name}).to_string())
+}
+
+fn only_the_computer_disconnects_a_phone() {
+    let phones = Phones::new();
+    let pocket = FaceId::add(&phones, "pocket", 7);
+    let tablet = phones.add("tablet");
+    let key = phones.service.sign_in();
+    let before = read(&phones.list());
+    let body = json!({"name": "tablet"}).to_string();
+    let desk = &phones.service.desk;
+    write(&desk.tmp.path().join("cups.html"), "<p>cups</p>");
+    desk.ok(&["task", "add", "Cups"]);
+    desk.ok(&["task", "attach", "1", "cups.html"]);
+    let file_token = |answer: Response| answer.json()["files"][0]["url"].as_str().unwrap().split('/').nth(1).unwrap().to_string();
+    let of_computer = file_token(phones.service.get("/api/works/build-with-ai/1", Some(&key)));
+    let of_phone = file_token(phones.get(&tablet, "/api/works/build-with-ai/1"));
+    let inbox = desk.ok(&["inbox", "--json"])["inbox"].as_str().unwrap().to_string();
+    let token = split_url(&inbox).1;
+    let (host, port) = (phones.service.host(), phones.service.port());
+    let send = |method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)]| phones.service.call(method, host, path, key, more, &body).status;
+
+    assert_eq!(pocket.act(&phones, REMOVE, &body).status, 403, "a phone with Face ID");
+    assert_eq!(phones.call(&tablet, "POST", REMOVE, &body).status, 403, "a phone that only looks");
+    assert_eq!(phones.call("", "POST", REMOVE, &body).status, 401);
+    let with_key = [("Host", HOST), ("Tailscale-User-Login", "ada@example.com"), ("Cookie", tablet.as_str()), ("X-Senpai-Key", key.as_str())];
+    assert_eq!(phones.call_as(&with_key, "POST", REMOVE, &body).status, 403, "the key does not count at the door for phones");
+    for file_token in [&of_computer, &of_phone] {
+        assert_eq!(phones.call(&tablet, "POST", &format!("/{file_token}{REMOVE}"), &body).status, 403);
+        assert_ne!(send("POST", &host, &format!("/{file_token}{REMOVE}"), None, &[]), 204);
+        assert_eq!(send("POST", &host, REMOVE, Some(file_token), &[]), 401);
+    }
+    let other_origin = [("Origin", "http://shop.localhost:3000"), ("Cookie", tablet.as_str())];
+    assert_eq!(send("POST", &host, REMOVE, None, &other_origin), 401);
+    assert_eq!(phones.service.call("OPTIONS", &host, REMOVE, None, &[("Origin", "http://shop.localhost:3000"), ("Access-Control-Request-Headers", "x-senpai-key")], "").header("Access-Control-Allow-Origin"), None);
+    assert_eq!(send("POST", &format!("shop.localhost:{port}"), REMOVE, Some(&key), &[]), 404);
+    assert_eq!(send("POST", &format!("127.0.0.1:{port}"), REMOVE, Some(&key), &[]), 404);
+    assert_eq!(send("POST", &format!("127.0.0.1:{port}"), &format!("{token}api/phones/remove"), Some(&key), &[]), 404, "nor the address with a token");
+    assert_ne!(send("GET", &host, REMOVE, Some(&key), &[]), 204);
+    for bad in ["", "[]", "{}", "{\"name\": 5}"] {
+        assert_eq!(phones.service.call("POST", &host, REMOVE, Some(&key), &[], bad).status, 400, "{bad}");
+    }
+    assert_eq!(read(&phones.list()), before);
+    assert_eq!(send("POST", &host, REMOVE, Some(&key), &[]), 204);
+}
+
+fn a_disconnect_does_what_the_command_does() {
+    let phones = Phones::new();
+    network(&phones);
+    let lost = FaceId::add(&phones, "lost", 7);
+    let kept = phones.add("kept");
+    open_from(&phones, &lost.cookie, POCKET, IPHONE);
+    open_from(&phones, &kept, TABLET, ANDROID);
+    let key = phones.service.sign_in();
+    let seen = phones.list().with_file_name("phones-seen");
+    let (list_before, seen_before) = (read(&phones.list()), read(&seen));
+    let calls_before = read(&phones.tailscale.0.join("calls"));
+
+    assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
+    let after_command = (read(&phones.list()), read(&seen));
+    write(&phones.list(), &list_before);
+    write(&seen, &seen_before);
+    assert_eq!(phones.get(&lost.cookie, "/api/works").status, 200);
+    let answer = disconnect(&phones, Some(&key), "lost");
+    assert_eq!(answer.status, 204, "{}", answer.text());
+    assert_eq!((read(&phones.list()), read(&seen)), after_command);
+    assert_eq!(read(&phones.tailscale.0.join("calls")), calls_before, "the page of the other phones stays shared");
+
+    assert_eq!(phones.get(&lost.cookie, "/api/works").status, 401, "at once");
+    assert_eq!(phones.call(&lost.cookie, "POST", "/phone/challenge", "").status, 401);
+    assert_eq!(phones.get(&kept, "/api/works").status, 200);
+    let list = listed(&phones, &key);
+    assert_eq!((list["phones"].as_array().unwrap().len(), &list["phones"][0]["name"]), (1, &json!("kept")));
+    assert_eq!(disconnect(&phones, Some(&key), "kept").status, 204);
+    let list = listed(&phones, &key);
+    assert_eq!((&list["phones"], &list["set_up"]), (&json!([]), &json!(true)));
+    phones.add("lost");
+}
+
+fn a_disconnect_that_failed_changes_nothing() {
+    let phones = Phones::new();
+    let cookie = phones.add("pocket");
+    let key = phones.service.sign_in();
+    let unknown = disconnect(&phones, Some(&key), "tablet");
+    assert!(unknown.status == 500 && unknown.text().contains("no phone has the name tablet"), "{}", unknown.text());
+
+    let lock = std::fs::File::create(phones.list().with_extension("lock")).unwrap();
+    // SAFETY: flock on a descriptor that `lock` owns.
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0);
+    std::thread::scope(|scope| {
+        let busy = scope.spawn(|| disconnect(&phones, Some(&key), "pocket"));
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        assert_eq!(phones.service.get("/api/works", Some(&key)).status, 200);
+        assert_eq!(listed(&phones, &key)["phones"][0]["name"], json!("pocket"));
+        assert!(started.elapsed() < Duration::from_secs(2), "the page does not wait for it");
+        let busy = busy.join().unwrap();
+        assert!(busy.status == 500 && busy.text().contains("try again"), "{}", busy.text());
+    });
+    drop(lock);
+    assert_eq!(phones.get(&cookie, "/api/works").status, 200, "the page says that it failed, and it did");
+    assert_eq!(disconnect(&phones, Some(&key), "pocket").status, 204);
+    assert_eq!(phones.get(&cookie, "/api/works").status, 401);
 }

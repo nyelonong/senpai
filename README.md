@@ -202,8 +202,8 @@ senpai phone remove phone
   still compares the diff with the one that you saw, as it does for each approval.
 - Face ID can be turned on only right after the code. For a phone that can only look, run
   `senpai phone remove NAME`, then add it again. `senpai phone list` shows which phones can decide.
-- Each phone has a key of its own. `senpai phone remove NAME` ends it at once, and
-  `senpai phone remove --all` also takes the setup back.
+- Each phone has a key of its own. `senpai phone remove NAME`, or **Disconnect** under **Phones** on
+  the page of the computer, ends it at once. `senpai phone remove --all` also takes the setup back.
 - The computer must be awake.
 - Only the system holds the port for phones, which is the port of the address plus one. When
   senpai cannot be sure of that, it signs every phone out. It cannot notice a program of this

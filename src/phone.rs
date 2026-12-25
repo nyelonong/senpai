@@ -564,7 +564,7 @@ fn list_phones() -> Result<()> {
     Ok(())
 }
 
-fn remove_phone(name: &str) -> Result<()> {
+pub(crate) fn remove(name: &str) -> Result<()> {
     let home = inbox::home()?;
     if !is_set_up(&home) {
         return Err(other("no phone is added"));
@@ -580,7 +580,7 @@ fn remove_phone(name: &str) -> Result<()> {
         list.write(&home)
     })?;
     phone_page::forget_removed(&home);
-    list_phones()
+    Ok(())
 }
 
 /// Any program can take the port of the door once `rest` frees it, so Tailscale
@@ -643,7 +643,7 @@ pub fn main(argv: &[PyStr]) -> i32 {
         ["add", name, "--port", port] if is_name(name) => port_from(port).and_then(|port| add_phone(name, Some(port))),
         ["list"] => list_phones(),
         ["remove", "--all"] => remove_all(),
-        ["remove", name] if is_name(name) => remove_phone(name),
+        ["remove", name] if is_name(name) => remove(name).and_then(|()| list_phones()),
         _ => {
             eprintln!("{USAGE}senpai phone: error: unrecognized arguments");
             return crate::EXIT_ERROR;

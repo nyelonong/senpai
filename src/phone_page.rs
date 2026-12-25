@@ -99,6 +99,15 @@ pub(crate) fn summary() -> Option<Object> {
     }
 }
 
+pub(crate) fn serve_remove(request: tiny_http::Request, body: &[u8]) {
+    let sent = std::str::from_utf8(body).ok().and_then(|sent| json::loads_str(sent).ok());
+    let Some(name) = sent.as_ref().and_then(|sent| text(sent, "name")) else { return html::fail(request, 400, "give the name of a phone") };
+    match phone::remove(&name) {
+        Ok(()) => html::respond(request, 204, Vec::new(), ""),
+        Err(error) => html::fail(request, 500, &error.message()),
+    }
+}
+
 impl Visits {
     pub(crate) fn load(home: &Path) -> Arc<Self> {
         Arc::new(Self { visits: Mutex::new(load(home)), look: Mutex::new(Look { asked: None, network: Network::Unknown }) })

@@ -1628,7 +1628,7 @@ fn below_address<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
-fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Request, parts: &[&str]) {
+fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::Request, parts: &[&str]) {
     if let ["sign-in", code] = parts {
         if request.method() != &tiny_http::Method::Post {
             return address::serve_sign_in_page(request);
@@ -1645,6 +1645,10 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Requ
     let parts = below_address(parts);
     match (request.method(), parts) {
         (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list(request, None),
+        (tiny_http::Method::Post, ["api", "phones", "remove"]) => match read_answer(&mut request) {
+            Ok(body) => phone_page::serve_remove(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
         _ => serve_pages(service, request, parts, "/", Visitor::Computer),
     }
 }

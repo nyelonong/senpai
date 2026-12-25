@@ -711,7 +711,12 @@ Tailscale.
 #### The phones that have access
 
 **Phones** on the page shows each phone, what it can do, when it was added and when it was last used. A
-phone that was added in the last 24 hours is **New**. A phone sees the same list.
+phone that was added in the last 24 hours is **New**. A phone sees the same list, but cannot change it.
+
+**Disconnect** asks first, then does the same as `senpai phone remove NAME`: the next request of that
+phone is refused. Only a browser that is signed in at the fixed address can do it. A page that is open
+on the phone empties within a few seconds. To come back, the phone needs a new code from
+`senpai phone add`.
 
 | What it shows | Where it comes from |
 | --- | --- |
@@ -719,7 +724,7 @@ phone that was added in the last 24 hours is **New**. A phone sees the same list
 | Name of the device, iOS or Android, account | `tailscale status --json`, for the address that Tailscale gives with each request |
 | Model | The name of the device in Tailscale, such as `iphone-15-plus`. Tailscale has no other field for it, so the model is not known when the name does not hold it, and wrong when somebody changed the name |
 
-- This is only to look at. No access depends on it.
+- The device and the last use are only to look at. No access depends on them.
 - The page runs `tailscale status --json` only while somebody looks at **Phones**, at most every 30
   seconds, and ends it after 5 seconds. When Tailscale does not answer, the list still opens.
 - The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
