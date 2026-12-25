@@ -33,6 +33,7 @@ senpai task add "Pay by card" --work shop-checkout                              
 senpai task set 1 --work shop-checkout --status doing --next "Validate the card number"
 senpai task sketch 1 sketch.md --work shop-checkout        # - reads stdin
 senpai task attach 1 after.png --work shop-checkout        # a mockup or proof
+senpai task wait 1 --work shop-checkout                    # blocks until the user answers a task that waits for `me`
 senpai task list --work shop-checkout
 senpai work log "Tested with the sandbox bank" --work shop-checkout
 ```

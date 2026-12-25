@@ -225,18 +225,46 @@ pub fn unix_seconds() -> u64 {
 }
 
 pub fn local_day(seconds: u64) -> (i32, i32) {
-    // SAFETY: `tm` holds only numbers and a pointer, so zeros are a valid one,
-    // and localtime_r writes nothing outside it.
-    let day = unsafe {
-        let mut day: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&(seconds as libc::time_t), &mut day);
-        day
-    };
+    let day = local_time(seconds);
     (day.tm_year, day.tm_yday)
 }
 
+fn local_time(seconds: u64) -> libc::tm {
+    // SAFETY: `tm` holds only numbers and a pointer, so zeros are a valid one,
+    // and localtime_r writes nothing outside it.
+    unsafe {
+        let mut time: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(seconds as libc::time_t), &mut time);
+        time
+    }
+}
+
+pub fn local_minute(seconds: u64) -> String {
+    let time = local_time(seconds);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", time.tm_year + 1900, time.tm_mon + 1, time.tm_mday, time.tm_hour, time.tm_min)
+}
+
+/// Reads the text of `local_minute`. None for a minute that the clock here never shows.
+pub fn parse_local_minute(text: &str) -> Option<u64> {
+    let mut numbers = text.split(['-', ' ', ':']).map(|part| part.parse::<libc::c_int>().ok());
+    let mut next = || numbers.next().flatten();
+    let (year, month, day, hour, minute) = (next()?, next()?, next()?, next()?, next()?);
+    // SAFETY: as in `local_time`; mktime reads and changes only the struct.
+    let seconds = unsafe {
+        let mut time: libc::tm = std::mem::zeroed();
+        (time.tm_year, time.tm_mon, time.tm_mday) = (year.checked_sub(1900)?, month.checked_sub(1)?, day);
+        (time.tm_hour, time.tm_min, time.tm_isdst) = (hour, minute, -1);
+        libc::mktime(&mut time)
+    };
+    u64::try_from(seconds).ok().filter(|seconds| local_minute(*seconds) == text)
+}
+
 pub fn utc_timestamp() -> String {
-    let seconds = unix_seconds() as i64;
+    utc_text(unix_seconds())
+}
+
+pub fn utc_text(seconds: u64) -> String {
+    let seconds = seconds as i64;
     let days = seconds.div_euclid(86_400);
     let rem = seconds.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);

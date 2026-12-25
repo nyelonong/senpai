@@ -1715,6 +1715,10 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             Ok(body) => work_page::serve_stop(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
+        (tiny_http::Method::Post, ["api", "task-answer"]) => match read_answer(&mut request) {
+            Ok(body) => work_page::serve_task_answer(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
         (tiny_http::Method::Post, ["api", "answer"]) => {
             match read_answer(&mut request) {
                 Ok(body) => settle_answer(service, request, &body, visitor),
