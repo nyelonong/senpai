@@ -15,6 +15,7 @@ const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_TEXT_BYTES: u64 = 1 << 20;
+const UNKNOWN_KIND: &str = "application/octet-stream";
 /// Agents write these files. The sandbox gives each an origin of its own, and
 /// without `connect-src` a script in it cannot use `fetch`.
 const FILE_POLICY: &str = "default-src 'none'; sandbox allow-scripts; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'";
@@ -202,8 +203,9 @@ fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
         .into_iter()
         .map(|name| {
             let url = format!("/{file_token}/{}/{id}/{}", work.id, percent_encode(&name));
-            let image = content_type(&name).starts_with("image/");
-            Value::Object(Object::new().with("name", name).with("url", url).with("image", image))
+            let kind = content_type(&name);
+            let shown = kind != UNKNOWN_KIND;
+            Value::Object(Object::new().with("name", name).with("url", url).with("image", kind.starts_with("image/")).with("shown", shown))
         })
         .collect::<Vec<_>>();
     let mut value = task_value(&work, id, &work.task(id)?)?;
@@ -319,7 +321,7 @@ fn content_type(name: &str) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "md" | "txt" | "log" | "json" | "jsonl" | "csv" | "yaml" | "yml" | "diff" | "patch" | "sql" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
+        _ => UNKNOWN_KIND,
     }
 }
 

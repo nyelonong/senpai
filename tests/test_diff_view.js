@@ -1827,16 +1827,17 @@ test('the phones have a place of their own only when phones are set up', () => {
   assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
 });
 
-function listPage() {
+function listPage(PHONE = false) {
   const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
     append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
     setAttribute(name, value) { this.attributes[name] = value; }});
-  const context = vm.createContext({BASE: '/', PHONE: false, LOGOS: {}, Date, location: {hash: '#shop/1'},
+  const context = vm.createContext({BASE: '/', PHONE, LOGOS: {}, Date, location: {hash: '#shop/1'},
     document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
   vm.runInContext(pageOf('rail.js') + part('const GROUPS = [', 'const questions = new Map')
     + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
+    + part('function outside(', 'const LOGO_OF') + part('function otherFileView(', 'function toast(') + part('const isMarkdown = ', 'const isStale') + part('const pageOfFile = ', '// Notes can start')
     + part('function filesCard(', 'const route = ') + 'const route = () => pageRoute(location.hash);', context);
   return context;
 }
@@ -1881,6 +1882,22 @@ test('the goal of a work opens from its title, and a work without tasks has no g
   const empty = page.workList({id: 'new', title: 'New shop', state: 'active', over: false, tasks: []}, []);
   assert.deepEqual([titlesIn(empty), foldsIn(empty), all(empty, node => node.className === 'about').length], [[], [], 0]);
   assert.match(textOf(empty[1]), /New shop0 of 0 done/);
+});
+
+test('a file on a phone opens inside senpai, where the lock covers it', () => {
+  const files = [{name: 'look.html', url: '/f/look.html', image: false, shown: true}, {name: 'after.png', url: '/f/after.png', image: true, shown: true},
+    {name: 'cups.zip', url: '/f/cups.zip', image: false, shown: false}, {name: 'plan.md', url: '/f/plan.md', image: false, shown: true}];
+  const task = {id: 1, name: 'Look', work: {id: 'shop', title: 'Shop'}, files};
+  const linksOf = page => all([page.filesCard(task)], node => node.tag === 'a').map(node => [node.href, node.target]);
+  const phone = listPage(true);
+  assert.deepEqual(plain(linksOf(phone)), ['look.html', 'cups.zip', 'plan.md', 'after.png'].map(name => ['#shop/1/' + name, null]));
+  assert.deepEqual(plain(linksOf(listPage())), [['/f/look.html', '_blank'], ['/f/cups.zip', '_blank'], ['#shop/1/plan.md', null], ['/f/after.png', '_blank']]);
+  const shown = name => plain(all(phone.otherFileView(task, name), node => ['iframe', 'img', 'a'].includes(node.tag)).map(node => [node.tag, node.src || node.href, node.attributes.sandbox]));
+  const links = [['a', '#shop/1', null], ['a', '#shop/1', null]];
+  assert.deepEqual(shown('look.html'), [...links, ['iframe', '/f/look.html', 'allow-scripts']]);
+  assert.deepEqual(shown('after.png'), [...links, ['img', '/f/after.png', null]]);
+  assert.deepEqual(shown('cups.zip'), links);
+  assert.match(textOf(phone.otherFileView(task, 'cups.zip')[1]), /on your computer/);
 });
 
 test('for you is one line for each task, and agents that need nobody are folded', () => {
