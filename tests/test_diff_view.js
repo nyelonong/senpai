@@ -3082,8 +3082,11 @@ test('a document that is open again asks again for the links that it did not get
   const first = await read(null);
   assert.equal(first.isStopped, true, 'the text still shows');
   await assert.rejects(read(first), /no answer/);
-  context.ask = async () => ({status: 500, body: '{}'});
+  let asks = 0, isOld = false;
+  Object.assign(context, {isStale: () => isOld, ask: async () => { asks++; return {status: 500, body: '{}'}; }});
   assert.equal(await read(first), first, 'an answer without links changes nothing');
+  assert.equal((await read(first), asks), 1, 'an error is not asked again at each refresh');
+  isOld = true;
   let reply;
   context.ask = async path => { await new Promise(go => { reply = go; }); return ask(path); };
   const slow = [read(first), read(first)];
@@ -3131,7 +3134,7 @@ test('only an SVG that is known to be cheap is drawn', () => {
     'gradients': '<linearGradient id="a" href="#b"/><linearGradient id="b"><stop/></linearGradient><g id="cup"><path fill="url(#a)"/></g><use href="#cup"/>',
     'arrows and a clip': marker + clip + '<g clip-path="url(#c)"><path marker-end="url(#m)"/><path style="marker-start:url(&#x22;#m&#x22;)"/></g>',
     'a plain style sheet': '<style>*{stroke-linejoin: round; stroke-linecap: butt} .a, .b-2{fill:#123}</style><path class="a"/>',
-    'a photo': '<image href="data:image/png;base64,AA"/>',
+    'the look of other tools': '<svg version="1.1" contentStyleType="text/css" style="width:9px;height:9px;background:#FFF;enable-background:new 0 0 9 9;"><text font-family="Times,serif" style="font: 10px &#x27;Cups&#x27;, sans-serif; text-anchor: start"/></svg>',
     'dashes': '<path stroke-dasharray="5, 2" d="M0 0C600 0 0 400 600 300"/>'.repeat(2000),
     'the notes of an editor': '<g data-cell="url(#x" aria-label="var(--a)" content="&#x3c;graph\\"><path/></g>',
   })) assert.equal(isPlain(svg), true, name);
@@ -3151,12 +3154,14 @@ test('only an SVG that is known to be cheap is drawn', () => {
     'a variable': '<g style="--a: red"/>', 'its use': '<g fill="var(--a)"/>', 'an inherited clip': '<g style="clip-path:inherit"/>',
     'arrows on each point': marker + '<path marker-mid="url(#m)"/>', 'the same in a style': marker + '<path style="marker:url(#m)"/>',
     'an address in a style sheet': '<style>rect{fill:url(#p)}</style>', 'another style sheet': '<style>@import "data:text/css,a"</style>', 'rules in rules': '<style>g{& &{fill:red}}</style>', 'a style sheet in parts': '<style>a{}<x/></style>',
-    'an SVG inside': '<image href="data:image/svg+xml;base64,AA"/>', 'a photo outside': '<image href="https://shop.example/a.png"/>',
+    'an SVG inside': '<image href="data:image/svg+xml;base64,AA"/>', 'a photo': '<image href="data:image/png;base64,AA"/>',
+    'many names for a style': '<style>.a{fill:red}</style><rect class="' + 'a '.repeat(200) + '"/>', 'a long list of fonts': '<g font-family="' + 'Cups,'.repeat(100) + '"/>', 'shadows': '<g style="text-shadow:1px 1px red"/>', 'all styles at once': '<style>*{all:initial}</style>', 'an attribute that is not known': '<g filter="url(#f)"/>', 'a blend': '<g style="mix-blend-mode:hue"/>', 'a style that is not known': '<g style="will-change:transform"/>',
     'copies of many shapes': '<g id="cup">' + '<path/>'.repeat(400) + '</g>' + '<use href="#cup"/>'.repeat(700),
     'copies of a long line': '<path id="cup" d="' + 'M9 9'.repeat(5000) + '"/>' + '<use href="#cup"/>'.repeat(300),
     'copies of a long text': '<text id="cup">' + 'cup '.repeat(5000) + '</text>' + '<use href="#cup"/>'.repeat(300),
+    'more shapes than a page can draw': '<rect/>'.repeat(10001),
     'long gradients': stops(2000) + '<rect fill="url(#g)"/>'.repeat(6000),
-    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
+    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'many tiny dashes': ('<path stroke-dasharray="' + '.001 '.repeat(39) + '" d="M0 0H600"/>').repeat(300), 'dashes as wide as a letter': '<path font-size=".001" stroke-dasharray="1em"/>', 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
     'many rules': '<style>' + '*{fill:red}'.repeat(5000) + '</style>' + '<path/>'.repeat(5000),
   })) assert.equal(isPlain(svg), false, name);
 });
@@ -3166,7 +3171,7 @@ test('the link back names what Back opens', () => {
   const entries = [{hash: '#/documents/n/cups.md', state: null}], app = {title: 'Paper cups', back: null};
   const current = () => entries.at(-1);
   Object.assign(context, {
-    link: (className, href, text) => ({children: [text], addEventListener() {}}), route: () => pageRoute(current().hash), detail: {scrollTop: 0}, stopScrollingBack() {}, dispatchEvent() {}, HashChangeEvent: class {},
+    link: (className, href, text) => ({children: [text], addEventListener() {}}), shown: {key: '#/documents'}, route: () => pageRoute(current().hash), detail: {scrollTop: 0}, stopScrollingBack() {}, dispatchEvent() {}, HashChangeEvent: class {},
     app: {querySelector: query => query === 'h1' ? {textContent: app.title} : query === '.back' ? {replaceWith: node => { app.back = node.children[0]; }} : null},
     history: {get state() { return current().state; }, pushState: (state, _, hash) => entries.push({hash, state}), replaceState: state => { current().state = state; }},
   });
@@ -3198,6 +3203,20 @@ test('the link back names what Back opens', () => {
   entries.length -= 2;
   context.listeners.popstate();
   assert.equal(app.back, '‹ Paper cups', 'two steps back can lead to the same address');
+
+  Object.assign(context.detail, {scrollTop: 500});
+  context.listeners.scroll({target: context.detail});
+  entries.push({hash: '#/running', state: null});
+  context.listeners.hashchange();
+  context.detail.scrollTop = 0;
+  context.listeners.scroll({target: context.detail});
+  click('#/documents/n/milk.md');
+  assert.equal(show('Milk'), '‹ Documents', 'a page that is not a document has no title here');
+  entries.length -= 2;
+  app.title = 'Running';
+  context.listeners.popstate();
+  show('Paper cups');
+  assert.equal(context.detail.scrollTop, 500, 'another page does not move a document');
 });
 
 test('the address of a document can name a heading', () => {

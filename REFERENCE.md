@@ -687,9 +687,9 @@ folders:
   10 MB. `![[cup.png|300]]` makes it 300 pixels wide. An image loads when you scroll near it. One from the
   internet is not loaded: you see its address as a link. When the connection fails, the
   image says **(not loaded)** and has a **Try again** button. An SVG can
-  freeze the page, so only a simple one shows: shapes, text, gradients, arrows, clips, photos and parts
-  drawn again. One with a filter, mask, pattern, animation, web page (as Mermaid and draw.io write it)
-  or a style sheet with addresses says **(too complex to show)**, and so does a very large one.
+  freeze the page, so only a simple one shows: up to 10,000 shapes, texts, gradients, arrows, clips and
+  parts drawn again, as Graphviz, Matplotlib and PlantUML write them. One with a filter, mask, pattern,
+  photo, animation or web page (Mermaid and draw.io write one) says **(too complex to show)**.
 - The text of a document shows before a slow answer about its links. senpai looks up 2,000 links in
   one document, and each one after that says **(too many links)**.
 - **Jump to** also searches the documents, from 2 characters, when you pause. A document must have

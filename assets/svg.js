@@ -2,14 +2,22 @@
 // a list of bad ones can hold. So only what is known to be cheap is drawn.
 const SVG = "image/svg+xml";
 const SVG_SPACE = "http://www.w3.org/2000/svg";
-const SVG_PARTS = new Set("svg g a defs symbol use title desc path rect circle ellipse line polyline polygon text tspan image linearGradient radialGradient stop marker clipPath style".split(" "));
+const words = text => new Set(text.trim().split(/\s+/));
+const SVG_PARTS = words("svg g a defs symbol use title desc path rect circle ellipse line polyline polygon text tspan linearGradient radialGradient stop marker clipPath style");
+const SVG_LISTS = words("d points x y dx dy rotate");
+const SVG_ATTRIBUTES = words(`href class id style type media version width height viewBox preserveAspectRatio transform x1 x2 y1 y2 cx cy r rx ry fx fy fr
+  gradientUnits gradientTransform spreadMethod offset markerWidth markerHeight markerUnits orient refX refY clipPathUnits textLength lengthAdjust baseProfile zoomAndPan contentStyleType contentScriptType`);
+const CSS_PROPERTIES = words(`fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-dasharray stroke-dashoffset
+  opacity color display visibility overflow clip-path clip-rule marker-start marker-end stop-color stop-opacity paint-order shape-rendering text-rendering
+  color-interpolation font font-family font-size font-style font-weight font-variant font-stretch text-anchor text-align text-decoration dominant-baseline alignment-baseline
+  letter-spacing word-spacing line-height white-space width height background background-color enable-background`);
 const CSS_FUNCTIONS = /^(rgba?|hsla?|matrix|translate|scale|rotate|skew[xy]|url)$/i;
 const PLAIN_SHEET = /^(?:\s*[\w.#*-]+(?:\s*,\s*[\w.#*-]+)*\s*\{[^{}()@\\]*\})*\s*$/;
-const NOT_DRAWN = /^(id|class|role|content|xmlns|on.*|data-.*|aria-.*)$/;
-const PHOTO = /^data:image\/(png|jpeg|gif|webp);base64,/;
-// Measured in Chrome: each of these limits is about one second of work.
+const NOT_DRAWN = /^(role|focusable|tabindex|content|xmlns|on.*|data-.*|aria-.*)$/;
+const MAX_VALUE = 200;
+// Measured in Chrome: each of these limits is at most a few seconds of work.
+const MAX_ELEMENTS = 10000;
 const MAX_LETTERS = 5e6;
-const MAX_ELEMENTS = 250000;
 const MAX_GRADIENT_WORK = 2e8;
 const MAX_DASH_WORK = 6e8;
 const MAX_RULE_WORK = 2e7;
@@ -18,16 +26,24 @@ function readSvg(text) {
   if (text.split("<").length > 2 * MAX_ELEMENTS) return {why: "too complex to show"};
   const drawing = new DOMParser().parseFromString(text, SVG), root = drawing.documentElement;
   if (drawing.querySelector("parsererror")) return {why: "cannot be shown"};
-  // Editors keep their own notes here, and none of them is drawn.
-  for (const element of root.querySelectorAll("*")) if (element.namespaceURI !== SVG_SPACE || element.localName === "metadata") element.remove();
+  removeNotes(root);
   if (root.namespaceURI !== SVG_SPACE || !isPlainSvg([root, ...root.querySelectorAll("*")])) return {why: "too complex to show"};
   // The file can name an encoding or a style sheet before its first element.
   return {blob: new Blob([new XMLSerializer().serializeToString(root)], {type: SVG})};
 }
 
-function namesIn(css) {
-  if (/\\|--|\/\*|inherit|vector-effect|marker(-mid)?\s*:/i.test(css)) return null;
-  const names = [], parts = css.split("(");
+// Editors keep notes of their own in a drawing, and nothing of them is drawn.
+function removeNotes(root) {
+  for (const element of root.querySelectorAll("*")) if (element.namespaceURI !== SVG_SPACE || element.localName === "metadata") element.remove();
+  for (const element of [root, ...root.querySelectorAll("*")]) {
+    const isNote = ({localName, namespaceURI}) => NOT_DRAWN.test(localName) || namespaceURI && localName !== "href";
+    for (const attribute of [...element.attributes].filter(isNote)) element.removeAttributeNode(attribute);
+  }
+}
+
+function namesIn(value) {
+  if (/\\|--|\/\*|inherit/i.test(value)) return null;
+  const names = [], parts = value.split("(");
   for (let i = 1; i < parts.length; i++) {
     const [called] = parts[i - 1].slice(-12).match(/[\w-]*$/);
     if (!CSS_FUNCTIONS.test(called)) return null;
@@ -39,31 +55,46 @@ function namesIn(css) {
   return names;
 }
 
-function namesOfParts({localName: kind, attributes, parentNode, textContent}) {
-  if (!SVG_PARTS.has(kind) || parentNode?.localName === "style") return null;
-  if (kind === "style" && (!PLAIN_SHEET.test(textContent) || !namesIn(textContent))) return null;
+function stylesIn(css) {
+  const pairs = css.split(";").filter(pair => pair.trim()).map(pair => pair.split(":"));
+  return pairs.map(([name, ...value]) => ({name: name.trim().toLowerCase(), value: value.join(":")}));
+}
+
+const isPlainStyle = ({name, value}) => CSS_PROPERTIES.has(name) && value.length <= MAX_VALUE && (name !== "stroke-dasharray" || /^(\s*none\s*|[\d.,\spx]+)$/.test(value));
+
+// Each value of an element, or null when one is not on the lists.
+function stylesOf({localName: kind, attributes, textContent}) {
+  const styles = kind === "style" ? [...textContent.matchAll(/\{([^}]*)\}/g)].flatMap(([, rule]) => stylesIn(rule)) : [];
+  for (const {localName: name, value} of attributes) {
+    if (NOT_DRAWN.test(name) || SVG_LISTS.has(name)) continue;
+    if (name === "style") styles.push(...stylesIn(value));
+    else if (CSS_PROPERTIES.has(name)) styles.push({name, value});
+    else if (!SVG_ATTRIBUTES.has(name) || value.length > MAX_VALUE && name !== "href") return null;
+  }
+  return styles.every(isPlainStyle) ? styles : null;
+}
+
+function namesOfParts(element) {
+  const {localName: kind, attributes, parentNode, textContent} = element, styles = stylesOf(element);
+  if (!styles || !SVG_PARTS.has(kind) || parentNode?.localName === "style" || kind === "style" && !PLAIN_SHEET.test(textContent)) return null;
   const names = [];
-  for (const {localName: attribute, value} of attributes) {
-    if (NOT_DRAWN.test(attribute) || kind === "a" && attribute === "href") continue;
-    if (/^(marker|marker-mid|vector-effect)$/.test(attribute)) return null;
-    if (attribute !== "href") {
-      const found = namesIn(value);
-      if (!found) return null;
-      names.push(...found);
-    } else if (kind === "image") {
-      if (!PHOTO.test(value)) return null;
-    } else {
-      if (!/^#[\w.:-]+$/.test(value)) return null;
-      names.push(value.slice(1));
-    }
+  for (const {value} of [...styles, ...[...attributes].filter(({localName}) => /transform$/i.test(localName))]) {
+    const found = namesIn(value);
+    if (!found) return null;
+    names.push(...found);
+  }
+  for (const {localName, value} of attributes) {
+    if (localName !== "href" || kind === "a") continue;
+    if (!/^#[\w.:-]+$/.test(value)) return null;
+    names.push(value.slice(1));
   }
   return names;
 }
 
-function lettersOfElement({localName: kind, attributes, childNodes}) {
-  const drawn = [...attributes].filter(({localName}) => !NOT_DRAWN.test(localName) && !(kind === "image" && localName === "href"));
+function lettersOfElement({attributes, childNodes}) {
+  const drawn = [...attributes].filter(({localName}) => !NOT_DRAWN.test(localName) && localName !== "href").map(({value}) => value);
   const texts = [...childNodes].filter(({nodeType}) => nodeType !== 1).map(({data}) => data);
-  return [...drawn.map(({value}) => value), ...texts].reduce((sum, {length}) => sum + length, kind === "image" ? 2000 : 20);
+  return [...drawn, ...texts].reduce((sum, {length}) => sum + length, 20);
 }
 
 const numbersIn = text => (text.replace(/#[\w.:-]+/g, "").match(/\d*\.?\d+(?:e[+-]?\d+)?/gi) || []).map(Number);
@@ -71,14 +102,13 @@ const numbersIn = text => (text.replace(/#[\w.:-]+/g, "").match(/\d*\.?\d+(?:e[+
 // How many dashes the longest line of a picture can have.
 function dashesIn(elements) {
   let longest = 0, shortest = Infinity;
-  const dash = text => { const sum = numbersIn(text).reduce((sum, number) => sum + number, 0); if (sum) shortest = Math.min(shortest, sum); };
-  for (const {localName: kind, attributes, textContent} of elements) {
-    const values = [...attributes].filter(({localName}) => !NOT_DRAWN.test(localName) && localName !== "href");
-    for (const {localName, value} of kind === "style" ? [{localName: "style", value: textContent}] : values) {
-      if (localName === "stroke-dasharray") dash(value);
-      else for (const number of numbersIn(value)) longest = Math.max(longest, number);
-      if (localName === "style") for (const [, dashes] of value.matchAll(/dasharray\s*:([^;}]*)/gi)) dash(dashes);
+  for (const element of elements) {
+    for (const {name, value} of stylesOf(element)) {
+      const numbers = numbersIn(value);
+      if (name !== "stroke-dasharray") longest = numbers.reduce((most, number) => Math.max(most, number), longest);
+      else if (numbers.some(Boolean)) shortest = Math.min(shortest, numbers.reduce((sum, number) => sum + number, 0) / numbers.length);
     }
+    for (const {localName, value} of element.attributes) if (SVG_LISTS.has(localName) || SVG_ATTRIBUTES.has(localName) && !/^(style|href|id|class)$/.test(localName)) longest = numbersIn(value).reduce((most, number) => Math.max(most, number), longest);
   }
   return longest / shortest;
 }
@@ -122,6 +152,6 @@ function isPlainSvg(elements) {
     if (isInCopied[from] || inside(copiedUpTo, from)) return false;
     if (!isKind(from, "use")) drawn += inside(countsUpTo, from) * inside(lettersUpTo, to);
   }
-  const count = countsUpTo.at(-1), rules = elements.reduce((sum, {textContent}, i) => sum + (isKind(i, "style") ? textContent.split("{").length : 0), 0);
-  return drawn <= MAX_LETTERS && gradientLetters * count <= MAX_GRADIENT_WORK && rules * count <= MAX_RULE_WORK && dashesIn(elements) * drawn <= MAX_DASH_WORK;
+  const count = countsUpTo.at(-1), rules = elements.reduce((sum, {textContent}, i) => sum + (isKind(i, "style") ? textContent.split(":").length : 0), 0);
+  return count <= MAX_ELEMENTS && drawn <= MAX_LETTERS && gradientLetters * count <= MAX_GRADIENT_WORK && rules * count <= MAX_RULE_WORK && dashesIn(elements) * drawn <= MAX_DASH_WORK;
 }

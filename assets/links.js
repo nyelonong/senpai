@@ -117,7 +117,10 @@ async function findTargets(env, questions, isWanted) {
     if (!isWanted()) return false;
     const some = questions.slice(at, at + TARGETS_AT_ONCE);
     const {status, body} = await ask("links" + pathAddress(env.document) + "?" + some.map(({kind, name}) => kind + "=" + encodeURIComponent(name)).join("&"));
-    if (status !== 200) return false;
+    if (status !== 200) {
+      env.refusedAt = Date.now();
+      return false;
+    }
     const {paths, notes} = JSON.parse(body), files = {path: new Map(Object.entries(paths)), note: new Map(Object.entries(notes))};
     for (const {kind, target, name, isLast} of some) {
       const known = env.found[kind].get(target), file = files[kind].get(name);
@@ -148,7 +151,8 @@ function placeInAddress() {
 }
 
 async function readingOf(answer, document, file, drawn) {
-  if (!answer.reading || answer.reading.isStopped) {
+  const {isStopped, env} = answer.reading || {isStopped: true};
+  if (isStopped && !(env?.refusedAt && !isStale({at: env.refusedAt}))) {
     const here = placeInAddress();
     answer.reading = readLinks(document, file, () => placeInAddress() === here);
   }
@@ -335,8 +339,8 @@ let documentShown = null;
 
 function titleOfAddress() {
   const {document} = route();
-  if (!document || document === documentShown) return app.querySelector("h1").textContent;
-  return titles.get(document) || folder(document).replace(/\.[^.]*$/, "");
+  if (shown.key === location.hash || document && document === documentShown) return app.querySelector("h1").textContent;
+  return document ? titles.get(document) || folder(document).replace(/\.[^.]*$/, "") : "";
 }
 
 function backFromDocument() {
@@ -383,6 +387,10 @@ function showPlace({document, heading}) {
   else showHeading(heading);
   tops.set(visit, detail.scrollTop);
 }
+
+addEventListener("hashchange", () => {
+  if (route().place !== "documents") documentShown = visit = null;
+});
 
 // Two steps back can lead to the same address, and then nothing else tells it.
 addEventListener("popstate", () => {
