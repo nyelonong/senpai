@@ -104,10 +104,8 @@ impl Review {
                 Phase::Writes => Some(Duration::from_millis(100)),
                 Phase::Open | Phase::Over => break,
             };
-            match watch.wait(most) {
-                Ok(Event::ProcessEnd) => break,
-                Err(error) if error.kind() != ErrorKind::Interrupted => return Err(failed("watch", &self.folder, &error)),
-                _ => {}
+            if watch.wait(most).map_err(|error| failed("watch", &self.folder, &error))? == Event::ProcessEnd {
+                break;
             }
         }
         Ok(())
@@ -172,7 +170,7 @@ fn end_with_the_agent() -> Outcome<Starter> {
                     diag::write(&format!("senpai answer: {AGENT_GONE}\n"));
                     std::process::exit(crate::EXIT_ERROR);
                 }
-                Err(error) if error.kind() != ErrorKind::Interrupted => return,
+                Err(_) => return,
                 _ => {}
             }
         });

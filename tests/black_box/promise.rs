@@ -1336,8 +1336,8 @@ fn a_conflict_outside_the_scope_keeps_the_review_closed() {
     git(&shop.root, &["checkout", "-q", "main"]);
     write(&shop.root.join("price"), "price 3\n");
     commit(&shop.root, "main");
-    let merge = Command::new("git").arg("-C").arg(&shop.root).args(["merge", "side"]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().expect("run git");
-    assert!(!merge.status.success());
+    let merge = Command::new("git").arg("-C").arg(&shop.root).args(["merge", "side"]).envs(GIT_ENV).output().expect("run git");
+    assert!(String::from_utf8_lossy(&merge.stdout).contains("CONFLICT"), "{}", String::from_utf8_lossy(&merge.stderr));
     write(&shop.root.join("cup"), "cup 1\n");
     for scope in [&["--paths", "cup"][..], &["--paths", "price"], &[]] {
         shop.keeps_closed(scope, "price has merge conflicts; resolve and stage it first");

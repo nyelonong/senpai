@@ -14,7 +14,7 @@ use crate::html::{self, Visitor};
 use crate::json::{Object, Value};
 use crate::work::failed;
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
-use crate::{keys, os};
+use crate::keys;
 
 mod changes;
 mod folders;
@@ -82,6 +82,7 @@ fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 fn path_of(file: &fs::File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
+    use crate::os;
     let mut path = [0u8; libc::PATH_MAX as usize];
     // SAFETY: F_GETPATH writes at most PATH_MAX bytes, with the final NUL.
     let done = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) };
@@ -544,6 +545,7 @@ pub(crate) fn list(visitor: Visitor, stopped_on_page: Option<Vec<String>>) -> Ob
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os;
 
     #[test]
     fn a_path_that_became_a_link_after_its_check_does_not_open() {

@@ -1,7 +1,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
@@ -71,7 +71,7 @@ impl Watch {
         Ok(Self { events, process_ended, _folders: held })
     }
 
-    pub(crate) fn wait(&self, most: Option<Duration>) -> io::Result<Event> {
+    fn wait_once(&self, most: Option<Duration>) -> io::Result<Event> {
         let most = most.map(|most| libc::timespec { tv_sec: most.as_secs() as libc::time_t, tv_nsec: most.subsec_nanos().into() });
         let most = most.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
         // SAFETY: the struct holds only numbers and a pointer, so zeros are a valid one,
@@ -109,7 +109,7 @@ impl Watch {
         Ok(Self { events, process_ended, process: process.ok() })
     }
 
-    pub(crate) fn wait(&self, most: Option<Duration>) -> io::Result<Event> {
+    fn wait_once(&self, most: Option<Duration>) -> io::Result<Event> {
         let process = self.process.as_ref().map_or(-1, |process| process.as_raw_fd());
         let mut wanted = [self.events.as_raw_fd(), process].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         // poll takes whole milliseconds, and rounding down would make the last one a busy loop.
@@ -130,6 +130,16 @@ impl Watch {
 }
 
 impl Watch {
+    pub(crate) fn wait(&self, most: Option<Duration>) -> io::Result<Event> {
+        let end = most.and_then(|most| Instant::now().checked_add(most));
+        loop {
+            match self.wait_once(end.map(|end| end.saturating_duration_since(Instant::now()))) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                done => return done,
+            }
+        }
+    }
+
     /// True when the process was gone before the watch could start, so `wait` never reports its end.
     pub(crate) fn process_ended(&self) -> bool {
         self.process_ended
@@ -159,6 +169,26 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(watch.wait(Some(Duration::from_secs(10))).unwrap(), Event::Change);
         assert!(Watch::new(&[&folder], own).is_err());
+    }
+
+    #[test]
+    fn a_signal_does_not_end_the_wait() {
+        extern "C" fn nothing(_: libc::c_int) {}
+        let watch = Watch::new(&[&std::env::temp_dir().canonicalize().unwrap()], std::process::id() as libc::pid_t).unwrap();
+        // SAFETY: the handler does nothing, no other test uses this signal, and this thread lives until the join.
+        let waiting = unsafe {
+            libc::signal(libc::SIGUSR2, nothing as *const () as libc::sighandler_t);
+            libc::pthread_self() as usize
+        };
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            // SAFETY: as above.
+            unsafe { libc::pthread_kill(waiting as libc::pthread_t, libc::SIGUSR2) }
+        });
+        let end = Instant::now() + Duration::from_millis(200);
+        while watch.wait(Some(end.saturating_duration_since(Instant::now()))).unwrap() == Event::Change {}
+        assert!(Instant::now() >= end);
+        assert_eq!(sender.join().unwrap(), 0);
     }
 
     #[test]
