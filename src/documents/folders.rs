@@ -106,6 +106,11 @@ fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<Listed> {
 
 type Folder = DocumentFolder;
 
+fn saved_text(folder: &Folder) -> String {
+    let below_home = home_folder().and_then(|home| Some(Path::new("~").join(folder.base.strip_prefix(home).ok()?)));
+    Folder { base: below_home.unwrap_or_else(|| folder.base.clone()), below: folder.below.clone() }.to_text()
+}
+
 fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Folder]>) -> Outcome<T>) -> Outcome<T> {
     let home = inbox::ensure_home().map_err(|e| e.message())?;
     let lock_path = home.join(LOCK);
@@ -120,7 +125,7 @@ fn change<T>(edit: impl FnOnce(&mut Vec<Folder>, &mut Vec<Folder>, Option<&[Fold
     let before = (added.clone(), removed.clone());
     let done = edit(&mut added, &mut removed, config.as_deref())?;
     if (&added, &removed) != (&before.0, &before.1) {
-        let texts = |folders: &[Folder]| folders.iter().map(|folder| Value::from(folder.to_text())).collect::<Vec<_>>();
+        let texts = |folders: &[Folder]| folders.iter().map(|folder| Value::from(saved_text(folder))).collect::<Vec<_>>();
         let lists = Object::new().with("added", texts(&added)).with("removed", texts(&removed));
         os::write_atomic(&home.join(SAVED), json::dumps(&Value::Object(lists), json::COMPACT).as_bytes())?;
     }
@@ -157,10 +162,10 @@ pub(super) struct Added {
     pub(super) replaced: bool,
 }
 
-pub(super) fn add(folder: Folder) -> Outcome<Added> {
+pub(super) fn add(folder: Folder, covered: &[Folder]) -> Outcome<Added> {
     change(|added, removed, config| {
         let config = config.unwrap_or_default();
-        let is_part = |known: &Folder| folder.is_whole() && known.base == folder.base && !known.is_whole();
+        let is_part = |known: &Folder| covered.contains(known);
         let parts: Vec<&Folder> = config.iter().filter(|known| is_part(known) && !removed.contains(known)).collect();
         let replaced = !parts.is_empty() || added.iter().any(is_part);
         removed.extend(parts.into_iter().cloned());

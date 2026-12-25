@@ -21,6 +21,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_huge_folder_is_not_counted_to_its_end", a_huge_folder_is_not_counted_to_its_end),
     ("a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part", a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part),
     ("the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page", the_computer_can_add_the_first_folder_and_a_phone_has_no_empty_page),
+    ("the_list_of_the_page_follows_the_home_folder", the_list_of_the_page_follows_the_home_folder),
+    ("all_of_a_folder_replaces_only_a_part_that_it_lists_too", all_of_a_folder_replaces_only_a_part_that_it_lists_too),
+    ("the_count_and_the_list_agree_about_linked_worktrees", the_count_and_the_list_agree_about_linked_worktrees),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -172,22 +175,23 @@ fn a_phone_sees_the_folders() {
 
 fn a_folder_stops_and_comes_back_without_a_change_to_the_config() {
     let shop = Shop::everyday();
-    shop.save(&["handbook", "gone", "code/till"], &[]);
+    shop.save(&["handbook", "empty", "code/till"], &[]);
+    std::fs::create_dir(shop.person().join("empty")).unwrap();
     let config = shop.phones.service.desk.tmp.path().join("config.yaml");
     let config_before = read(&config);
     assert_eq!(shop.stop("notes"), json!({"at": null}));
-    assert_eq!(shop.paths(), ["~/code", "~/handbook", "~/gone", "~/code/till"]);
+    assert_eq!(shop.paths(), ["~/code", "~/handbook", "~/empty", "~/code/till"]);
     assert_eq!(shop.open("notes/cups.md").status, 404);
     assert_eq!(read(&shop.person().join("notes/cups.md")), "# Paper cups\n");
-    assert_eq!(shop.stop("gone"), json!({"at": 1}));
-    assert_eq!(shop.stop("gone"), json!({"at": null}), "another page was first");
+    assert_eq!(shop.stop("empty"), json!({"at": 1}));
+    assert_eq!(shop.stop("empty"), json!({"at": null}), "another page was first");
     assert_eq!(shop.stop("code/**/docs"), json!({"at": null}));
     assert_eq!(shop.paths(), ["~/handbook", "~/code/till"]);
-    for (name, at) in [("notes", json!(null)), ("code/**/docs", json!(null)), ("gone", json!(1))] {
+    for (name, at) in [("notes", json!(null)), ("code/**/docs", json!(null)), ("empty", json!(1))] {
         assert_eq!(shop.undo(name, at).status, 200, "{name}");
     }
-    assert_eq!(shop.paths(), ["~/notes", "~/code", "~/handbook", "~/gone", "~/code/till"], "each one is back in its place");
-    assert_eq!(serde_json::from_str::<Value>(&read(&shop.saved())).unwrap(), json!({"added": [shop.full("handbook"), shop.full("gone"), shop.full("code/till")], "removed": []}));
+    assert_eq!(shop.paths(), ["~/notes", "~/code", "~/handbook", "~/empty", "~/code/till"], "each one is back in its place");
+    assert_eq!(serde_json::from_str::<Value>(&read(&shop.saved())).unwrap(), json!({"added": ["~/handbook", "~/empty", "~/code/till"], "removed": []}));
     assert_eq!(read(&config), config_before);
     std::os::unix::fs::symlink("/usr", shop.person().join("way-out")).unwrap();
     for (name, status) in [("way-out", 500), ("way-out/lib", 500), ("../../usr", 400), ("../bob", 400)] {
@@ -384,7 +388,7 @@ fn a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part() {
         answer.json()["replaced"].clone()
     };
     let saved = |added: &[&str], removed: &[&str]| {
-        let full = |names: &[&str]| names.iter().map(|name| shop.full(name)).collect::<Vec<_>>();
+        let full = |names: &[&str]| names.iter().map(|name| format!("~/{name}")).collect::<Vec<_>>();
         assert_eq!(serde_json::from_str::<Value>(&read(&shop.saved())).unwrap(), json!({"added": full(added), "removed": full(removed)}));
     };
     for _ in 0..2 {
@@ -404,6 +408,48 @@ fn a_folder_is_added_once_and_all_of_it_takes_the_place_of_a_part() {
     assert_eq!(add("code", json!("docs")), json!(false));
     saved(&["handbook"], &[]);
     assert_eq!(read(&config), config_before);
+}
+
+fn the_list_of_the_page_follows_the_home_folder() {
+    let shop = Shop::everyday();
+    assert_eq!(shop.post("add", json!({"at": "handbook", "only": null})).status, 200);
+    shop.stop("notes");
+    shop.stop("code/**/docs");
+    assert_eq!(serde_json::from_str::<Value>(&read(&shop.saved())).unwrap(), json!({"added": ["~/handbook"], "removed": ["~/notes", "~/code/**/docs"]}));
+    assert_eq!(shop.paths(), ["~/handbook"]);
+}
+
+fn all_of_a_folder_replaces_only_a_part_that_it_lists_too() {
+    let shop = Shop::new("folders: [~/code/**/.notes, ~/code/**/docs, ~/code/**/pages]\n");
+    let person = shop.person();
+    write(&person.join("code/till/.notes/a.md"), "# Dot\n");
+    write(&person.join("code/till/pages/.git"), "gitdir: /code/till/.git/worktrees/pages\n");
+    write(&person.join("code/till/pages/p.md"), "# Page\n");
+    assert_eq!(shop.post("add", json!({"at": "code", "only": null})).json()["replaced"], json!(true));
+    let list = shop.list();
+    let shown: Vec<Value> = rows(&list).iter().map(|row| json!([row[1], row[5]])).collect();
+    assert_eq!(shown, [json!([".notes", null]), json!(["pages", null]), json!([null, null])]);
+    assert_eq!(shop.names(), [".notes/a.md", "pages/p.md", "shop-web/README.md", "shop-web/docs/refunds.md", "till/docs/taxes.md"]);
+}
+
+fn the_count_and_the_list_agree_about_linked_worktrees() {
+    let shop = Shop::new("");
+    let person = shop.person();
+    for name in ["web", "till", "labels"] {
+        write(&person.join(format!("shops/{name}/docs/a.md")), "# A\n");
+    }
+    write(&person.join("shops/labels/docs/.git"), "gitdir: /shops/labels/.git/worktrees/docs\n");
+    write(&person.join("shops/web-fix/.git"), "gitdir: /shops/web/.git/worktrees/web-fix\n");
+    write(&person.join("shops/web-fix/docs/a.md"), "# A\n");
+    let ways = shop.get("/api/folders/count?at=shops").json()["ways"].clone();
+    assert_eq!(shop.post("add", json!({"at": "shops", "only": "docs"})).status, 200);
+    assert_eq!((&ways[0]["documents"], shop.names().len()), (&json!(3), 3));
+    assert_eq!(shop.post("add", json!({"at": "shops", "only": null})).status, 200);
+    shop.stop("shops/**/docs");
+    assert_eq!((&ways[1]["documents"], shop.names().len()), (&json!(2), 2));
+    let inside = shop.get("/api/folders/inside?at=shops").json();
+    let listed: Vec<Value> = inside["folders"].as_array().unwrap().iter().map(|row| json!([row["name"], row["isListed"]])).collect();
+    assert_eq!(listed, [json!(["labels", true]), json!(["till", true]), json!(["web", true]), json!(["web-fix", false])]);
 }
 
 fn the_list_of_the_page_changes_the_list_of_the_config() {

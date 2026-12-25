@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::folders::{self, Added, Listed};
-use super::{covers, from_home, is_skipped, last_names, look_in, walk};
+use super::{covers, covers_all_of, from_home, is_home_of, is_linked_worktree, is_skipped, last_names, look_in, places_in, walk, Place};
 use crate::config::DocumentFolder;
 use crate::json::{Object, Value};
 use crate::work::{failed, Outcome};
@@ -18,6 +18,7 @@ const MAX_DOCUMENTS: usize = 5000;
 const MAX_FOLDERS: usize = 1000;
 const PLACES_NAMED: usize = 3;
 const LOOK_TIME: Duration = Duration::from_secs(4);
+const DOCS_TIME: Duration = Duration::from_secs(1);
 const ANSWER_TIME: Duration = Duration::from_secs(6);
 const MAX_LOOKS: usize = 4;
 const FEWEST_COPIES: usize = 50;
@@ -107,7 +108,7 @@ pub(super) fn inside(at: String) -> Outcome<Object> {
         names.sort_unstable();
         let shown = names.iter().take(MAX_FOLDERS).map(|name| {
             let path = folder.join(name);
-            let is_listed = is_covered || listed.iter().any(|listed| listed.folder.is_whole() && listed.folder.base == path);
+            let is_listed = is_covered && !is_linked_worktree(&path.join(".git")) || listed.iter().any(|listed| listed.folder.is_whole() && listed.folder.base == path);
             Value::Object(Object::new().with("name", *name).with("isListed", is_listed).with("only", part_of(&listed, &path)))
         });
         Ok(Object::new().with("folders", shown.collect::<Vec<_>>()).with("left", names.len().saturating_sub(MAX_FOLDERS)))
@@ -118,6 +119,7 @@ pub(super) fn inside(at: String) -> Outcome<Object> {
 struct Count {
     documents: usize,
     in_docs: usize,
+    is_docs_partial: bool,
     places: Vec<String>,
     copies: BTreeMap<PathBuf, usize>,
     is_partial: bool,
@@ -159,26 +161,33 @@ fn is_copy_of_library(name: &OsStr) -> bool {
 
 fn count_in(folder: &Path, with_docs: bool) -> Outcome<Count> {
     let mut count = Count::default();
-    let mut tops: Vec<PathBuf> = Vec::new();
+    let docs = Path::new(DOCS);
+    let mut homes: Vec<PathBuf> = Vec::new();
     let walked = walk(folder, Some(Instant::now() + LOOK_TIME), |inner, seen| {
         let below = inner.strip_prefix(folder).unwrap_or(inner);
         count.add(below, &seen.documents);
-        let above: PathBuf = below.iter().take_while(|name| *name != DOCS).collect();
-        if above != below && !seen.documents.is_empty() {
-            count.in_docs += seen.documents.len();
-            if !tops.contains(&above) {
-                tops.push(above);
-            }
+        if with_docs && is_home_of(docs, inner, seen) {
+            homes.push(inner.to_path_buf());
         }
-        let is_enough = if with_docs { count.in_docs } else { count.documents } > MAX_DOCUMENTS;
-        if is_enough { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        if !with_docs && count.documents > MAX_DOCUMENTS { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     });
     match walked {
         Err(error) if error.kind() == ErrorKind::TimedOut => count.is_partial = true,
         other => other.map_err(|e| why(folder, &e))?,
     }
-    tops.sort();
-    count.places = tops.iter().map(|top| last_names(&folder.join(top), 1)).collect();
+    count.is_docs_partial = count.is_partial;
+    homes.sort();
+    for Place { home, documents, is_in_another, error } in places_in(homes, docs, Some(Instant::now() + DOCS_TIME)) {
+        count.is_docs_partial |= error.is_some_and(|error| error.kind() == ErrorKind::TimedOut);
+        if !is_in_another && !documents.is_empty() {
+            count.in_docs += documents.len();
+            count.places.push(last_names(&home, 1));
+        }
+        if count.is_docs_partial || count.in_docs > MAX_DOCUMENTS {
+            count.is_docs_partial = true;
+            break;
+        }
+    }
     Ok(count)
 }
 
@@ -203,7 +212,7 @@ pub(super) fn count(at: String) -> Outcome<Object> {
         if with_docs && count.places.len() > 1 {
             let is_listed = listed.iter().any(|listed| listed.folder.base == folder && listed.folder.below == Path::new(DOCS));
             let named = count.places.iter().take(PLACES_NAMED).map(|name| Value::from(name.as_str()));
-            let docs = way(Some(DOCS), count.in_docs, count.is_partial).with("isListed", is_listed);
+            let docs = way(Some(DOCS), count.in_docs, count.is_docs_partial).with("isListed", is_listed);
             ways.push(Value::Object(docs.with("places", named.collect::<Vec<_>>()).with("left", count.places.len().saturating_sub(PLACES_NAMED))));
         }
         let copied = count.deepest_folder_of_copies().map(|(folder, documents)| Value::Object(Object::new().with("folder", &*folder.to_string_lossy()).with("documents", documents)));
@@ -213,13 +222,15 @@ pub(super) fn count(at: String) -> Outcome<Object> {
 }
 
 pub(super) fn add(at: String, only: Option<&'static str>) -> Outcome<Object> {
-    let folder = answer_in(ANSWER_TIME, move || {
+    let (folder, covered) = answer_in(ANSWER_TIME, move || {
         let folder = place(&at)?;
         std::fs::read_dir(&folder).map_err(|e| why(&folder, &e))?;
-        Ok(DocumentFolder { base: folder, below: only.unwrap_or_default().into() })
+        let parts = folders::read().listed.into_iter().map(|listed| listed.folder).filter(|part| only.is_none() && part.base == folder && !part.is_whole());
+        let covered: Vec<DocumentFolder> = parts.filter(|part| covers_all_of(&folder, part)).collect();
+        Ok((DocumentFolder { base: folder, below: only.unwrap_or_default().into() }, covered))
     })?;
     let text = folder.to_text();
-    let Added { replaced } = folders::add(folder)?;
+    let Added { replaced } = folders::add(folder, &covered)?;
     Ok(Object::new().with("folder", text).with("replaced", replaced))
 }
 

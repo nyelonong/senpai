@@ -173,18 +173,48 @@ impl Problem {
     }
 }
 
+fn is_home_of(below: &Path, home: &Path, seen: &Seen) -> bool {
+    let is_real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| real == path);
+    below.iter().next().is_some_and(|first| seen.folders.iter().any(|name| name == first)) && is_real(&home.join(below))
+}
+
+struct Place {
+    home: PathBuf,
+    documents: Vec<PathBuf>,
+    is_in_another: bool,
+    error: Option<Error>,
+}
+
+fn places_in(homes: Vec<PathBuf>, below: &Path, until: Option<Instant>) -> impl Iterator<Item = Place> + '_ {
+    let mut tops: Vec<PathBuf> = Vec::new();
+    homes.into_iter().map(move |home| {
+        let top: PathBuf = home.iter().chain(below).collect();
+        let is_in_another = tops.iter().any(|outer| top.starts_with(outer));
+        let mut documents = Vec::new();
+        let walked = walk(&top, until, |folder, seen| {
+            documents.extend(seen.documents.iter().map(|name| folder.join(name)));
+            ControlFlow::Continue(())
+        });
+        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
+        let error = walked.err().filter(|error| !is_forgotten(error));
+        tops.push(top);
+        Place { home, documents, is_in_another, error }
+    })
+}
+
 fn homes_of(folder: &DocumentFolder) -> Result<Vec<PathBuf>, Problem> {
     let base = real_base(folder).map_err(|e| Problem::new(&folder.base, &e))?;
-    let Some(first) = folder.below.iter().next() else { return Ok(vec![base]) };
+    if folder.is_whole() {
+        return Ok(vec![base]);
+    }
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
     if let Some((_, _, homes)) = found.iter().find(|(known, _, _)| known == folder) {
         return Ok(homes.clone());
     }
     let mut homes = Vec::new();
-    let is_real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| real == path);
     let searched = walk(&base, None, |home, seen| {
-        if seen.folders.iter().any(|name| name == first) && is_real(&home.join(&folder.below)) {
+        if is_home_of(&folder.below, home, seen) {
             homes.push(home.to_path_buf());
         }
         ControlFlow::Continue(())
@@ -283,8 +313,16 @@ fn covers(base: &Path, folder: &Path) -> bool {
     !folder.ancestors().take(below.iter().count()).any(|dir| is_linked_worktree(&dir.join(".git")))
 }
 
+fn covers_all_of(base: &Path, folder: &DocumentFolder) -> bool {
+    if !covers(base, &folder.base) || folder.below.iter().any(is_skipped) {
+        return false;
+    }
+    let (Ok(inner), Ok(homes)) = (real_base(folder), homes_of(folder)) else { return true };
+    homes.iter().all(|home| covers(&inner, &home.join(&folder.below)))
+}
+
 fn cover_of<'a>(sources: impl Iterator<Item = &'a DocumentFolder>, folder: &DocumentFolder) -> Option<&'a DocumentFolder> {
-    sources.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers(&outer.base, &folder.base))
+    sources.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder))
 }
 
 struct Found {
@@ -315,24 +353,15 @@ fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSe
         Ok(homes) => homes,
         Err(problem) => return Source { problem: Some(problem), ..source },
     };
-    let mut tops: Vec<PathBuf> = Vec::new();
-    for home in homes {
-        let top: PathBuf = home.iter().chain(source.listed.folder.below.iter()).collect();
-        let is_counted = tops.iter().any(|outer| top.starts_with(outer));
-        let mut paths = Vec::new();
-        let walked = walk(&top, None, |folder, seen| {
-            paths.extend(seen.documents.iter().map(|name| folder.join(name)));
-            ControlFlow::Continue(())
-        });
-        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
-        if let Some(error) = walked.err().filter(|error| !is_forgotten(error)) {
-            source.problem = Some(Problem::new(&top, &error));
+    let below = source.listed.folder.below.clone();
+    for Place { home, documents: mut paths, is_in_another, error } in places_in(homes, &below, None) {
+        if let Some(error) = error {
+            source.problem = Some(Problem::new(&home.join(&below), &error));
         }
-        if !is_counted && !paths.is_empty() {
+        if !is_in_another && !paths.is_empty() {
             source.documents += paths.len();
             source.places += 1;
         }
-        tops.push(top);
         paths.retain(|path| known.insert(path.clone()));
         files.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
     }
