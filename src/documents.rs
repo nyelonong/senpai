@@ -26,7 +26,6 @@ fn folders() -> Outcome<Vec<DocumentFolder>> {
     Config::folders().map_err(|e| e.message())
 }
 
-/// True also for a damaged config, because the page of the documents shows its error.
 pub(crate) fn has_page() -> bool {
     folders().map_or(true, |folders| !folders.is_empty())
 }
@@ -108,8 +107,6 @@ fn look_in(folder: &Path) -> std::io::Result<Seen> {
     Ok(seen)
 }
 
-/// A linked worktree of Git repeats the documents of its repository, so only
-/// one that is `base` itself counts.
 fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> {
     let mut next = vec![base.to_path_buf()];
     while let Some(folder) = next.pop() {
@@ -128,7 +125,6 @@ fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> 
 fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
     let base = fs::canonicalize(&folder.base).map_err(|e| failed("read", &folder.base, &e))?;
     let Some(first) = folder.below.iter().next() else { return Ok(vec![base]) };
-    // Held during the search, so that a second page waits for the same answer.
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
     if let Some((_, _, homes)) = found.iter().find(|(known, _, _)| known == folder) {

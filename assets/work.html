@@ -927,7 +927,6 @@ function drawDiagram(box) {
   box.replaceChildren(frame);
 }
 
-// Each diagram loads its own copy of mermaid, and a document can have many.
 const near = new IntersectionObserver(seen => {
   for (const {isIntersecting, target} of seen) {
     if (!isIntersecting && target.isConnected) continue;
@@ -937,7 +936,6 @@ const near = new IntersectionObserver(seen => {
   }
 }, {root: detail, rootMargin: "600px"});
 
-// Without its height, a diagram that is not drawn yet would move the place where a person was.
 function drawWhenNear(box) {
   if (heights.has(box.textContent)) box.style.height = heights.get(box.textContent) + "px";
   near.observe(box);

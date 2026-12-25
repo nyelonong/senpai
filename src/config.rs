@@ -52,7 +52,6 @@ impl Default for RunningRules {
     }
 }
 
-/// `base` alone, or each folder `below` that is somewhere under `base`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentFolder {
     pub base: PathBuf,
