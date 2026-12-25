@@ -3,7 +3,6 @@
 //! the commit must have.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -33,7 +32,6 @@ fn call_with_paths(git: &dyn Git, root: &[u8], command: &[&str], paths: &[Vec<u8
     Ok(())
 }
 
-/// Puts the files, given as `(path, old path)`, into the index.
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = (&'a PyStr, Option<&'a PyStr>)>) -> Result<()> {
     let (mut gone, mut present) = (Vec::new(), Vec::new());
     for (path, old) in files {
@@ -57,12 +55,10 @@ fn is_behind_link(root: &[u8], path: &PyStr) -> Result<bool> {
     Ok(folders.any(|folder| fs::symlink_metadata(folder).is_ok_and(|info| info.is_symlink())))
 }
 
-/// The tree of the whole index.
 pub fn write(git: &dyn Git, root: &[u8]) -> Result<String> {
     Ok(line(&git::run(git, root, &["write-tree"])?))
 }
 
-/// Makes a submodule in the index stand at a commit.
 pub fn point_submodule(git: &dyn Git, root: &[u8], path: &PyStr, commit: &str) -> Result<()> {
     let mut entry = format!("160000,{commit},").into_bytes();
     entry.extend(encode_path(path)?);
@@ -75,12 +71,36 @@ pub fn point_submodule(git: &dyn Git, root: &[u8], path: &PyStr, commit: &str) -
 /// index of the repository, because another program can write there.
 pub fn with_submodules(root: &[u8], tree: &str, commits: &[(&PyStr, &str)]) -> Result<String> {
     let folder = PrivateFolder::create("senpai-tree-")?;
-    let git = GitWith(vec![git::as_stored(), ("GIT_INDEX_FILE".into(), folder.0.join("index").into_os_string())]);
+    let git = GitWith(private_index(&folder));
     git::run(&git, root, &["read-tree", tree])?;
     for (path, commit) in commits {
         point_submodule(&git, root, path, commit)?;
     }
-    write(&git, root)
+    write_ids(&git, root)
+}
+
+/// This index lives for a moment, so no hook, no split file beside the real
+/// index, no compression and no fsync.
+fn private_index(folder: &PrivateFolder) -> git::Variables {
+    let mut variables = git::settings(&[
+        ("core.hooksPath", "/dev/null".into()),
+        ("core.splitIndex", "false".into()),
+        ("core.fsmonitor", "false".into()),
+        ("core.looseCompression", "0".into()),
+        ("core.fsync", "none".into()),
+    ]);
+    variables.extend([git::as_stored(), ("GIT_INDEX_FILE".into(), folder.0.join("index").into_os_string())]);
+    variables
+}
+
+/// The tree of the index, also when only the ids of its files are here.
+fn write_ids(git: &GitWith, root: &[u8]) -> Result<String> {
+    Ok(line(&git::run(&offline(git), root, &["write-tree", "--missing-ok"])?))
+}
+
+/// A partial clone would ask its remote for each file that it does not have.
+fn offline(git: &GitWith) -> GitWith {
+    GitWith(git.0.iter().cloned().chain([("GIT_NO_LAZY_FETCH".into(), "1".into())]).collect())
 }
 
 /// An index file and when it was written. Git takes an entry for unchanged by
@@ -116,7 +136,6 @@ impl IndexCopy {
     }
 }
 
-/// A folder that no other user can read. It is gone when this is dropped.
 pub struct PrivateFolder(pub PathBuf);
 
 impl PrivateFolder {
@@ -149,14 +168,11 @@ fn quoted(path: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The tree that a commit of the reviewed files will have. Its new objects are
-/// in a private folder until this is dropped, and the repository stays as it is.
 pub struct PlannedTree {
     pub id: String,
     pub changes: BTreeMap<PyStr, StatusEntry>,
     pub git: GitWith,
-    /// The new files that the tree holds only by their id.
-    pub only_ids: HashSet<PyStr>,
+    pub not_stored: HashSet<PyStr>,
     _folder: PrivateFolder,
 }
 
@@ -172,18 +188,8 @@ impl PlannedTree {
             alternates.push(b':');
             alternates.extend(os::path_bytes(Path::new(&more)));
         }
-        // This index and these objects live for a moment, so no hook, no split
-        // file beside the real index, no compression and no fsync.
-        let mut variables = git::settings(&[
-            ("core.hooksPath", "/dev/null".into()),
-            ("core.splitIndex", "false".into()),
-            ("core.fsmonitor", "false".into()),
-            ("core.looseCompression", "0".into()),
-            ("core.fsync", "none".into()),
-        ]);
+        let mut variables = private_index(&folder);
         variables.extend([
-            git::as_stored(),
-            (OsString::from("GIT_INDEX_FILE"), inside("index").into_os_string()),
             ("GIT_OBJECT_DIRECTORY".into(), inside("objects").into_os_string()),
             ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), os::os_string(alternates)),
         ]);
@@ -206,14 +212,26 @@ impl PlannedTree {
             entry.kind == EntryKind::Untracked && !is_strict && !folders.into_iter().any(|folder| old.contains(&folder))
         };
         stage(&git, root, sides().zip(entries).filter(|(_, entry)| !entry.staged && !is_new(entry)).map(|(sides, _)| sides))?;
-        let only_ids: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
-        let new: Vec<Vec<u8>> = only_ids.iter().map(encode_path).collect::<Result<_>>()?;
+        let not_stored: HashSet<PyStr> = entries.iter().filter(|entry| is_new(entry)).map(|entry| entry.path.clone()).collect();
+        let new: Vec<Vec<u8>> = not_stored.iter().map(encode_path).collect::<Result<_>>()?;
         call_with_paths(&git, root, &["update-index", "--add", "--remove", "--replace", "--info-only"], &new)?;
-        // A partial clone would ask its remote for the new files.
-        let offline = GitWith(git.0.iter().cloned().chain([("GIT_NO_LAZY_FETCH".into(), "1".into())]).collect());
-        let id = line(&git::run(&offline, root, &["write-tree", "--missing-ok"])?);
+        let id = write_ids(&git, root)?;
         let changes = raw_changes(&git, root, &[baseline, &id])?.into_iter().map(|change| (change.path.clone(), change)).collect();
-        Ok(PlannedTree { id, changes, git, only_ids, _folder: folder })
+        Ok(PlannedTree { id, changes, git, not_stored, _folder: folder })
+    }
+
+    /// Stores a new file and returns its content, or None when Git stores it differently this time.
+    pub fn store_new(&self, root: &[u8], path: &PyStr, blob: &str) -> Result<Option<Vec<u8>>> {
+        // `git hash-object` would miss attributes that are only in the index. The
+        // entry by id comes first, because Git skips a file that looks unchanged.
+        let path = encode_path(path)?;
+        let mut args = git::args(&["update-index", "--add", "--cacheinfo"]);
+        args.push(os::os_string([format!("100644,{blob},").as_bytes(), &path].concat()));
+        args.push("--".into());
+        args.push(os::os_string(path));
+        let git = offline(&self.git);
+        git.run(root, &args, &[0])?;
+        Ok(git::run(&git, root, &["cat-file", "blob", blob]).ok())
     }
 }
 

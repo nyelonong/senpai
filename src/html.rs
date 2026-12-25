@@ -419,8 +419,6 @@ pub fn check_linked_guide(git: &dyn Git, request: &ReviewRequest) -> Result<()> 
     build_guide(request.guide.as_ref(), &repositories).map(|_| ())
 }
 
-/// The review document the page renders, with criterion, repositories and diff,
-/// and the fingerprint of exactly that content.
 pub fn build_payload(git: &dyn Git, request: &ReviewRequest) -> Result<(Value, String)> {
     let mut snapshots = Vec::new();
     let mut repositories = Vec::new();

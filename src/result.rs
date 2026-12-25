@@ -73,7 +73,6 @@ pub struct ReviewResult {
     pub decision: String,
     pub annotations: Vec<Value>,
     pub review_id: PyStr,
-    /// The fingerprint of the content on the page, from a reviewer that says it.
     pub shown: Option<String>,
 }
 
@@ -88,7 +87,6 @@ impl ReviewResult {
         Value::Object(self.to_object())
     }
 
-    /// The result of a reviewer that says what it showed.
     pub fn to_value_with(&self, shown: &str) -> Value {
         Value::Object(self.to_object().with(SHOWN, shown))
     }

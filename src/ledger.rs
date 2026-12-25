@@ -129,7 +129,6 @@ pub struct Entry {
     pub used: Option<Used>,
 }
 
-/// The commit that used an approval, and the run of `senpai commit` that made it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Used {
     pub run: String,
@@ -210,7 +209,6 @@ impl Locked {
         paths.into_iter().map(lock).collect::<Result<_>>().map(Locked)
     }
 
-    /// Writes the whole entry on a line of its own, or leaves the file as it was.
     pub fn append(&mut self, entry: &Entry) -> Result<()> {
         let line = json::dumps(&entry.to_value(), json::SORTED) + "\n";
         for (path, file) in &mut self.0 {
@@ -288,7 +286,6 @@ pub fn newest_for(path: &[u8], root: &PyStr) -> Result<Option<Object>> {
     Ok(read_entries(path)?.into_iter().rev().find(|entry| names(entry, root)))
 }
 
-/// The commit that a run of `senpai commit` made in `root`.
 pub fn commit_of_run(path: &[u8], root: &PyStr, run: &str) -> Result<Option<String>> {
     let used = read_entries(path)?.iter().rev().filter_map(Used::of).find(|used| used.run == run && used.root == *root);
     Ok(used.map(|used| used.commit))
@@ -298,8 +295,7 @@ pub fn used_by(entry: Option<&Object>) -> Option<Used> {
     entry.filter(|entry| entry.get("state").is_some_and(|state| state.is_str("consumed"))).and_then(Used::of)
 }
 
-/// What an entry says to a run of `senpai commit`, or to a command that commits
-/// nothing. The producer check comes first: another tool's bookkeeping never
+/// The producer check comes first: another tool's bookkeeping never
 /// validates this decision.
 pub fn word_of(entry: Option<&Object>, run: Option<&str>) -> Word {
     let Some(entry) = entry else { return Word::Missing };
@@ -335,7 +331,6 @@ pub fn explain(refusal: Refusal, entry: Option<&Object>) -> String {
     }
 }
 
-/// Whether a ledger entry approves exactly this state.
 pub fn approval_state(entry: Option<&Object>, fingerprint: &str) -> (bool, String) {
     let approved = approved_fingerprint(entry);
     let question = Question { word: word_of(entry, None), shown: None, approved: &approved, now: &fingerprint.to_string(), commit: None };

@@ -358,7 +358,6 @@ pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
     Ok(hold(&file, wait)?.then_some(file))
 }
 
-/// Locks an open file until it is closed. False when another process holds it for longer than `wait`.
 pub fn hold(file: &fs::File, wait: Duration) -> std::io::Result<bool> {
     let deadline = Instant::now() + wait;
     // SAFETY: flock on a descriptor that `file` owns; closing it releases the lock.

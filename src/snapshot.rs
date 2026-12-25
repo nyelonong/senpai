@@ -67,14 +67,12 @@ pub struct RepositorySnapshot {
     pub head: Option<String>,
     pub scope_paths: Option<Vec<PyStr>>,
     pub files: Vec<FileSnapshot>,
-    /// None for a range, which `senpai commit` does not commit.
     pub plan: Option<CommitPlan>,
     pub fingerprint: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommitPlan {
-    /// Or why Git cannot store the reviewed files, so the review still opens.
     pub tree: std::result::Result<String, String>,
     pub parents: Vec<String>,
 }
@@ -185,7 +183,6 @@ pub fn mode_for_path(path: &[u8]) -> &'static str {
     }
 }
 
-/// The hash that `hash_working_path` gives a file with this content.
 pub fn hash_of_file(data: &[u8]) -> String {
     hex(&Sha256::new().chain_update(b"file\0").chain_update(data).finalize())
 }
@@ -318,7 +315,6 @@ pub fn absolute_path(root: &[u8], path: &PyStr) -> Result<Vec<u8>> {
 
 const SUBMODULE: &str = "160000";
 
-/// The id of a blob in a repository with ids of this length.
 fn blob_id(data: &[u8], length: usize) -> String {
     match length {
         64 => sha256_hex(&[format!("blob {}\0", data.len()).as_bytes(), data].concat()),
@@ -328,7 +324,6 @@ fn blob_id(data: &[u8], length: usize) -> String {
 
 const CHANGES_EACH_TIME: &str = "changed while senpai read it, so try again. If a Git filter stores it differently each time, run `git add` for it first";
 
-/// The content of a file in the planned tree, or None when the tree has no such file.
 pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Result<Option<Vec<u8>>> {
     let blob = match planned.changes.get(path) {
         Some(change) if !non_zero(&change.mode_worktree) => return Ok(None),
@@ -353,12 +348,9 @@ pub fn planned_content(planned: &PlannedTree, root: &[u8], path: &PyStr) -> Resu
     if let Some(data) = on_disk.filter(|data| blob_id(data, blob.len()) == blob) {
         return Ok(Some(data));
     }
-    if planned.only_ids.contains(path) {
-        let mut args = git::args(&["hash-object", "-w", "--"]);
-        args.push(os::os_string(encode_path(path)?));
-        if tree::line(&planned.git.run(root, &args, &[0])?) != blob {
-            return Err(Error::Result(format!("{} {CHANGES_EACH_TIME}", path.display())));
-        }
+    if planned.not_stored.contains(path) {
+        let stored = planned.store_new(root, path, &blob)?;
+        return stored.map(Some).ok_or_else(|| Error::Result(format!("{} {CHANGES_EACH_TIME}", path.display())));
     }
     planned.git.run(root, &git::args(&["cat-file", "blob", &blob]), &[0]).map(Some)
 }
@@ -667,13 +659,13 @@ pub fn fingerprint_range(head: &str, inner: &str) -> String {
     sha256_hex(format!("senpai-range-v1\0{head}\0{inner}").as_bytes())
 }
 
-/// Without a tree there is no commit, so any mark that is not an object id does.
+const NO_TREE: &str = "-";
+
 fn fingerprint_commit(plan: &CommitPlan, inner: &str) -> String {
-    let tree = plan.tree.as_deref().unwrap_or("-");
+    let tree = plan.tree.as_deref().unwrap_or(NO_TREE);
     sha256_hex(format!("senpai-commit-v1\0{tree}\0{}\0{inner}", plan.parents.join(" ")).as_bytes())
 }
 
-/// The parents that `git commit` will give to a commit on `head`, also when a merge is open.
 pub fn commit_parents(git: &dyn Git, root: &[u8], head: Option<String>) -> Result<Vec<String>> {
     let read = |name: &str| -> Result<String> {
         let path = git::path(git, root, name)?;
@@ -825,7 +817,6 @@ fn plan_tree(git: &dyn Git, root: &[u8], range: &Range, entries: &[StatusEntry])
     }
 }
 
-/// One reviewed file with the bytes that its part of the fingerprint is made of.
 pub struct ReadFile<'a> {
     pub root: &'a [u8],
     pub range: &'a Range,

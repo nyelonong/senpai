@@ -1,7 +1,3 @@
-//! `senpai commit` stages the approved files and lets Git commit them. The
-//! last check is inside that commit, see `commit_hook`. `gate` is the hook that
-//! refuses every other commit.
-
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -91,8 +87,7 @@ struct Done<'a> {
 
 enum Ended {
     Committed { id: String, problem: Option<String> },
-    /// Git did not move the branch, so the index is as it was.
-    Refused { is_over: bool, reason: String },
+    Refused { approval_is_gone: bool, reason: String },
 }
 
 impl<'a> Prepared<'a> {
@@ -115,7 +110,6 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    /// The tree and the parents that the approval names.
     fn planned(&self) -> Result<(String, Vec<String>)> {
         let plan = self.snapshot.plan.as_ref().ok_or_else(|| Error::Result("the approval names no commit; review again".into()))?;
         let tree = plan.tree.clone().map_err(|reason| Error::Result(format!("unable to commit {}: {reason}", self.snapshot.root.display())))?;
@@ -130,7 +124,6 @@ impl<'a> Prepared<'a> {
         outcome
     }
 
-    /// The submodules of this repository that got a commit just now, by their path.
     fn new_submodules<'d>(&self, done: &'d [Done]) -> Result<Vec<(&PyStr, &'d Done<'d>)>> {
         let mut found = Vec::new();
         for file in self.snapshot.files.iter().filter(|file| !file.staged) {
@@ -169,7 +162,7 @@ impl<'a> Prepared<'a> {
             return match outcome {
                 Ok(_) => self.committed_unchecked(git, &plan),
                 Err(error) => match hooks.refused() {
-                    Some(refused) => Ok(Ended::Refused { is_over: refused.is_over, reason: refused.reason }),
+                    Some(refused) => Ok(Ended::Refused { approval_is_gone: refused.approval_is_gone, reason: refused.reason }),
                     None => Err(error),
                 },
             };
@@ -181,7 +174,7 @@ impl<'a> Prepared<'a> {
             Err(error) if is_there => Some(format!("commit {id} in {name} is made and is as approved, but Git reported a problem after it: {}", error.message())),
             Err(error) => {
                 let reason = format!("nothing was committed, but the approval is used up, because Git stopped in the last step. Your files are as they were; review them again. Git said: {}", error.message());
-                return Ok(Ended::Refused { is_over: false, reason });
+                return Ok(Ended::Refused { approval_is_gone: false, reason });
             }
         };
         Ok(Ended::Committed { id, problem })
@@ -200,7 +193,6 @@ fn is_on_branch(git: &dyn Git, root: &[u8], commit: &str) -> Result<bool> {
     Ok(line(&git.run(root, &git::args(&["merge-base", commit, "HEAD"]), &[0, 1, 128])?) == commit)
 }
 
-/// After a kill nobody has said yet how the commit ended, so this does.
 fn explain_used(git: &dyn Git, root: &PyStr, used: &Used) -> Result<Option<String>> {
     if used.root != *root {
         return Ok(None);
@@ -289,14 +281,14 @@ pub fn command_commit(git: &dyn Git, root: &PyStr, messages: &[PyStr]) -> Result
             repositories: repositories.clone(),
             ledgers: ledgers.clone(),
             hooks: git::path(git, &repository.root, "hooks")?,
-            settings: git::settings_count(),
+            callers_settings: git::settings_count(),
         };
         match repository.commit(git, messages.get(*index).unwrap_or(&messages[0]), plan, &commits) {
             Ok(Ended::Committed { id, problem }) => {
                 commits.push(Done { repository, id });
                 failure = problem;
             }
-            Ok(Ended::Refused { is_over: true, reason }) if commits.is_empty() => return refuse(reason),
+            Ok(Ended::Refused { approval_is_gone: true, reason }) if commits.is_empty() => return refuse(reason),
             Ok(Ended::Refused { reason, .. }) => failure = Some(reason),
             Err(error) => failure = Some(error.message()),
         }

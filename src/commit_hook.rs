@@ -24,7 +24,7 @@ use crate::ledger::{self, Entry, Locked, Used};
 use crate::os;
 use crate::pystr::PyStr;
 use crate::request::{encode_path, normalize_repository, Repository};
-use crate::rule::{decide, Commit, Question, Refusal, Word};
+use crate::rule::{decide, Commit, Commits, Question, Refusal, Word};
 use crate::tree::PrivateFolder;
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
@@ -38,7 +38,6 @@ fn failed(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Other(os_error(&e, Some(&os::path_bytes(path))))
 }
 
-/// The commit that the approval allows, and where that approval is.
 pub struct Plan {
     pub run: String,
     pub root: PyStr,
@@ -48,16 +47,13 @@ pub struct Plan {
     pub decision: Value,
     pub criterion: Value,
     pub repositories: Vec<Repository>,
-    /// One for each repository, in the same order.
     pub ledgers: Vec<Vec<u8>>,
     pub hooks: Vec<u8>,
-    /// How many settings the caller of senpai gave to Git by its environment.
-    pub settings: usize,
+    pub callers_settings: usize,
 }
 
 pub struct Refused {
-    /// The approval is no longer there. Otherwise the commit differs from it.
-    pub is_over: bool,
+    pub approval_is_gone: bool,
     pub reason: String,
 }
 
@@ -73,7 +69,7 @@ impl Plan {
                 .with("decision", self.decision.clone())
                 .with("criterion", self.criterion.clone())
                 .with("repositories", Value::Array(self.repositories.iter().map(Repository::payload).collect()))
-                .with("settings", self.settings as i64)
+                .with("settings", self.callers_settings as i64)
                 .with("hooks", PyStr::decode_surrogateescape(&self.hooks))
                 .with("ledgers", Value::Array(self.ledgers.iter().map(|path| Value::Str(PyStr::decode_surrogateescape(path))).collect())),
         )
@@ -98,7 +94,7 @@ impl Plan {
             criterion: field("criterion"),
             repositories: list("repositories")?.iter().map(normalize_repository).collect::<Result<_>>()?,
             hooks: encode_path(&string("hooks")?)?,
-            settings: field("settings").as_int().and_then(|count| count.try_into().ok()).ok_or_else(broken)?,
+            callers_settings: field("settings").as_int().and_then(|count| count.try_into().ok()).ok_or_else(broken)?,
             ledgers: strings("ledgers")?.iter().map(encode_path).collect::<Result<_>>()?,
         })
     }
@@ -130,17 +126,17 @@ impl Plan {
                 shown: None,
                 approved: &ledger::approved_fingerprint(entry.as_ref()),
                 now: &self.fingerprint,
-                commit: Some((Commit { tree: &self.tree, parents: &self.parents }, Commit { tree, parents })),
+                commit: Some(Commits { planned: Commit { tree: &self.tree, parents: &self.parents }, real: Commit { tree, parents } }),
             };
             if let Err(refusal) = decide(&question) {
-                let is_over = matches!(refusal, Refusal::Word(_) | Refusal::ChangedSince);
+                let approval_is_gone = matches!(refusal, Refusal::Word(_) | Refusal::ChangedSince);
                 let what = ledger::explain(refusal, entry.as_ref());
-                let reason = if is_over {
+                let reason = if approval_is_gone {
                     format!("the approval ended while the commit ran: {what}. Nothing was committed")
                 } else {
                     format!("nothing was committed in {}: {what}. Run `git status`, then review again", self.root.display())
                 };
-                return Ok(Some(Refused { is_over, reason }));
+                return Ok(Some(Refused { approval_is_gone, reason }));
             }
         }
         Ok(None)
@@ -159,7 +155,7 @@ impl HookFolder {
         let folder = PrivateFolder::create(FOLDER_PREFIX)?;
         let path = &folder.0;
         let mut settings = vec![("core.hooksPath".to_string(), path.clone().into_os_string())];
-        settings.extend(config_hooks(git, root, plan.settings)?);
+        settings.extend(config_hooks(git, root, plan.callers_settings)?);
         let mut variables = git::settings(&settings);
         variables.push((FOLDER_ENV.into(), path.clone().into_os_string()));
         let git = GitWith(variables);
@@ -186,7 +182,7 @@ impl HookFolder {
     pub fn refused(&self) -> Option<Refused> {
         let value = json::loads_str(&fs::read_to_string(self.folder.0.join(REFUSED)).ok()?).ok()?;
         let reason = value.get("reason")?.as_pystr()?.display();
-        Some(Refused { is_over: matches!(value.get("over"), Some(Value::Bool(true))), reason })
+        Some(Refused { approval_is_gone: matches!(value.get("over"), Some(Value::Bool(true))), reason })
     }
 }
 
@@ -207,14 +203,13 @@ fn config_hooks(git: &dyn Git, root: &[u8], settings: usize) -> Result<Vec<(Stri
         Some((String::from_utf8_lossy(&entry[..end]).into_owned(), &entry[end + 1..]))
     });
     // An empty command is an error that Git itself reports.
-    let without_settings = |command: &[u8]| if command.trim_ascii().is_empty() { command.to_vec() } else { git::keeping_settings(command, settings) };
+    let without_settings = |command: &[u8]| if command.trim_ascii().is_empty() { command.to_vec() } else { git::shell_without_new_settings(command, settings) };
     Ok(entries.map(|(key, command)| (key, os::os_string(without_settings(command)))).collect())
 }
 
-/// The hook of the person, called as Git calls it without senpai.
 fn theirs(hook: &Path, arguments: &[OsString], settings: usize) -> Command {
     let mut command = Command::new(hook);
-    git::keep_settings(&mut command, settings);
+    git::drop_new_settings(&mut command, settings);
     command.args(arguments);
     command
 }
@@ -229,7 +224,6 @@ fn is_no_format(error: &std::io::Error) -> bool {
     error.raw_os_error() == Some(libc::ENOEXEC)
 }
 
-/// Turns this process into the hook of the person.
 fn become_theirs(hook: &Path, arguments: &[OsString], settings: usize) -> i32 {
     let mut error = theirs(hook, arguments, settings).exec();
     if is_no_format(&error) {
@@ -248,7 +242,6 @@ fn run_theirs(hook: &Path, arguments: &[OsString], settings: usize, input: &[u8]
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 
-/// The answer to the pre-commit gate when `senpai commit` started this commit.
 pub fn gate(tree: &String, parents: &[String]) -> Result<Option<bool>> {
     let Some(folder) = std::env::var_os(FOLDER_ENV).map(PathBuf::from).filter(|folder| folder.join(PLAN).exists()) else {
         return Ok(None);
@@ -261,12 +254,11 @@ pub fn gate(tree: &String, parents: &[String]) -> Result<Option<bool>> {
 }
 
 fn note(folder: &Path, refused: &Refused) {
-    let value = Value::Object(Object::new().with("over", refused.is_over).with("reason", refused.reason.as_str()));
+    let value = Value::Object(Object::new().with("over", refused.approval_is_gone).with("reason", refused.reason.as_str()));
     let _ = fs::write(folder.join(REFUSED), json::dumps(&value, json::DEFAULT));
     crate::diag::write(&format!("senpai: {}\n", refused.reason));
 }
 
-/// The commits that Git is about to put on a branch.
 fn new_commits(changes: &str) -> Vec<String> {
     let mut commits: Vec<String> = changes
         .lines()
@@ -309,7 +301,6 @@ fn check(folder: &Path, changes: &str) -> Result<Option<Refused>> {
     Ok(refused)
 }
 
-/// What Git started when it called senpai through a link of a `HookFolder`.
 pub fn called_as_hook() -> Option<i32> {
     let mut arguments = std::env::args_os();
     let link = PathBuf::from(arguments.next()?);
@@ -319,7 +310,7 @@ pub fn called_as_hook() -> Option<i32> {
     }
     let arguments: Vec<OsString> = arguments.collect();
     Some(run_hook(folder, name, &arguments).unwrap_or_else(|error| {
-        note(folder, &Refused { is_over: false, reason: format!("nothing was committed: {}", error.message()) });
+        note(folder, &Refused { approval_is_gone: false, reason: format!("nothing was committed: {}", error.message()) });
         EXIT_NOT_APPROVED
     }))
 }
@@ -329,7 +320,7 @@ fn run_hook(folder: &Path, name: &OsStr, arguments: &[OsString]) -> Result<i32> 
     let hook = os::os_path(&plan.hooks).join(name);
     let has_theirs = os::is_program(&hook);
     if name != HOOK || (has_theirs && !is_last_phase(arguments)) {
-        return Ok(become_theirs(&hook, arguments, plan.settings));
+        return Ok(become_theirs(&hook, arguments, plan.callers_settings));
     }
     let mut changes = Vec::new();
     std::io::stdin().read_to_end(&mut changes).map_err(|e| Error::Other(os_error(&e, None)))?;
@@ -337,7 +328,7 @@ fn run_hook(folder: &Path, name: &OsStr, arguments: &[OsString]) -> Result<i32> 
         return Ok(EXIT_OK);
     }
     if has_theirs {
-        let code = run_theirs(&hook, arguments, plan.settings, &changes).map_err(failed(&hook))?;
+        let code = run_theirs(&hook, arguments, plan.callers_settings, &changes).map_err(failed(&hook))?;
         if code != 0 {
             return Ok(code);
         }

@@ -30,8 +30,6 @@ pub(crate) const SHOWN_CODE_DIFFERS: &str =
 pub(crate) const SHOWN_DOCUMENT_DIFFERS: &str =
     "the document changed for a moment while the review page was built, so the page showed other text; run the review again";
 
-/// Whether an approval by the person counts for `taken`, the content that the
-/// client took before the page and finds again as `now`.
 fn check_approval(launcher: &str, shown: Option<&String>, taken: &String, now: &String, texts: [&str; 2]) -> Result<()> {
     if launcher == HTML_REVIEWER && shown.is_none() {
         return Err(Error::Result("the review page did not say what it showed; no approval was returned".into()));

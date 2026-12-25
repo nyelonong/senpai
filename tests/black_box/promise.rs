@@ -1,10 +1,3 @@
-//! What senpai promises: a commit holds exactly what the person saw and
-//! approved, one approval gives at most one commit, and a failure never grants.
-//!
-//! Another program can write at any moment, and a process can die at any
-//! moment. A `git` first in `PATH` stands for both: at one call of a real
-//! `git`, it runs a script before it or after it.
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -43,6 +36,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("commits_every_kind_of_merge", commits_every_kind_of_merge),
     ("whatever_another_program_stages_is_not_committed", whatever_another_program_stages_is_not_committed),
     ("a_partial_clone_asks_the_remote_for_no_new_file", a_partial_clone_asks_the_remote_for_no_new_file),
+    ("a_submodule_commits_with_a_sparse_partial_clone_and_no_remote", a_submodule_commits_with_a_sparse_partial_clone_and_no_remote),
     ("a_submodule_and_its_repository_commit_together", a_submodule_and_its_repository_commit_together),
     ("a_submodule_with_another_commit_stops_its_repository", a_submodule_with_another_commit_stops_its_repository),
     ("a_folder_of_hooks_that_cannot_be_listed_stops_the_commit", a_folder_of_hooks_that_cannot_be_listed_stops_the_commit),
@@ -73,7 +67,6 @@ struct Shop {
     root: PathBuf,
 }
 
-/// When the fake `git` acts: at call `nth` of `git <command>` by `who`.
 struct At<'a> {
     command: &'a str,
     nth: u32,
@@ -143,7 +136,6 @@ impl Shop {
         std::fs::read_to_string(self.tmp.path().join("log")).unwrap_or_default()
     }
 
-    /// Opens a page and returns its client and its address.
     fn open(&self, command: &mut Command) -> (Child, String) {
         let url_file = self.tmp.path().join("url");
         let _ = std::fs::remove_file(&url_file);
@@ -224,7 +216,6 @@ fn a_page_that_showed_other_content_gives_no_approval() {
     assert_eq!(shop.commit(None).code, EXIT_NOT_APPROVED);
 }
 
-/// The reviewer changes the plan while it reads it, and back afterwards.
 fn a_document_page_that_showed_other_text_gives_no_approval() {
     let shop = Shop::new();
     let plan = shop.tmp.path().join("plan.md");
@@ -372,7 +363,6 @@ fn a_ledger_that_cannot_be_read_or_written_grants_nothing() {
     }
 }
 
-/// `$1` is senpai. Killing the hook too leaves Git alone with its answer.
 fn a_kill_at_each_moment_never_gives_a_second_commit() {
     let up = "up() { ps -o ppid= -p $1 | tr -d ' '; }\n";
     // The parent of a hook is git, then the fake git, then senpai.
@@ -485,7 +475,6 @@ fn nothing_of_a_killed_commit_opens_the_gate() {
     assert_eq!(shop.commits(), 1);
 }
 
-/// A service that answers each review with the approval of another one.
 fn the_decision_of_another_review_is_refused() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -669,6 +658,14 @@ fn commits_where_a_repository_is_unusual() {
     let mut status = no_temporary.command(&["status"]);
     assert_eq!(run(status.env("TMPDIR", "/none/of/it")).code, EXIT_NOT_APPROVED);
 
+    let converted = Shop::new();
+    write(&converted.root.join(".gitattributes"), "* text=auto\n");
+    commit(&converted.root, "attributes");
+    std::fs::remove_file(converted.root.join(".gitattributes")).expect("remove");
+    write(&converted.root.join("cups"), "1\r\n");
+    check(&converted, &["--paths", "cups"], "cups\n");
+    assert_eq!(git(&converted.root, &["show", "HEAD:cups"]), "1\n");
+
     let folder = Shop::new();
     std::fs::remove_file(folder.root.join("price")).expect("remove");
     write(&folder.root.join("price/cups"), "1\n");
@@ -774,10 +771,29 @@ fn a_partial_clone_asks_the_remote_for_no_new_file() {
     let result = run(shop.command(&["status"]).env("GIT_TRACE", &trace));
     assert_eq!(result.code, EXIT_NOT_APPROVED, "{}", result.stderr);
     let trace = read(&trace);
-    assert!(trace.contains("hash-object") && !trace.contains("fetch"), "{trace}");
+    assert!(trace.contains("cat-file blob") && !trace.contains("fetch"), "{trace}");
 }
 
-/// A shop with a submodule `part` in which a file changed.
+fn a_submodule_commits_with_a_sparse_partial_clone_and_no_remote() {
+    let mut shop = shop_with_a_part();
+    let origin = shop.root.clone();
+    write(&origin.join("in/cups"), "cups 1\n");
+    git(&origin, &["add", "in"]);
+    git(&origin, &["commit", "-qm", "cups"]);
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    shop.root = shop.tmp.path().join("clone");
+    git(&origin, &["clone", "-q", "--no-checkout", "--filter=blob:none", &format!("file://{}", text(&origin)), &text(&shop.root)]);
+    git(&shop.root, &["sparse-checkout", "set", "--no-cone", "/in/", "/.gitmodules", "/part"]);
+    git(&shop.root, &["checkout", "-q", "main"]);
+    git(&shop.root, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"]);
+    std::fs::rename(&origin, shop.tmp.path().join("gone")).expect("take the remote away");
+    write(&shop.root.join("part/a.py"), "changed\n");
+    write(&shop.root.join("in/cups"), "cups 2\n");
+    review_with_its_part(&shop);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}{}", result.stdout, result.stderr);
+}
+
 fn shop_with_a_part() -> Shop {
     let shop = Shop::new();
     git(&shop.root, &["checkout", "-q", "--", "price"]);
@@ -797,7 +813,6 @@ fn review_with_its_part(shop: &Shop) {
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
 }
 
-/// Another program stages files at every call that reads or writes the index.
 fn whatever_another_program_stages_is_not_committed() {
     let other = "cd \"$SHOP\"; echo 'price 9' > price; echo 'cups 9' > cups; \"$REAL_GIT\" add price cups";
     let with_part = || {
