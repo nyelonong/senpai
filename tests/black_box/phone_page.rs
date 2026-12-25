@@ -152,6 +152,10 @@ fn a_tailscale_that_does_not_answer_stops_nothing() {
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     let problem = wait_for(15.0, "the problem", || listed(&phones, &key)["problem"].as_str().map(str::to_string));
     assert!(problem.contains("does not answer"), "{problem}");
+    let hanging = read(&phones.tailscale.0.join("hanging")).trim().to_string();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let is_there = || unsafe { libc::kill(hanging.parse().unwrap(), 0) } == 0;
+    wait_for(2.0, "the end of the program that the command started", || (!is_there()).then_some(()));
     std::fs::remove_file(phones.tailscale.0.join("hangs")).unwrap();
 
     let mut problem_with = |prepare: &dyn Fn(&Phones)| {
@@ -210,6 +214,13 @@ fn the_last_use_is_written_once_a_day() {
     }
 }
 
+fn held(path: &std::path::Path) -> std::fs::File {
+    let lock = std::fs::File::create(path).unwrap();
+    // SAFETY: flock on a descriptor that `lock` owns.
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0);
+    lock
+}
+
 fn a_removal_forgets_the_last_use() {
     let phones = Phones::new();
     network(&phones);
@@ -220,7 +231,15 @@ fn a_removal_forgets_the_last_use() {
     assert!(read(&seen).contains(POCKET) && read(&seen).contains(TABLET));
     assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
     assert!(!read(&seen).contains(POCKET) && read(&seen).contains(TABLET));
-    assert_eq!(phones.command(&["remove", "kept"]).code, EXIT_OK);
+    let lock = held(&phones.list().with_file_name("phones-seen.lock"));
+    std::thread::scope(|scope| {
+        let removing = scope.spawn(|| phones.command(&["remove", "kept"]));
+        wait_for(4.0, "the end of the access", || (phones.get(&kept, "/api/works").status == 401).then_some(()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!removing.is_finished(), "a write that runs now could bring the entry back");
+        drop(lock);
+        assert_eq!(removing.join().unwrap().code, EXIT_OK);
+    });
     assert!(!seen.exists());
 }
 
@@ -323,9 +342,7 @@ fn a_disconnect_that_failed_changes_nothing() {
     let unknown = disconnect(&phones, Some(&key), "tablet");
     assert!(unknown.status == 500 && unknown.text().contains("no phone has the name tablet"), "{}", unknown.text());
 
-    let lock = std::fs::File::create(phones.list().with_extension("lock")).unwrap();
-    // SAFETY: flock on a descriptor that `lock` owns.
-    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0);
+    let lock = held(&phones.list().with_extension("lock"));
     std::thread::scope(|scope| {
         let busy = scope.spawn(|| disconnect(&phones, Some(&key), "pocket"));
         std::thread::sleep(Duration::from_millis(300));

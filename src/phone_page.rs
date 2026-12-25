@@ -3,6 +3,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
@@ -10,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use crate::error::Result;
 use crate::json::{self, Object, Value};
-use crate::phone::{self, Phone, Phones};
+use crate::phone::{self, other, Phone, Phones};
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os};
 
 const SEEN_FILE: &str = "phones-seen";
+const SEEN_LOCK_FILE: &str = "phones-seen.lock";
+const SEEN_LOCK_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const TAILSCALE_ENV: &str = "SENPAI_TAILSCALE";
 /// The system starts the service without the `PATH` of the person.
 const TAILSCALE_FOLDERS: [&str; 3] = ["/usr/local/bin", "/opt/homebrew/bin", "/Applications/Tailscale.app/Contents/MacOS"];
@@ -26,9 +29,8 @@ const MAX_AGENT_CHARS: usize = 300;
 struct Visit {
     phone: String,
     seen: u64,
-    /// False for a time from the file, which says only on which day it was.
     is_exact: bool,
-    saved: u64,
+    tried_to_save: u64,
     ip: Option<IpAddr>,
     agent: String,
 }
@@ -65,9 +67,16 @@ fn load(home: &Path) -> Vec<Visit> {
     let visit = |saved: &Value| {
         let seen = saved.get("seen")?.as_int()?.try_into().ok()?;
         let ip = text(saved, "ip").and_then(|ip| ip.parse().ok());
-        Some(Visit { phone: text(saved, "key")?, seen, is_exact: false, saved: seen, ip, agent: text(saved, "agent")? })
+        Some(Visit { phone: text(saved, "key")?, seen, is_exact: false, tried_to_save: seen, ip, agent: text(saved, "agent")? })
     };
     saved.as_ref().and_then(|saved| saved.get("phones")?.as_array()).map(|all| all.iter().filter_map(visit).collect()).unwrap_or_default()
+}
+
+/// The service and `senpai phone remove` both write the file. Each reads the
+/// list of phones under this lock, so no write brings a removed phone back.
+fn lock(home: &Path) -> Result<std::fs::File> {
+    let lock = os::lock(&home.join(SEEN_LOCK_FILE), SEEN_LOCK_WAIT).map_err(|e| other(format!("unable to lock {SEEN_FILE}: {e}")))?;
+    lock.ok_or_else(|| other(format!("another senpai writes {SEEN_FILE}")))
 }
 
 fn save(home: &Path, visits: &mut Vec<Visit>) -> Result<()> {
@@ -86,8 +95,7 @@ fn save(home: &Path, visits: &mut Vec<Visit>) -> Result<()> {
 }
 
 pub(crate) fn forget_removed(home: &Path) {
-    let mut visits = load(home);
-    if let Err(error) = save(home, &mut visits) {
+    if let Err(error) = lock(home).and_then(|_lock| save(home, &mut load(home))) {
         diag::write(&format!("senpai phone: {}\n", error.message()));
     }
 }
@@ -125,14 +133,13 @@ impl Visits {
         let agent = address::header(request, "User-Agent").unwrap_or_default().chars().take(MAX_AGENT_CHARS).collect();
         let mut visits = self.visits.lock().expect("the visits");
         let before = visits.iter().position(|visit| visit.phone == phone.id()).map(|at| visits.swap_remove(at));
-        let saved = before.map_or(0, |visit| visit.saved);
-        let is_new_day = os::local_day(saved) != os::local_day(now);
-        // A write that fails is not tried again until tomorrow either.
-        visits.push(Visit { phone: phone.id().to_string(), seen: now, is_exact: true, saved: if is_new_day { now } else { saved }, ip, agent });
+        let tried_to_save = before.map_or(0, |visit| visit.tried_to_save);
+        let is_new_day = os::local_day(tried_to_save) != os::local_day(now);
+        visits.push(Visit { phone: phone.id().to_string(), seen: now, is_exact: true, tried_to_save: if is_new_day { now } else { tried_to_save }, ip, agent });
         if !is_new_day {
             return;
         }
-        if let Err(error) = inbox::home().and_then(|home| save(&home, &mut visits)) {
+        if let Err(error) = inbox::home().and_then(|home| lock(&home).and_then(|_lock| save(&home, &mut visits))) {
             diag::write(&format!("senpai serve: {}\n", error.message()));
         }
     }
@@ -223,7 +230,7 @@ fn tailscale_program() -> Option<PathBuf> {
 
 fn ask_tailscale() -> Network {
     let Some(program) = tailscale_program() else { return Network::Problem("senpai did not find Tailscale, so the names of the devices are missing.") };
-    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]), "tailscale", LOOK_LIMIT);
+    let answer = inbox::run_helper(Command::new(program).args(["status", "--json"]).process_group(0), "tailscale", LOOK_LIMIT);
     let status = answer.ok().filter(|(is_good, _)| *is_good).and_then(|(_, printed)| json::loads_str(std::str::from_utf8(&printed).ok()?).ok());
     match status {
         Some(status) if status.get("BackendState").is_some_and(|state| state.is_str("Running")) => known_network(&status),

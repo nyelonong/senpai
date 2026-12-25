@@ -735,7 +735,7 @@ on the phone empties within a few seconds. To come back, the phone needs a new c
 
 - The device and the last use are only to look at. No access depends on them.
 - The page runs `tailscale status --json` only while somebody looks at **Phones**, at most every 30
-  seconds, and ends it after 5 seconds. When Tailscale does not answer, the list still opens.
+  seconds, and ends it after 5 seconds, with all that it started. When Tailscale does not answer, the list still opens.
 - The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
   `SENPAI_TAILSCALE` names another program for this, or `none`.
 - **In use now** means a request in the last minute. The exact time is only in memory. The file

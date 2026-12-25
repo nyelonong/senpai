@@ -75,7 +75,7 @@ impl Tailscale {
         let body = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$*" >> calls
-if [ -e hangs ]; then exec sleep 60; fi
+if [ -e hangs ]; then sleep 60 & echo $! > hanging; wait; fi
 if [ -e fails ]; then
   case "$*" in $(cat fails)) echo "tailscaled does not answer" >&2; exit 1 ;; esac
 fi

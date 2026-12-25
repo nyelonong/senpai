@@ -455,7 +455,8 @@ fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
 }
 
 /// Runs a helper command for at most `limit` and returns whether it
-/// succeeded and what it printed.
+/// succeeded and what it printed. At the limit, a command that has a process
+/// group of its own ends with all that it started.
 pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>), String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -472,6 +473,14 @@ pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> 
     });
     let deadline = Instant::now() + limit;
     let gave_up = |child: &mut std::process::Child| {
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: the child is not waited for yet, so its id is still its own,
+        // and the group is signalled only when the child leads it.
+        unsafe {
+            if libc::getpgid(pid) == pid {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
         let _ = child.kill();
         let _ = child.wait();
         Err(format!("{name} did not answer"))

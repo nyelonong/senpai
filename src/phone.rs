@@ -52,7 +52,7 @@ fingerprint while you add it, it can also decide a review, answer a question and
 stop a program, and it asks for your face or finger each time.
 ";
 
-fn other(text: impl Into<String>) -> Error {
+pub(crate) fn other(text: impl Into<String>) -> Error {
     Error::Other(text.into())
 }
 

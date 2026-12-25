@@ -897,7 +897,7 @@ function deviceTexts({device}, data) {
   return [device.model || device.kind || "Not known", [isSure && device.kind && !device.model ? "Model not known" : "", device.name || (isSure ? "Not found in Tailscale" : ""), device.browser].filter(Boolean).join(" · ")];
 }
 
-const disconnecting = {name: "", asked: 0, isSent: false, problem: ""};
+const disconnecting = {name: "", asked: 0, isSent: false, failed: "", problem: ""};
 
 function changeDisconnecting(change, focused) {
   Object.assign(disconnecting, change);
@@ -907,15 +907,18 @@ function changeDisconnecting(change, focused) {
 
 async function disconnect(name) {
   changeDisconnecting({isSent: true});
-  const {problem = ""} = await send("phones/remove", {name});
-  Object.assign(disconnecting, {name: "", isSent: false, problem: problem && "Could not disconnect " + name + ". " + capital(problem)});
+  const {problem, status, notSent} = await send("phones/remove", {name});
+  const isRefused = Boolean(status || notSent);
+  const failure = problem ? name + (isRefused ? " is not disconnected. " : " may still have access. ") + capital(problem) : "";
+  Object.assign(disconnecting, {name: "", isSent: false, failed: failure && name, problem: failure});
   const isHere = () => route().place === "phones";
-  if (!problem) toast(name + " is disconnected.");
-  else if (isHere()) drawPhones();
-  else toast(disconnecting.problem);
+  if (!failure) toast(name + " is disconnected.");
+  else if (!isHere()) toast(failure);
   drawnPhones = "";
   await refresh();
-  if (isHere()) app.querySelector("h1")?.focus({preventScroll: true});
+  if (!isHere()) return;
+  if (!drawnPhones) drawPhones();
+  app.querySelector("h1")?.focus({preventScroll: true});
 }
 
 function phoneButton(name, action, text, press) {
@@ -936,9 +939,7 @@ function askRow(name, title) {
   cancel.setAttribute("aria-describedby", text.id);
   const cell = el("td", "", el("div", "choices", text, out, cancel));
   cell.colSpan = 5;
-  const row = el("tr", "asks strong", el("td", "", ...title), cell);
-  row.addEventListener("keydown", event => { if (event.key === "Escape" && !disconnecting.isSent) back(); });
-  return row;
+  return el("tr", "asks strong", el("td", "", ...title), cell);
 }
 
 function phoneRow(phone, data) {
@@ -947,13 +948,15 @@ function phoneRow(phone, data) {
   const title = [phone.name, isNewPhone(phone.added) ? el("span", "new", "New") : null, phone.here ? el("span", "soft device", " · this phone") : null,
     phone.device?.account ? el("div", "red", "Another Tailscale account: " + phone.device.account) : null];
   if (disconnecting.name === phone.name) return askRow(phone.name, title);
-  const ask = () => changeDisconnecting({name: phone.name, asked: Date.now(), problem: ""}, "cancel " + phone.name);
+  const ask = () => changeDisconnecting({name: phone.name, asked: Date.now(), failed: "", problem: ""}, "cancel " + phone.name);
+  const out = PHONE ? null : phoneButton(phone.name, "disconnect", "Disconnect", ask);
+  if (out) out.disabled = disconnecting.isSent;
   const deviceLine = el("div", "device", details);
   deviceLine.title = details;
   return el("tr", isNewPhone(phone.added) || phone.device?.account ? "strong" : "", el("td", "", ...title, el("small", "", small.join(" · ")), el("small", "", details)),
     el("td", "wide", device, deviceLine), el("td", "wide soft", whatItDoes(phone)), el("td", "wide soft", addedText(phone.added)),
     el("td", (PHONE ? "number" : "wide") + (isInUse(phone) ? "" : " soft"), usedMark(phone)),
-    PHONE ? null : el("td", "", el("div", "choices", phoneButton(phone.name, "disconnect", "Disconnect", ask))));
+    out && el("td", "", el("div", "choices", out)));
 }
 
 function phonesLead(phones) {
@@ -986,6 +989,11 @@ let drawnPhones = "";
 function drawPhones(moved = false) {
   const {status, body} = phonesAnswer;
   const data = JSON.parse(body);
+  const {failed} = disconnecting;
+  if (failed && status === 200 && !data.phones.some(phone => phone.name === failed)) {
+    Object.assign(disconnecting, {failed: "", problem: ""});
+    toast(failed + " is disconnected.");
+  }
   draw(app, status === 200 ? phonesView(data) : [el("div", "head", heading("Phones")), el("p", "none", data.error)], moved);
 }
 
@@ -993,7 +1001,7 @@ function showPhones(answer, hash, moved) {
   const drawing = answer.body + Math.floor(Date.now() / 60000);
   shown = {key: hash};
   phonesAnswer = answer;
-  if (moved && !disconnecting.isSent) Object.assign(disconnecting, {name: "", problem: ""});
+  if (moved && !disconnecting.isSent) Object.assign(disconnecting, {name: "", failed: "", problem: ""});
   if (moved || drawing !== drawnPhones) drawPhones(moved);
   drawnPhones = drawing;
   finish(moved);

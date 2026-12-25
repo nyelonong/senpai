@@ -93,13 +93,13 @@ impl Visitor {
 }
 
 pub(crate) fn menu(base: &str) -> String {
-    let link = |place: &str, hash: &str, name: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"><span>{name}</span></a>");
-    // Only the data of the page tells whether there are phones.
-    let phones = link("phones", "/phones", "Phones").replacen('>', " hidden>", 1);
+    let link = |place: &str, hash: &str, name: &str, more: &str| format!("<a data-place=\"{place}\" href=\"{base}#{hash}\"{more}><span>{name}</span></a>");
+    let until_there_are_phones = " hidden";
     format!(
-        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{phones}<div id=\"rail-works\"></div></nav>",
-        link("you", "", "For you"),
-        link("running", "/running", "Running"),
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}<div id=\"rail-works\"></div></nav>",
+        link("you", "", "For you", ""),
+        link("running", "/running", "Running", ""),
+        link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }
 
