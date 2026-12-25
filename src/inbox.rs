@@ -1684,7 +1684,7 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             }
             html::respond(request, 204, Vec::new(), "text/plain");
         }
-        (tiny_http::Method::Get, ["vendor" | "font", _]) => serve_static(request, parts),
+        (tiny_http::Method::Get, [place @ ("vendor" | "font"), name]) => html::serve_static(request, place, name),
         (tiny_http::Method::Get, ["api", "items"]) => {
             let items = Object::new().with("items", service.items_value(true));
             let body = json::dumps(&Value::Object(items), json::COMPACT).into_bytes();
@@ -1715,18 +1715,6 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         }
         (tiny_http::Method::Get | tiny_http::Method::Post, _) => html::fail(request, 404, "not found"),
         _ => html::fail(request, 501, "unsupported method"),
-    }
-}
-
-fn serve_static(request: tiny_http::Request, parts: &[&str]) {
-    let found = match parts {
-        ["vendor", name] => html::vendor(name).map(|data| (data, "text/javascript; charset=utf-8")),
-        ["font", name] => html::font(name).map(|data| (data, "font/woff2")),
-        _ => None,
-    };
-    match found {
-        Some((data, kind)) => html::respond(request, 200, data.to_vec(), kind),
-        None => html::fail(request, 404, "not found"),
     }
 }
 

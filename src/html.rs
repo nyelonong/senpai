@@ -55,7 +55,7 @@ const QUESTIONS_VIEW: &str = include_str!("../assets/review-questions.js");
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
 const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
+const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js.gz");
 const GUIDE_DIAGRAM: &str = include_str!("../assets/guide-diagram.html");
 
 const FONTS: [(&str, &[u8]); 5] = [
@@ -113,21 +113,27 @@ fn review_menu(visitor: Visitor) -> String {
     format!("{}<a class=\"to-list\" href=\"/\">‹ For you</a>", menu("/", visitor))
 }
 
-/// A bundled font by file name, for other pages served by senpai.
-pub(crate) fn font(name: &str) -> Option<&'static [u8]> {
-    FONTS.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+/// Every browser that can run the pages accepts gzip, so senpai keeps no plain
+/// copy of a script.
+pub(crate) fn serve_static(request: tiny_http::Request, place: &str, name: &str) {
+    let of = |files: &[(&str, &'static [u8])]| files.iter().find(|(known, _)| *known == name).map(|(_, data)| *data);
+    match (place, of(&VENDOR), of(&FONTS)) {
+        ("vendor", Some(script), _) => respond_script(request, script),
+        ("font", _, Some(font)) => respond_from(request, 200, font, font.len(), "font/woff2", CONTENT_SECURITY_POLICY),
+        _ => fail(request, 404, "not found"),
+    }
 }
 
-pub(crate) fn vendor(name: &str) -> Option<&'static [u8]> {
-    VENDOR.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+fn respond_script(request: tiny_http::Request, gzipped: &'static [u8]) {
+    respond_encoded(request, 200, gzipped, gzipped.len(), "text/javascript; charset=utf-8", CONTENT_SECURITY_POLICY, Some("gzip"));
 }
 
 const VENDOR: [(&str, &[u8]); 5] = [
-    ("markdown-it.min.js", include_bytes!("../assets/vendor/markdown-it.min.js")),
-    ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js")),
-    ("markdown-it-footnote.min.js", include_bytes!("../assets/vendor/markdown-it-footnote.min.js")),
-    ("highlight.min.js", include_bytes!("../assets/vendor/highlight.min.js")),
-    ("highlight-protobuf.min.js", include_bytes!("../assets/vendor/highlight-protobuf.min.js")),
+    ("markdown-it.min.js", include_bytes!("../assets/vendor/markdown-it.min.js.gz")),
+    ("markdown-it-task-lists.min.js", include_bytes!("../assets/vendor/markdown-it-task-lists.min.js.gz")),
+    ("markdown-it-footnote.min.js", include_bytes!("../assets/vendor/markdown-it-footnote.min.js.gz")),
+    ("highlight.min.js", include_bytes!("../assets/vendor/highlight.min.js.gz")),
+    ("highlight-protobuf.min.js", include_bytes!("../assets/vendor/highlight-protobuf.min.js.gz")),
 ];
 
 // ---------------------------------------------------------------------------
@@ -1039,6 +1045,10 @@ pub(crate) fn respond_with_policy(request: tiny_http::Request, status: u16, body
 }
 
 pub(crate) fn respond_from(request: tiny_http::Request, status: u16, body: impl Read, length: usize, content_type: &str, policy: &str) {
+    respond_encoded(request, status, body, length, content_type, policy, None);
+}
+
+fn respond_encoded(request: tiny_http::Request, status: u16, body: impl Read, length: usize, content_type: &str, policy: &str, encoding: Option<&str>) {
     let mut headers = vec![
         ("Content-Security-Policy", policy),
         ("X-Content-Type-Options", "nosniff"),
@@ -1049,6 +1059,7 @@ pub(crate) fn respond_from(request: tiny_http::Request, status: u16, body: impl 
     if status != 204 {
         headers.push(("Content-Type", content_type));
     }
+    headers.extend(encoding.map(|encoding| ("Content-Encoding", encoding)));
     let mut response = tiny_http::Response::new(status.into(), Vec::new(), body, Some(length), None);
     for (name, value) in headers {
         if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
@@ -1127,7 +1138,7 @@ pub(crate) fn diagram_asset(request: tiny_http::Request, path: &str) -> Option<t
         let policy = format!("{DIAGRAM_POLICY}; script-src 'nonce-{nonce}'");
         respond_with_policy(request, 200, body, "text/html; charset=utf-8", &policy);
     } else {
-        respond(request, 200, MERMAID.to_vec(), "text/javascript; charset=utf-8");
+        respond_script(request, MERMAID);
     }
     None
 }
@@ -1239,14 +1250,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
                 respond(request, 200, session.payload_json.clone(), "application/json; charset=utf-8");
             }
             Some("questions") => respond_json(request, questions(session, &query)),
-            Some("font") => {
-                let data = FONTS.iter().find(|(n, _)| *n == last).map(|(_, d)| d.to_vec()).unwrap_or_default();
-                respond(request, 200, data, "font/woff2");
-            }
-            Some("vendor") => {
-                let data = VENDOR.iter().find(|(n, _)| *n == last).map(|(_, d)| d.to_vec()).unwrap_or_default();
-                respond(request, 200, data, "text/javascript; charset=utf-8");
-            }
+            Some(place @ ("font" | "vendor")) => serve_static(request, place, &last),
             None => fail(request, 404, "not found"),
             Some(other) => {
                 let message = format!("{other} needs POST");

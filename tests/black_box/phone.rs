@@ -261,6 +261,9 @@ fn a_code_adds_a_phone_once() {
     assert_eq!(known.json()["works"][0]["title"], json!("Build with AI"));
     let page = phones.get(cookie, "/").text();
     assert!(page.contains("id=\"app\"") && page.contains("data-phone") && page.contains("/phone/manifest.json"), "{page}");
+    for script in ["/vendor/markdown-it.min.js", "/senpai-diagram/mermaid.js"] {
+        assert!(phones.get(cookie, script).gunzipped().starts_with("/*!"), "{script}");
+    }
     assert!(!phones.service.get("/", None).text().contains("<html lang=\"en\" data-phone"), "the page of the computer stays the same");
 
     use std::os::unix::fs::PermissionsExt;

@@ -6,6 +6,11 @@ code is MIT, but these files retain their own terms. Complete direct and bundled
 notices are provided in [NOTICE](../NOTICE) and the license files below. Embedded
 legal comments and all shipped binary/minified bytes are preserved.
 
+The scripts in `vendor/` are stored with gzip, as `NAME.gz`, and senpai sends them
+that way. The names, sizes and digests here are those of the file inside. To make
+one again: `gzip -9n < mermaid.min.js > mermaid.min.js.gz`. Another gzip can give
+other compressed bytes; `node --test tests/test_diff_view.js` checks the file inside.
+
 ## Matching published builds
 
 Versions below identify npm packages, not necessarily font design versions.
@@ -67,7 +72,7 @@ copyright/terms. Do not describe those references as an exact build lock.
 
 ## Shipped SHA-256
 
-These digests cover the actual distributed bytes, including the task-list
+These digests cover the actual distributed bytes, of a script after decompression,, including the task-list
 modification. They are content checks, not a security or vulnerability assessment.
 
 | File | SHA-256 |
@@ -76,6 +81,7 @@ modification. They are content checks, not a security or vulnerability assessmen
 | `vendor/markdown-it-task-lists.min.js` | `4f3b23f41bb3787957da2602fbccc4df0d017928c1fce62583159e096b832a81` |
 | `vendor/markdown-it-footnote.min.js` | `d6fee58a3b56c5742fa18f3e01f1d317cc99975683ebd39c9195cb2aff0c2e42` |
 | `vendor/highlight.min.js` | `471ef9ae90c407af440fcdc48edfeeb562106b3267bd12d99071c162fb52ed32` |
+| `vendor/highlight-protobuf.min.js` | `22faafea7ddd968f9f4fd73791400c36a3e1a24005c86903dd7f6479cb144206` |
 | `vendor/mermaid.min.js` | `bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5` |
 | `fonts/inter-latin-var.woff2` | `f052ee44c3728dfd23aba8a4567150bc314d23903026fbb6ad089422c2df56af` |
 | `fonts/source-serif-4-latin-var.woff2` | `42c9a2125f752f225d8aa7b1d95075c4c6a7f91e78d521a50ae318b9ab15bd04` |

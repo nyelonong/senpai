@@ -190,6 +190,12 @@ fn drain<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec
     })
 }
 
+pub fn gunzip(data: &[u8]) -> String {
+    let plain = run_with(Command::new("gzip").arg("-dc"), Some(data), 30);
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    plain.stdout
+}
+
 /// Starts a command with piped output, for tests that interact while it runs.
 pub fn spawn(command: &mut Command) -> Child {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -334,6 +340,12 @@ impl Response {
 
     pub fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("body is not JSON ({e}): {}", self.text()))
+    }
+
+    /// The body as a browser reads it, from an answer that must be compressed.
+    pub fn gunzipped(&self) -> String {
+        assert_eq!((self.status, self.header("Content-Encoding")), (200, Some("gzip")));
+        gunzip(&self.body)
     }
 
     /// A header by name, ignoring case.

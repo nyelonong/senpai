@@ -114,6 +114,8 @@ fn open_prints_the_address_of_the_page() {
         assert!(text.contains(name), "the page loads {name}");
         assert_eq!(page.get(name).status, 200, "{name}");
     }
+    assert!(page.get("vendor/markdown-it.min.js").gunzipped().starts_with("/*! markdown-it"));
+    assert!(get(&format!("{}/senpai-diagram/mermaid.js", page.host())).gunzipped().contains("mermaid"));
     assert_eq!(page.get("vendor/missing.js").status, 404);
     page.desk.ok(&["task", "add", "Draw it"]);
     for path in ["api/works", "api/works/build-with-ai/1"] {

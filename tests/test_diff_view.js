@@ -1872,7 +1872,12 @@ test('the phones have a place of their own only when phones are set up', () => {
   assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
 });
 
-const vendor = name => fs.readFileSync(path.join(__dirname, '../assets/vendor', name), 'utf8');
+const vendor = name => require('node:zlib').gunzipSync(fs.readFileSync(path.join(__dirname, '../assets/vendor', name + '.gz')));
+const vendorModule = name => {
+  const module = {exports: {}};
+  new Function('module', 'exports', vendor(name).toString())(module, module.exports);
+  return module.exports;
+};
 
 function diagramFrame({dark = true} = {}) {
   const parts = {};
@@ -1883,7 +1888,7 @@ function diagramFrame({dark = true} = {}) {
     Option: function (text) { this.text = text; }, document: {getElementById: part, body: {}},
     getComputedStyle: () => ({backgroundColor: dark ? 'rgb(25, 28, 33)' : 'rgb(255, 255, 255)'}),
     matchMedia: query => ({matches: query.includes('dark') && dark, addEventListener() {}})});
-  vm.runInContext(vendor('mermaid.min.js'), context);
+  vm.runInContext(vendor('mermaid.min.js').toString(), context);
   vm.runInContext(pageOf('guide-diagram.html').match(/<script nonce="__SENPAI_DIAGRAM_NONCE__">([\s\S]*?)<\/script>/)[1], context);
   return context;
 }
@@ -1893,9 +1898,9 @@ const nodeAt = (svg, id) => svg.match(new RegExp(`class="node[^"]*" data-id="${i
 
 test('each vendored file is the file that PROVENANCE names', () => {
   const rows = [...pageOf('PROVENANCE.md').matchAll(/^\| `([^`]+)` \| `([0-9a-f]{64})` \|$/gm)];
-  assert.equal(rows.length, 11);
+  assert.equal(rows.length, 12);
   for (const [, name, hash] of rows) {
-    const file = fs.readFileSync(path.join(__dirname, '../assets', name));
+    const file = name.startsWith('vendor/') ? vendor(name.slice('vendor/'.length)) : fs.readFileSync(path.join(__dirname, '../assets', name));
     assert.equal(require('node:crypto').createHash('sha256').update(file).digest('hex'), hash, name);
   }
   assert.ok(rows.some(([, , hash]) => hash === 'bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5'), 'Mermaid 13.0.0');
@@ -2789,7 +2794,7 @@ function linksPage(text, files = {}) {
   const lines = [], node = (tag, className, ...children) => ({tag, className, dataset: {}, classList: {add() {}}, children: children.filter(child => child !== null && child !== '')});
   const page = pageOf('work.html');
   const listeners = {};
-  const context = vm.createContext({URL, listeners, location: {hash: ''}, addEventListener: (type, listener) => { listeners[type] = listener; }, document: {addEventListener: (type, listener) => { listeners[type] = listener; }}, markdownit: require('../assets/vendor/markdown-it.min.js'), md: {renderer: {rules: {}}},
+  const context = vm.createContext({URL, listeners, location: {hash: ''}, addEventListener: (type, listener) => { listeners[type] = listener; }, document: {addEventListener: (type, listener) => { listeners[type] = listener; }}, markdownit: vendorModule('markdown-it.min.js'), md: {renderer: {rules: {}}},
     decoded: text => { try { return decodeURIComponent(text); } catch { return text; } }, folder: path => path.split('/').pop(), el: node,
     link: (className, href, ...children) => ({...node('a', className, ...children), href}), outside: anchor => ({...anchor, target: '_blank', rel: 'noopener noreferrer'}),
     scrollBackToSought() {}, ask: async address => { lines.push(address); return {status: files.status || 200, body: JSON.stringify({paths: files.paths || {}, notes: files.notes || {}})}; }});

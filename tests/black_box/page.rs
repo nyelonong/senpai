@@ -2066,8 +2066,10 @@ fn rows_as_shown(case: &Case, path: &str) -> Vec<Value> {
             .map(|name| js_function(&script, name))
             .collect();
     let mut session = case.session();
+    let hljs = case.base.join("highlight.js");
+    write(&hljs, &gunzip(&std::fs::read(root_dir().join("assets/vendor/highlight.min.js.gz")).expect("the bundled script")));
     let request = json!({
-        "hljs": root_dir().join("assets/vendor/highlight.min.js").to_string_lossy(),
+        "hljs": hljs.to_string_lossy(),
         "file": case.file(&session.payload(), path),
     });
     case.keep(session);
@@ -2101,8 +2103,7 @@ fn a_proto_file_is_highlighted_by_the_scripts_the_page_loads() {
     let mut program = String::new();
     for src in find_all(r#"<script [^>]*src="(vendor/highlight[^"]+)"></script>"#, &page) {
         let response = get(&format!("{}{src}", session.url));
-        assert_eq!(200, response.status, "{src}");
-        program.push_str(&String::from_utf8(response.body).expect("UTF-8"));
+        program.push_str(&response.gunzipped());
         program.push('\n');
     }
     case.keep(session);
