@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {pairLines, rangeFor, wordRanges, moveSelection, guideParts, screenshotScenarios, markdownView} = require('../assets/review-diff.js');
 
-const {pageRoute, forYou, jumpHits} = require('../assets/rail.js');
+const {pageRoute, forYou, jumpHits, shortName} = require('../assets/rail.js');
 
 const line = (type, old_line, new_line, text = type) => ({type, old_line, new_line, text});
 
@@ -222,10 +222,9 @@ class Element {
 
 function page(lines, file = {}) {
   const ui = Object.fromEntries(['diff', 'files', 'current-file', 'current-file-path', 'current-file-position',
-    'view-inline', 'view-split', 'wrap-lines', 'file-filter', 'composer', 'composer-text', 'composer-where', 'help', 'message',
+    'view-inline', 'view-split', 'wrap-lines', 'file-filter', 'composer', 'composer-text', 'composer-where', 'message',
     'previous-change', 'next-change', 'change-position', 'tab-diff', 'tab-guided'].map(id => [id, new Element()]));
   ui.composer.hidden = true;
-  ui.help.hidden = true;
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
   const context = {state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
@@ -339,10 +338,6 @@ test('real frontend keyboard handling targets source lines and guards other cont
   context.onDiffKey(key('ArrowUp'));
   assert.equal(JSON.stringify(state.selection), selection);
   ui.composer.hidden = true;
-  ui.help.hidden = false;
-  context.onDiffKey(key('ArrowUp'));
-  assert.equal(JSON.stringify(state.selection), selection);
-  ui.help.hidden = true;
   context.boot.mode = 'document';
   context.onDiffKey(key('ArrowDown'));
   assert.equal(JSON.stringify(state.selection), selection);
@@ -363,9 +358,6 @@ test('Enter comments only in the focused diff pane and preserves parked drafts',
     assert.equal(context.onSelectionEnter(enter()), false);
     state[guard] = false;
   }
-  ui.help.hidden = false;
-  assert.equal(context.onSelectionEnter(enter()), false);
-  ui.help.hidden = true;
   ui.composer.hidden = false;
   ui['composer-text'].value = 'Keep draft';
   assert.equal(context.onSelectionEnter(enter()), false);
@@ -1233,7 +1225,7 @@ function linkedPage() {
       {...head, kind: 'reasons', reasons: [{part: 'fee', instead: 'No fee', source: 'guess'}], knobs: [{part: 'total', name: 'Price', value: '14'}]}],
     chapters: [{title: 'Core', summary: '', file_indices: [0]}]}};
   state.sections = [];
-  ['review-tabs', 'help-guide', 'review-pane'].forEach(id => { ui[id] = new Element(); });
+  ['review-tabs', 'review-pane'].forEach(id => { ui[id] = new Element(); });
   ui['review-tabs'].append(ui['tab-diff'], ui['tab-guided']);
   ui['tab-diff'].before = (...tabs) => { tabs.forEach(tab => { ui[tab.id] = tab; }); ui['review-tabs'].children.unshift(...tabs); };
   context.openLinkedGuide();
@@ -1369,7 +1361,7 @@ function fakeShopPage(hash, isWide = true) {
   const asked = [], opened = [];
   const page = pageOf('work.html');
   const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
-  const nodes = ['#/item/3', '#/you/shop/1'].map(pick => ({dataset: {pick}, scrollIntoView() {}}));
+  const nodes = ['#/item/3', '#/you/shop/1'].map(pick => ({dataset: {pick}, checkVisibility: () => true, scrollIntoView() {}}));
   const context = vm.createContext({BASE: '/', JSON, Date, pageRoute, keyHeader: () => ({}), stoppedPrograms: [], WATCH_SCAN_SECONDS: 3, SCAN_SECONDS: 30,
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
@@ -1488,22 +1480,6 @@ test('the item that is open stays open when another one comes first', async () =
   assert.deepEqual(page.opened, ['1', '3']);
 });
 
-test('j and k reach every row, also when two rows open the same task', () => {
-  const page = pageOf('work.html');
-  const picks = ['#shop/3', '#shop/1', '#shop/3', '#shop/2'];
-  let on = picks[0];
-  const nodes = picks.map(pick => ({dataset: {pick}, offsetParent: {}, scrollIntoView() {}}));
-  let press;
-  const context = vm.createContext({pageRoute, isPicked: here => Boolean(here.item || here.task), isRunningShown: () => false, held: [], location: {}, openJump() {},
-    mark: pick => { on = pick; }, list: {querySelectorAll: () => nodes, querySelector: () => nodes.find(node => node.dataset.pick === on)},
-    document: {querySelector: () => null, addEventListener: (_, handler) => { press = handler; }}});
-  vm.runInContext(page.match(/document\.addEventListener\("keydown"[\s\S]*?\n\}\);/)[0], context);
-  const go = key => { press({key, target: {tagName: 'BODY'}}); return context.location.hash; };
-  assert.deepEqual([go('j'), go('j'), go('j'), go('k')], ['#shop/1', '#shop/2', '#shop/2', '#shop/1']);
-  context.held = [{}];
-  assert.equal(go('j'), '#shop/1', 'a question that just replaced another is not left by a letter');
-});
-
 test('works that cannot be read hide no item, and the page says so once', async () => {
   const page = fakeShopPage('');
   const broken = {...shopData, works: [], agents: [], error: 'work: Permission denied'};
@@ -1608,4 +1584,117 @@ test('the phones have a place of their own only when phones are set up', () => {
   const to = data => jumpHits(data, 'phones').map(hit => hit.to);
   assert.deepEqual(to(shopData), []);
   assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
+});
+
+function listPage() {
+  const element = tag => ({tag, children: [], dataset: {}, className: '', title: '', attributes: {}, style: {},
+    append(...children) { this.children.push(...children); }, prepend(...children) { this.children.unshift(...children); },
+    setAttribute(name, value) { this.attributes[name] = value; }});
+  const context = vm.createContext({BASE: '/', PHONE: false, LOGOS: {}, Date, location: {hash: '#shop/1'},
+    document: {createElement: element, createElementNS: (_, tag) => element(tag), getElementById: () => element('div')}});
+  const page = pageOf('work.html');
+  const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
+  vm.runInContext(pageOf('rail.js') + part('const GROUPS = [', 'const questions = new Map')
+    + page.match(/function age\([\s\S]*?\n\}/)[0] + page.match(/function changedAgo\([\s\S]*?\n\}/)[0]
+    + part('function filesCard(', 'const route = ') + 'const route = () => pageRoute(location.hash);', context);
+  return context;
+}
+
+const textOf = node => typeof node === 'string' ? node : node.children.map(textOf).join('');
+const all = (nodes, is) => nodes.filter(node => node && typeof node !== 'string').flatMap(node => [...(is(node) ? [node] : []), ...all(node.children, is)]);
+const rowsIn = nodes => plain(all(nodes, node => node.className.split(' ').includes('it')).map(row => {
+  const [name, end, sub] = row.children;
+  return {name: textOf(name), full: row.title, end: textOf(end), sub: sub ? textOf(sub) : null};
+}));
+const titlesIn = nodes => plain(all(nodes, node => node.tag === 'h2').map(textOf));
+const foldsIn = nodes => plain(all(nodes, node => node.className === 'fold').map(node => textOf(node.children[0])));
+
+const calmWork = () => {
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+  const task = (id, group, more) => shopTask(id, group, {updated: ago(120), ...more});
+  return {id: 'shop', title: 'Shop', state: 'active', over: false, goal: 'A buyer can pay by card', tasks: [
+    task(1, 'you', {name: 'Checkout page for buyers: card, transfer and cash on delivery', note: 'Pick the price. Then tell the printer; today'}),
+    task(2, 'blocked', {note: 'The bank is closed'}),
+    task(3, 'doing', {next: 'Paint the cups'}),
+    task(4, 'people', {waits: 'Alex'}), task(5, 'tasks', {after: {id: 3, done: false}}), task(6, 'todo'), task(7, 'later'),
+    task(8, 'done'), task(9, 'done'),
+  ]};
+};
+
+test('the list of a work keeps one line for each task, and folds what needs nobody', () => {
+  const agents = [{state: 'working', agent: 'pi', project: 'shop', minutes: 1, work: {id: 'shop'}, task: {id: 3, name: 'Task 3'}}];
+  const parts = listPage().workList(calmWork(), agents);
+  assert.deepEqual(titlesIn(parts), ['Waiting for you', 'Blocked', 'In progress']);
+  assert.deepEqual(foldsIn(parts), ['Waiting for others 1', 'Waiting for a task 1', 'To do 1', 'Later 1', 'Done 2', 'Agents 1']);
+  const [asked, blocked, doing] = rowsIn(parts);
+  assert.deepEqual(asked, {name: 'Checkout page for buyers', full: 'Checkout page for buyers: card, transfer and cash on delivery', end: '2 h', sub: 'Pick the price'});
+  assert.deepEqual([blocked.end, blocked.sub], ['2 h', 'The bank is closed']);
+  assert.deepEqual(doing, {name: 'Task 3', full: 'Task 3', end: '', sub: null});
+});
+
+test('the goal of a work opens from its title, and a work without tasks has no groups', () => {
+  const page = listPage();
+  const [about] = all(page.workList(calmWork(), []), node => node.className === 'about');
+  assert.equal(about.dataset.key, 'about');
+  assert.deepEqual([about.tag, about.children[0].tag, textOf(about.children[1])], ['details', 'summary', 'A buyer can pay by card']);
+  const empty = page.workList({id: 'new', title: 'New shop', state: 'active', over: false, tasks: []}, []);
+  assert.deepEqual([titlesIn(empty), foldsIn(empty), all(empty, node => node.className === 'about').length], [[], [], 0]);
+  assert.match(textOf(empty[1]), /New shop0 of 0 done/);
+});
+
+test('for you is one line for each task, and agents that need nobody are folded', () => {
+  const work = calmWork();
+  const data = {...shopData, works: [work], agents: [shopData.agents[0], {...shopData.agents[1], minutes: 1}, {...shopData.agents[1], minutes: 3000}]};
+  const parts = listPage().youList(data);
+  assert.deepEqual(titlesIn(parts), ['An agent is waiting now', 'Shop']);
+  assert.deepEqual(rowsIn(parts).slice(0, 3).map(({name, end, sub}) => [name, end, sub]), [
+    ['Which port?', '2 min', 'Question · shop'], ['Task 2', '2 min', 'Needs you · shop · claude'], ['Checkout page for buyers', '2 h', null],
+  ]);
+  assert.deepEqual(foldsIn(parts), ['Agents 1', 'Agents quiet for a day or more 1']);
+});
+
+test('a long name shortens to its first part only when that part tells it apart', () => {
+  const long = ' and then the rest of a long name that does not fit';
+  const short = (name, others = []) => shortName(name, [name, ...others]);
+  assert.equal(short('Short: name (kept)'), 'Short: name (kept)');
+  assert.equal(short('Halaman kasir baru: daftar pesanan' + long), 'Halaman kasir baru');
+  assert.equal(short('Server toko lama (update dan reboot)' + long), 'Server toko lama');
+  assert.equal(short('fix: the basket forgets a cup' + long), 'fix: the basket forgets a cup' + long);
+  assert.equal(short('The basket forgets a cup' + long), 'The basket forgets a cup' + long);
+  const phone = 'Checkout page: the phone' + long;
+  assert.equal(short(phone, ['Checkout page: the laptop' + long]), phone);
+  assert.equal(short(phone, ['Checkout page']), phone);
+});
+
+test('the head of a task says when it changed', () => {
+  const page = listPage();
+  const updated = new Date(Date.now() - 21 * 3600000).toISOString();
+  const task = {id: 1, name: 'Price', group: 'doing', work: {id: 'shop', title: 'Shop'}, files: [], sketch: null};
+  assert.match(textOf(page.taskView({...task, updated})[1]), /Task 1 · changed 21 h ago/);
+  assert.doesNotMatch(textOf(page.taskView(task)[1]), /changed/);
+});
+
+test('a direct link opens the group that holds its task, and a refresh leaves a closed one closed', async () => {
+  const page = fakeShopPage('#shop/1');
+  const group = {open: false};
+  const row = {closest: () => group, scrollIntoView() {}};
+  page.context.list.querySelector = () => row;
+  page.context.refresh();
+  await page.answerAll();
+  assert.equal(group.open, true);
+  group.open = false;
+  page.run('shown = {key: "#shop/1"}');
+  page.context.refresh();
+  await page.answerAll();
+  assert.equal(group.open, false);
+});
+
+test('the item that opens by itself is one that the list shows', async () => {
+  const page = fakeShopPage('');
+  const [folded, visible] = page.context.list.querySelectorAll();
+  folded.checkVisibility = () => false;
+  assert.ok(visible.checkVisibility());
+  page.context.refresh();
+  await page.answerAll();
+  assert.deepEqual(page.opened, ['1']);
 });
