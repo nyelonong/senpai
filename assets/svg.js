@@ -14,10 +14,17 @@ const CSS_PROPERTIES = words(`fill fill-opacity fill-rule stroke stroke-width st
 const CSS_FUNCTIONS = /^(rgba?|hsla?|matrix|translate|scale|rotate|skew[xy]|url)$/i;
 const PLAIN_SHEET = /^(?:\s*[\w.#*-]+(?:\s*,\s*[\w.#*-]+)*\s*\{[^{}()@\\]*\})*\s*$/;
 const NOT_DRAWN = /^(role|focusable|tabindex|content|xmlns|on.*|data-.*|aria-.*)$/;
+const NOT_A_LENGTH = /^(style|href|id|class)$/;
+const LENGTH = /^([rc]?[xy]|[xy][12]|r|width|height)$/;
 const MAX_VALUE = 200;
+const MAX_SHEET = 50000;
 // Measured in Chrome: each of these limits is at most a few seconds of work.
 const MAX_ELEMENTS = 10000;
-const MAX_LETTERS = 5e6;
+const MAX_LETTERS = 2e6;
+// A letter of a text, and a place for one letter, cost more than a letter of a path.
+const TEXT_WEIGHT = 10;
+const MAX_FONTS = 20;
+const MAX_FONT_NAMES = 6;
 const MAX_GRADIENT_WORK = 2e8;
 const MAX_DASH_WORK = 6e8;
 const MAX_RULE_WORK = 2e7;
@@ -76,7 +83,7 @@ function stylesOf({localName: kind, attributes, textContent}) {
 
 function namesOfParts(element) {
   const {localName: kind, attributes, parentNode, textContent} = element, styles = stylesOf(element);
-  if (!styles || !SVG_PARTS.has(kind) || parentNode?.localName === "style" || kind === "style" && !PLAIN_SHEET.test(textContent)) return null;
+  if (!styles || !SVG_PARTS.has(kind) || parentNode?.localName === "style" || kind === "style" && (textContent.length > MAX_SHEET || !PLAIN_SHEET.test(textContent))) return null;
   const names = [];
   for (const {value} of [...styles, ...[...attributes].filter(({localName}) => /transform$/i.test(localName))]) {
     const found = namesIn(value);
@@ -91,26 +98,40 @@ function namesOfParts(element) {
   return names;
 }
 
-function lettersOfElement({attributes, childNodes}) {
-  const drawn = [...attributes].filter(({localName}) => !NOT_DRAWN.test(localName) && localName !== "href").map(({value}) => value);
-  const texts = [...childNodes].filter(({nodeType}) => nodeType !== 1).map(({data}) => data);
-  return [...drawn, ...texts].reduce((sum, {length}) => sum + length, 20);
+function lettersOfElement({localName: kind, attributes, childNodes}) {
+  const isText = kind === "text" || kind === "tspan", weightOf = name => isText && SVG_LISTS.has(name) ? TEXT_WEIGHT : 1;
+  const drawn = [...attributes].filter(({localName}) => !NOT_DRAWN.test(localName) && localName !== "href").map(({localName, value}) => value.length * weightOf(localName));
+  const texts = [...childNodes].filter(({nodeType}) => nodeType !== 1).map(({data}) => data.length * (isText ? TEXT_WEIGHT : 1));
+  return [...drawn, ...texts].reduce((sum, letters) => sum + letters, 20);
 }
 
 const numbersIn = text => (text.replace(/#[\w.:-]+/g, "").match(/\d*\.?\d+(?:e[+-]?\d+)?/gi) || []).map(Number);
 
+function hasFewFonts(elements) {
+  const fonts = new Set(elements.flatMap(stylesOf).filter(({name}) => /^font(-family)?$/.test(name)).map(({value}) => value));
+  return fonts.size <= MAX_FONTS && [...fonts].every(value => value.split(",").length <= MAX_FONT_NAMES);
+}
+
+// A line can be longer than its numbers say, as in r="200in".
+const hasOtherUnit = value => /[\d.]\s*(?!px|e[+-]?\d)[a-z]/i.test(value) || numbersIn((value.match(/[\d.]+%/g) || []).join(" ")).some(number => number > 100);
+
 // How many dashes the longest line of a picture can have.
 function dashesIn(elements) {
   let longest = 0, shortest = Infinity;
-  for (const element of elements) {
+  for (const [i, element] of elements.entries()) {
     for (const {name, value} of stylesOf(element)) {
       const numbers = numbersIn(value);
+      if (i && /^(width|height)$/.test(name) && hasOtherUnit(value)) longest = Infinity;
       if (name !== "stroke-dasharray") longest = numbers.reduce((most, number) => Math.max(most, number), longest);
       else if (numbers.some(Boolean)) shortest = Math.min(shortest, numbers.reduce((sum, number) => sum + number, 0) / numbers.length);
     }
-    for (const {localName, value} of element.attributes) if (SVG_LISTS.has(localName) || SVG_ATTRIBUTES.has(localName) && !/^(style|href|id|class)$/.test(localName)) longest = numbersIn(value).reduce((most, number) => Math.max(most, number), longest);
+    for (const {localName, value} of element.attributes) {
+      if (!SVG_LISTS.has(localName) && (!SVG_ATTRIBUTES.has(localName) || NOT_A_LENGTH.test(localName))) continue;
+      longest = numbersIn(value).reduce((most, number) => Math.max(most, number), longest);
+      if (i && LENGTH.test(localName) && hasOtherUnit(value)) longest = Infinity;
+    }
   }
-  return longest / shortest;
+  return shortest === Infinity ? 0 : longest / shortest;
 }
 
 function sumsOf(numbers) {
@@ -152,6 +173,6 @@ function isPlainSvg(elements) {
     if (isInCopied[from] || inside(copiedUpTo, from)) return false;
     if (!isKind(from, "use")) drawn += inside(countsUpTo, from) * inside(lettersUpTo, to);
   }
-  const count = countsUpTo.at(-1), rules = elements.reduce((sum, {textContent}, i) => sum + (isKind(i, "style") ? textContent.split(":").length : 0), 0);
-  return count <= MAX_ELEMENTS && drawn <= MAX_LETTERS && gradientLetters * count <= MAX_GRADIENT_WORK && rules * count <= MAX_RULE_WORK && dashesIn(elements) * drawn <= MAX_DASH_WORK;
+  const count = countsUpTo.at(-1), rules = elements.reduce((sum, {textContent}, i) => sum + (isKind(i, "style") ? textContent.split(/[:,]/).length : 0), 0);
+  return count <= MAX_ELEMENTS && drawn <= MAX_LETTERS && gradientLetters * count <= MAX_GRADIENT_WORK && rules * count <= MAX_RULE_WORK && hasFewFonts(elements) && dashesIn(elements) * drawn <= MAX_DASH_WORK;
 }

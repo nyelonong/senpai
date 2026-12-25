@@ -3135,6 +3135,8 @@ test('only an SVG that is known to be cheap is drawn', () => {
     'arrows and a clip': marker + clip + '<g clip-path="url(#c)"><path marker-end="url(#m)"/><path style="marker-start:url(&#x22;#m&#x22;)"/></g>',
     'a plain style sheet': '<style>*{stroke-linejoin: round; stroke-linecap: butt} .a, .b-2{fill:#123}</style><path class="a"/>',
     'the look of other tools': '<svg version="1.1" contentStyleType="text/css" style="width:9px;height:9px;background:#FFF;enable-background:new 0 0 9 9;"><text font-family="Times,serif" style="font: 10px &#x27;Cups&#x27;, sans-serif; text-anchor: start"/></svg>',
+    'a size on paper': '<g width="9in"><rect width="9in"/></g>',
+    'dashes on a full background': '<rect width="100%" height="1e2%" stroke-dasharray="4px 2px"/><stop offset="50%"/>',
     'dashes': '<path stroke-dasharray="5, 2" d="M0 0C600 0 0 400 600 300"/>'.repeat(2000),
     'the notes of an editor': '<g data-cell="url(#x" aria-label="var(--a)" content="&#x3c;graph\\"><path/></g>',
   })) assert.equal(isPlain(svg), true, name);
@@ -3160,8 +3162,11 @@ test('only an SVG that is known to be cheap is drawn', () => {
     'copies of a long line': '<path id="cup" d="' + 'M9 9'.repeat(5000) + '"/>' + '<use href="#cup"/>'.repeat(300),
     'copies of a long text': '<text id="cup">' + 'cup '.repeat(5000) + '</text>' + '<use href="#cup"/>'.repeat(300),
     'more shapes than a page can draw': '<rect/>'.repeat(10001),
+    'a long text': '<text>' + 'cup '.repeat(60000) + '</text>', 'a place for each letter': '<text dx="' + '1 '.repeat(120000) + '">cup</text>',
+    'many fonts': Array.from({length: 21}, (_, i) => `<text font-family="Cups ${i}"/>`).join(''), 'many names for a font': '<text font-family="a,b,c,d,e,f,g"/>', 'long lists of names for a style': '<style>' + ('.x,'.repeat(100) + '.x{fill:red}').repeat(50) + '</style>' + '<path/>'.repeat(5000),
     'long gradients': stops(2000) + '<rect fill="url(#g)"/>'.repeat(6000),
-    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'many tiny dashes': ('<path stroke-dasharray="' + '.001 '.repeat(39) + '" d="M0 0H600"/>').repeat(300), 'dashes as wide as a letter': '<path font-size=".001" stroke-dasharray="1em"/>', 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
+    'tiny dashes': '<path stroke-dasharray=".001" d="M0 0H600"/>'.repeat(300), 'many tiny dashes': ('<path stroke-dasharray="' + '.001 '.repeat(39) + '" d="M0 0H600"/>').repeat(300), 'dashes as wide as a letter': '<path font-size=".001" stroke-dasharray="1em"/>', 'dashes on lines in inches': '<circle r="200in" stroke-dasharray="1"/>', 'dashes on lines as wide as letters': '<circle r="100em" stroke-dasharray="1"/>', 'dashes on lines wider than the picture': '<rect width="9000%" stroke-dasharray="1"/>', 'tiny dashes in a style': '<path style="stroke-dasharray:.001" d="M0 0H600"/>'.repeat(300), 'long dashed lines': '<path stroke-dasharray="1" d="M0 0H9e5"/>'.repeat(300),
+    'a very long style sheet': '<style>' + '.x,'.repeat(9e5) + '.x{fill:red}</style>',
     'many rules': '<style>' + '*{fill:red}'.repeat(5000) + '</style>' + '<path/>'.repeat(5000),
   })) assert.equal(isPlain(svg), false, name);
 });
