@@ -13,6 +13,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_can_only_look", a_phone_can_only_look),
     ("a_file_of_a_task_needs_an_address_of_its_phone", a_file_of_a_task_needs_an_address_of_its_phone),
     ("a_phone_gets_no_attached_markdown_with_a_key", a_phone_gets_no_attached_markdown_with_a_key),
+    ("a_phone_reads_the_documents_without_a_key", a_phone_reads_the_documents_without_a_key),
     ("a_look_from_a_phone_changes_nothing_on_the_computer", a_look_from_a_phone_changes_nothing_on_the_computer),
     ("the_two_doors_do_not_share_a_key", the_two_doors_do_not_share_a_key),
     ("a_damaged_list_of_phones_lets_nobody_in", a_damaged_list_of_phones_lets_nobody_in),
@@ -62,7 +63,7 @@ pub const TESTS: &[(&str, fn())] = &[
 pub const HOST: &str = "desk.example.ts.net";
 const ONLY_LOOKS: &str = "can only look";
 
-pub struct Tailscale(PathBuf);
+pub struct Tailscale(pub PathBuf);
 
 impl Tailscale {
     fn new(desk: &Desk) -> Self {
@@ -75,11 +76,15 @@ impl Tailscale {
         let body = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$*" >> calls
+if [ -e hangs ]; then sleep 60 & echo $! > hanging; wait; fi
 if [ -e fails ]; then
   case "$*" in $(cat fails)) echo "tailscaled does not answer" >&2; exit 1 ;; esac
 fi
 case "$*" in
-  "status --json") cat status.json ;;
+  "status --json")
+    echo "$TAILSCALE_BE_CLI" > as-command
+    if [ -e leaves ]; then sleep 60 & echo $! > hanging; fi
+    cat status.json ;;
   "serve status --json") cat serve.json ;;
   "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
@@ -93,7 +98,7 @@ esac
     }
 
     /// The commands that match the shell pattern `calls` fail from now on.
-    fn fails(&self, calls: Option<&str>) {
+    pub fn fails(&self, calls: Option<&str>) {
         let file = self.0.join("fails");
         match calls {
             Some(calls) => write(&file, calls),
@@ -101,7 +106,7 @@ esac
         }
     }
 
-    fn status(&self, value: Value) {
+    pub fn status(&self, value: Value) {
         write(&self.0.join("status.json"), &value.to_string());
     }
 
@@ -127,7 +132,7 @@ esac
 pub struct Phones {
     pub service: ActivatedService,
     pub host: String,
-    tailscale: Tailscale,
+    pub tailscale: Tailscale,
 }
 
 impl Phones {
@@ -320,6 +325,31 @@ fn a_phone_gets_no_attached_markdown_with_a_key() {
             assert_eq!(answer.text().contains("your computer"), on_phone == 403, "{}", answer.text());
         }
     }
+}
+
+fn a_phone_reads_the_documents_without_a_key() {
+    let mut phones = Phones::new();
+    let desk = &phones.service.desk;
+    let notes = desk.tmp.path().join("notes");
+    let token = ["gh", "p_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat();
+    write(&notes.join("cups.md"), "# Cups\n\nSell cups.\n");
+    write(&notes.join("server.md"), &format!("# {token}\n\nSell cups.\n"));
+    desk.configure(&format!("folders: [\"{}\"]\n", notes.display()));
+    phones.service.stop();
+    phones.service.start();
+    let (cookie, key) = (phones.add("pocket"), phones.service.sign_in());
+    let address = |name: &str| format!("/api/documents{}/{name}", notes.display());
+    for path in ["/api/documents".to_string(), address("cups.md")] {
+        assert_eq!((phones.get("", &path).status, phones.service.get(&path, None).status), (401, 401), "{path}");
+        assert_eq!(phones.call(&cookie, "POST", &path, "{}").status, 403, "{path}");
+    }
+    let list = phones.get(&cookie, "/api/documents");
+    assert!(list.status == 200 && list.text().contains("\"title\":\"Cups\"") && !list.text().contains(&token), "{}", list.text());
+    assert!(phones.service.get("/api/documents", Some(&key)).text().contains(&token));
+    assert!(phones.get(&cookie, &address("cups.md")).text().contains("Sell cups."));
+    let refused = phones.get(&cookie, &address("server.md"));
+    assert!(refused.status == 403 && refused.text().contains("your computer") && !refused.text().contains("Sell cups."), "{}", refused.text());
+    assert_eq!(phones.service.get(&address("server.md"), Some(&key)).status, 200);
 }
 
 pub fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {

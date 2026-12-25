@@ -2,7 +2,7 @@ const isDone = task => task.group === "done";
 const isAsking = agent => agent.state === "asking";
 const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
 const isOpen = work => !work.error && !work.over && work.state === "active";
-const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/jump": "jump"};
+const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/documents": "documents", "/phones": "phones", "/jump": "jump"};
 
 function decoded(text) {
   try { return decodeURIComponent(text); } catch { return text; }
@@ -17,6 +17,8 @@ function pageRoute(hash) {
   }
   const [, name, first, second] = text.split("/");
   const place = places["/" + name] || "you";
+  const document = text.split("/").slice(2).filter(Boolean).map(name => "/" + decoded(name)).join("");
+  if (place === "documents" && document) return {place, document};
   if (name === "item") return {place, item: first};
   return name === "you" && second ? {place, work: first, task: second} : {place};
 }
@@ -62,7 +64,7 @@ function forYou(data) {
 
 const waitingCount = data => forYou(data).reduce((sum, group) => sum + group.rows.length, 0);
 
-function jumpHits(data, words, inSketches = []) {
+function jumpHits(data, words, inSketches = [], hasDocuments = false) {
   const wanted = words.trim().toLowerCase();
   const has = text => (text || "").toLowerCase().includes(wanted);
   const works = data.works.filter(work => !work.error);
@@ -71,6 +73,8 @@ function jumpHits(data, words, inSketches = []) {
   const all = [
     ...data.items.map(item => itemRow(item, data.items)).map(row => ({to: row.pick, title: row.title, sub: row.sub})),
     {to: "#", title: "For you", sub: "What waits for you"}, {to: "#/running", title: "Running", sub: "Programs on this computer"},
+    ...(hasDocuments ? [{to: "#/documents", title: "Documents", sub: "The last changed first"}] : []),
+    ...(data.phones ? [{to: "#/phones", title: "Phones", sub: "What can open senpai"}] : []),
     ...works.map(work => ({to: "#" + work.id, title: work.title, sub: "Work", more: work.goal})), ...tasks,
   ];
   const named = all.filter(hit => has(hit.title));
@@ -98,7 +102,9 @@ function keyHeader() {
 }
 
 const ICONS = {you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
-  jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500"};
+  documents: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5",
+  jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500",
+  phones: "M8 3h8a1.500 1.500 0 011.500 1.500v15A1.500 1.500 0 0116 21H8a1.500 1.500 0 01-1.500-1.500v-15A1.500 1.500 0 018 3zM11 17.500h2"};
 
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -125,6 +131,15 @@ function showNumber(link, number, isHot) {
   link.append(Object.assign(document.createElement("small"), {textContent: number, className: isHot ? "hot" : ""}));
 }
 
+const isNewPhone = added => Date.now() - new Date(added) < 86400000;
+
+function showPhonesLink(link, phones) {
+  link.hidden = !phones;
+  if (!phones) return;
+  const fresh = (phones.added || []).filter(isNewPhone).length;
+  showNumber(link, phones.damaged ? "Cannot be read" : fresh ? fresh + " new" : phones.added.length, phones.damaged || fresh > 0);
+}
+
 function showRail(data, base, route) {
   const railLinks = [...document.querySelectorAll(".rail>[data-place]")];
   for (const link of railLinks) {
@@ -133,6 +148,7 @@ function showRail(data, base, route) {
   }
   if (!data) return;
   showNumber(railLinks.find(link => link.dataset.place === "you"), waitingCount(data), true);
+  showPhonesLink(railLinks.find(link => link.dataset.place === "phones"), data.phones);
   const heading = (text, to) => {
     const title = document.createElement("h2");
     title.append(to ? railLink(to, text, route.place === "works") : text);

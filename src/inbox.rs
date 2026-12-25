@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::address;
 use crate::diag;
+use crate::documents;
 use crate::error::{os_error, Error, Result};
 use crate::html::{self, Prepared, Session, Visitor};
 use crate::screenshots::Screenshots;
@@ -28,6 +29,7 @@ use crate::json::{self, Object, Value};
 use crate::os;
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
+use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
 use crate::reviewer::{self, Starter, Woken};
@@ -44,6 +46,7 @@ const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 const IDLE_SECONDS: f64 = 600.0;
 const START_WAIT: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
+const HELPER_LIMIT: Duration = Duration::from_secs(20);
 const PAGE_ALIVE: Duration = Duration::from_secs(8);
 /// Chrome runs the timers of a background tab only once a minute.
 const QUIET_PAGE_ALIVE: Duration = Duration::from_secs(75);
@@ -452,9 +455,10 @@ fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// Runs a helper command for at most 20 seconds and returns whether it
-/// succeeded and what it printed.
-fn run_helper(command: &mut Command, name: &str) -> std::result::Result<(bool, Vec<u8>), String> {
+/// Runs a helper command for at most `limit` and returns whether it
+/// succeeded and what it printed. At the limit, a command that has a process
+/// group of its own ends with all that it started.
+pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>), String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -468,30 +472,34 @@ fn run_helper(command: &mut Command, name: &str) -> std::result::Result<(bool, V
         let _ = stdout.read_to_end(&mut buffer);
         let _ = sender.send(buffer);
     });
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + limit;
     let gave_up = |child: &mut std::process::Child| {
+        // SAFETY: nobody waited for the child yet, so no other process or group
+        // can have its id. Without a group of its own this only returns ESRCH.
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+        }
         let _ = child.kill();
         let _ = child.wait();
         Err(format!("{name} did not answer"))
     };
-    let status = loop {
+    // A process that the helper leaves running can hold the output open. The
+    // output comes first, because the id of the child is free after its status.
+    let Ok(output) = receiver.recv_timeout(limit) else { return gave_up(&mut child) };
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Ok(None) | Err(_) => return gave_up(&mut child),
+            Ok(Some(status)) => return Ok((status.success(), output)),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return gave_up(&mut child),
+            Err(error) => return Err(format!("unable to wait for {name}: {error}")),
         }
-    };
-    // A process the helper leaves running may hold its output open, so the
-    // answer is awaited only until the same deadline.
-    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(500));
-    let output = receiver.recv_timeout(left).map_err(|_| format!("{name} did not answer"))?;
-    Ok((status.success(), output))
+    }
 }
 
 /// Runs `tern browser OP` and returns its `ok` answer.
 fn tern_browser(op: Object) -> std::result::Result<Value, String> {
     let request = json::dumps(&Value::Object(op), json::COMPACT);
-    let (_, output) = run_helper(Command::new("tern").args(["browser", &request, "--timeout", "15"]), "tern browser")?;
+    let (_, output) = run_helper(Command::new("tern").args(["browser", &request, "--timeout", "15"]), "tern browser", HELPER_LIMIT)?;
     let answer = std::str::from_utf8(&output)
         .ok()
         .and_then(|text| json::loads_str(text.trim()).ok())
@@ -569,7 +577,7 @@ fn close_shown(shown: &Shown) {
         Shown::Tern(block) => close_tern_page(block),
         Shown::Rex(block) => {
             let target = json::dumps(&Value::Object(Object::new().with("block_id", block.as_str())), json::COMPACT);
-            let _ = run_helper(Command::new("rex").args(["api", "call", "-s", block, "block.close", &target]), "rex");
+            let _ = run_helper(Command::new("rex").args(["api", "call", "-s", block, "block.close", &target]), "rex", HELPER_LIMIT);
         }
     }
     let mut current = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -618,7 +626,7 @@ fn open_rex_page(block: &str, program: &std::path::Path, url: &str) -> std::resu
         .args(["--shell=none", "--json", "--", "/bin/sh", "-c", OPEN_WHEN_SHOWN, "sh"])
         .arg(program)
         .arg(url);
-    let (ok, output) = run_helper(&mut command, "rex split")?;
+    let (ok, output) = run_helper(&mut command, "rex split", HELPER_LIMIT)?;
     let created = std::str::from_utf8(&output).ok().and_then(|t| json::loads_str(t.trim()).ok());
     let pane = created
         .as_ref()
@@ -636,7 +644,7 @@ fn open_rex_page(block: &str, program: &std::path::Path, url: &str) -> std::resu
     }
     // Scope the check to the new pane's session even if the anchor has closed or moved.
     thread::sleep(Duration::from_millis(1500));
-    let (_, listing) = run_helper(Command::new("rex").args(["block", "ls", "-s", &pane, "--json"]), "rex")
+    let (_, listing) = run_helper(Command::new("rex").args(["block", "ls", "-s", &pane, "--json"]), "rex", HELPER_LIMIT)
         .inspect_err(|_| close_shown(&shown))?;
     let listed = std::str::from_utf8(&listing).ok().and_then(|t| json::loads_str(t.trim()).ok());
     let alive = listed
@@ -923,6 +931,7 @@ struct Service {
     url: String,
     fixed: Option<FixedAddress>,
     phone_port: Option<u16>,
+    visits: Arc<Visits>,
     build: String,
     socket: PathBuf,
     socket_id: Option<(u64, u64)>,
@@ -1443,8 +1452,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
         return match (service.session(first), &service.fixed) {
             (Some(session), fixed) => {
                 let has_menu = fixed.as_ref().is_some_and(|fixed| address::is_for(&request, fixed.port));
-                let menu = has_menu.then(html::review_menu);
-                html::handle(&session, request, menu.as_deref(), Visitor::Computer)
+                html::handle(&session, request, has_menu, Visitor::Computer)
             }
             (None, Some(fixed)) if address::is_for(&request, fixed.port) => serve_fixed(service, fixed, request, &parts),
             _ => html::fail(request, 404, "not found"),
@@ -1475,6 +1483,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             false => html::fail(request, 401, phone::NOT_ADDED),
         };
     };
+    service.visits.note(&request, phone);
     let visitor = Visitor::Phone { acts: phone.passkey().is_some() };
     if !is_get {
         return match parts[..] {
@@ -1485,13 +1494,16 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
         };
     }
     if let Some(session) = service.session(first) {
-        return html::handle(&session, request, Some(&html::review_menu()), visitor);
+        return html::handle(&session, request, true, visitor);
     }
     let parts = below_address(&parts);
     if let ["api", "works", work, task] = parts {
         service.keep_running();
         let waiting = service.lock().items.len();
         return work_page::serve_task(request, work, task, &phone.file_token(&service.file_token), waiting);
+    }
+    if parts == ["api", "phones"] {
+        return service.visits.serve_list(request, Some(phone.id()));
     }
     serve_pages(service, request, parts, "/", visitor);
 }
@@ -1621,7 +1633,7 @@ fn below_address<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
-fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Request, parts: &[&str]) {
+fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::Request, parts: &[&str]) {
     if let ["sign-in", code] = parts {
         if request.method() != &tiny_http::Method::Post {
             return address::serve_sign_in_page(request);
@@ -1635,7 +1647,15 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, request: tiny_http::Requ
     if parts.contains(&"api") && !address::is_signed_in(&request, &fixed.login) {
         return address::refuse_signed_out(request);
     }
-    serve_pages(service, request, below_address(parts), "/", Visitor::Computer);
+    let parts = below_address(parts);
+    match (request.method(), parts) {
+        (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list(request, None),
+        (tiny_http::Method::Post, ["api", "phones", "remove"]) => match read_answer(&mut request) {
+            Ok(body) => phone_page::serve_remove(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
+        _ => serve_pages(service, request, parts, "/", Visitor::Computer),
+    }
 }
 
 fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str], base_path: &str, visitor: Visitor) {
@@ -1651,7 +1671,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
                 inbox.last_activity = Instant::now();
                 inbox.open_page = page.or(inbox.open_page);
             }
-            work_page::serve_works(request, service.items_value(true));
+            let phones = (base_path == "/").then(phone_page::summary).flatten();
+            work_page::serve_works(request, service.items_value(true), phones);
         }
         (tiny_http::Method::Get, ["api", "find", words]) => work_page::serve_find(request, words),
         (tiny_http::Method::Get, ["api", "works", work, task]) => {
@@ -1660,6 +1681,8 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
             work_page::serve_task(request, work, task, &service.file_token, waiting);
         }
         (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
+        (tiny_http::Method::Get, ["api", "documents"]) => work_page::reply_text(request, documents::list(visitor)),
+        (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
                 service.close_page();
@@ -1808,6 +1831,7 @@ fn run_service(activated: bool) -> Result<()> {
         token,
         fixed,
         phone_port: phone_listener.as_ref().and_then(|listener| listener.local_addr().ok()).map(|address| address.port()),
+        visits: Visits::load(&dir),
         build: build_id(),
         socket_id: file_id(&socket),
         socket,

@@ -50,7 +50,7 @@ __SENPAI_SEND__
 const [install, form, code, send, problem, withCode, withFace, turnOn, onlyLook, faceProblem] =
   ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "only-look", "face-problem"].map(id => document.getElementById(id));
 install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
-const enter = () => location.replace("/" + location.hash);
+const enter = () => location.pathname === "/" ? location.reload() : location.replace("/" + location.hash);
 form.addEventListener("submit", async event => {
   event.preventDefault();
   send.disabled = true;

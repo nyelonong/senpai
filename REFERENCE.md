@@ -485,6 +485,10 @@ of a small screen:
   its reason, next step, age, sketch and files.
 - The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
+- **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
+  phone it opens from **Jump to**.
+- **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
+  fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
   its sketch.
 
@@ -513,16 +517,50 @@ it opens in a new tab.
 - Of a sketch longer than 60 lines, the page shows the diagrams first and folds the
   text.
 - An attached Markdown file up to 1 MB opens on the page like a sketch, with its tables and diagrams.
-  The page reads it when you open it and when you come back to the tab, not every 3 seconds.
+  The page reads it when you open it and when you come back to the tab, not every 3 seconds. While
+  the page shows an error in its place, it asks again every 30 seconds.
 - Each attached file has an address that stays the same while the page has one, such as
   `http://senpai.localhost:7367/#shop-checkout/1/plan.md`: the id of the work, the number of the
   task and the name of the file.
-- A Markdown file with text that looks like a key is not sent to a phone. senpai knows private key
-  blocks and the tokens of common services; a key of another shape can pass.
+- An attached Markdown file with text that looks like a key is not sent to a phone. senpai knows
+  private key blocks and the tokens of common services; a key of another shape can pass. This does
+  not check sketches, reviews and other attached files.
 - An attached HTML or SVG file opens in a sandbox: its scripts run, but cannot
   fetch data or reach the inbox. It can load images, styles and scripts from other attached
   files, and nothing from the internet.
 - While the page is open, the service keeps running.
+
+### Documents
+
+The page can also show the Markdown files that you keep in folders of your own:
+
+```yaml
+# ~/.config/senpai/config.yaml
+folders:
+  - ~/notes              # this folder and all below it
+  - ~/code/**/docs       # each folder `docs`, however deep it is under ~/code
+```
+
+- The list has the last changed document first. What did not change this week is in folded groups. A
+  document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
+  senpai never changes a document.
+- A document has an address that ends with its full path, such as
+  `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. It also opens after
+  you sign in. At an address with a token, the link works until the service stops.
+- `**` can stand once in a path, with a folder name after it. `folders` is only for the global config,
+  and an older senpai refuses a config that has it.
+- senpai leaves out links to other places, names that start with a dot, `node_modules`, `vendor`,
+  `worktrees`, linked worktrees of Git, and `target`, `build`, `dist`, `DerivedData`, `Pods`, `__pycache__` and `venv`.
+- On macOS, the list shows the file name of a document that is only in iCloud, because reading its
+  title would download it. Opening the document downloads it.
+- The check is on the file that senpai opened: only a regular Markdown file in a listed folder, up to
+  1 MB. An address outside the folders gives the same answer as a missing file.
+- A phone that you added reads the same documents. A document with text that looks like a key is not
+  sent to it, and the page says so.
+- There is no index and nothing runs in the background. The list is read when you open it, and again
+  when you come back to the tab after 30 seconds. While the page shows an error for the list or a
+  document, it asks again every 30 seconds. senpai remembers for 10 minutes which folders match
+  `**`, so a new one can be missing from the list for that long. Its documents open by their address at once.
 
 ### The agents that run now
 
@@ -715,6 +753,31 @@ Tailscale.
 - The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
   senpai shows such a page, but refuses its actions and new phones.
 
+#### The phones that have access
+
+**Phones** on the page shows each phone, what it can do, when it was added and when it was last used. A
+phone that was added in the last 24 hours is **New**. A phone sees the same list, but cannot change it.
+
+**Disconnect** asks first, then does the same as `senpai phone remove NAME`: the next request of that
+phone is refused. Only a browser that is signed in at the fixed address can do it. A page that is open
+on the phone empties within a few seconds. To come back, the phone needs a new code from
+`senpai phone add`.
+
+| What it shows | Where it comes from |
+| --- | --- |
+| iPhone, iPad or Android, and the browser | What the browser says. An icon on the Home Screen of an iPhone does not say its browser, and an iPad says that it is a Mac |
+| Name of the device, iOS or Android, account | `tailscale status --json`, for the address that Tailscale gives with each request |
+| Model | The name of the device in Tailscale, such as `iphone-15-plus`. Tailscale has no other field for it, so the model is not known when the name does not hold it, and wrong when somebody changed the name |
+
+- The device and the last use are only to look at. No access depends on them.
+- The page runs `tailscale status --json` only while somebody looks at **Phones**, at most every 30
+  seconds, and ends it after 5 seconds, with all that it started. When Tailscale does not answer, the list still opens.
+- The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
+  `SENPAI_TAILSCALE` names another program for this, or `none`.
+- **In use now** means a request in the last minute. The exact time is only in memory. The file
+  `phones-seen` gets the time, the address and the browser of a phone at most once a day, so after a
+  restart of the service the page shows only the day. A removal deletes the entry of the phone.
+
 ## Tern
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the
@@ -786,12 +849,16 @@ takes away the agents' links and copies but keeps the stored copy in senpai's fo
 ## Verification and release
 
 ```sh
-cargo clippy --release --all-targets -- -D warnings
-cargo test --release
+cargo clippy --profile fast --all-targets -- -D warnings
+cargo test --profile fast
 node --test tests/test_diff_view.js
 ```
 
-`cargo test --release` runs the unit tests in `src/` and the black-box suite
+The `fast` profile is `release` without LTO, so a rebuild takes a fraction of the
+time and the binary is larger. `cargo build --release` and `cargo install` keep
+the small LTO build.
+
+`cargo test --profile fast` runs the unit tests in `src/` and the black-box suite
 in `tests/black_box/`, which drives the built binary from the outside
 (`SENPAI_BINARY` overrides it) and checks its exit codes, JSON, ledger, pages and
 inbox. Every command it starts has the inbox, Rex, Tern and terminal-browser
@@ -801,8 +868,9 @@ from the last Python client live in `tests/golden/` and are replayed by the unit
 tests.
 
 Run these checks locally before a change. Pushing a `v*` tag runs them on macOS and
-Linux in GitHub Actions, then builds the release binaries and publishes them with
-their checksums (`.github/workflows/release.yml`).
+Linux in GitHub Actions, there with `--release` in place of `--profile fast`, then
+builds the release binaries and publishes them with their checksums
+(`.github/workflows/release.yml`).
 
 ## License and assets
 

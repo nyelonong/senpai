@@ -30,7 +30,7 @@ pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: 
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
-pub(crate) fn serve_works(request: tiny_http::Request, items: Value) {
+pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Option<Object>) {
     let waiting = items.as_array().map_or(0, |items| items.len());
     let works = root().and_then(|root| {
         let shown = |id: String| {
@@ -44,6 +44,9 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value) {
     let mut answer = Object::new().with("works", works.unwrap_or_default()).with("agents", agents.unwrap_or_default());
     if let Some(error) = error {
         answer.insert("error", error.into());
+    }
+    if let Some(phones) = phones {
+        answer.insert("phones", Value::Object(phones));
     }
     reply(request, Ok(answer.with("waiting", waiting).with("items", items)), 500);
 }
@@ -129,15 +132,12 @@ fn program_and_choice(body: &[u8], choice: &str) -> Option<(String, bool, Option
 
 fn reply(request: tiny_http::Request, answer: Outcome<Object>, failure: u16) {
     match answer {
-        Ok(value) => {
-            let body = json::dumps(&Value::Object(value), json::COMPACT).into_bytes();
-            html::respond(request, 200, body, "application/json; charset=utf-8");
-        }
+        Ok(value) => html::respond_json(request, value),
         Err(error) => html::fail(request, failure, &error),
     }
 }
 
-fn reply_text(request: tiny_http::Request, answer: Result<Object, (u16, String)>) {
+pub(crate) fn reply_text(request: tiny_http::Request, answer: Result<Object, Refusal>) {
     match answer {
         Ok(text) => reply(request, Ok(text), 500),
         Err((status, error)) => html::fail(request, status, &error),
@@ -253,16 +253,18 @@ fn hides_key(text: &str, visitor: html::Visitor) -> bool {
     visitor != html::Visitor::Computer && keys::has_key(text)
 }
 
-fn is_markdown(name: &str) -> bool {
+pub(crate) fn is_markdown(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.ends_with(".md") || name.ends_with(".markdown")
 }
 
-fn seconds_since_1970(file: &fs::Metadata) -> Option<u64> {
+pub(crate) fn seconds_since_1970(file: &fs::Metadata) -> Option<u64> {
     Some(file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-fn read_text(mut file: fs::File, path: &Path, visitor: html::Visitor) -> Result<Object, (u16, String)> {
+pub(crate) type Refusal = (u16, String);
+
+pub(crate) fn read_text(mut file: fs::File, path: &Path, visitor: html::Visitor) -> Result<Object, Refusal> {
     let mut bytes = Vec::new();
     let unread = |e: std::io::Error| (500, failed("read", path, &e));
     let changed = seconds_since_1970(&file.metadata().map_err(unread)?);
@@ -277,7 +279,7 @@ fn read_text(mut file: fs::File, path: &Path, visitor: html::Visitor) -> Result<
     Ok(Object::new().with("text", &*text).with("path", path.to_string_lossy().as_ref()).with("changed", changed.map_or(Value::Null, |time| Value::Int(time.into()))))
 }
 
-fn task_text(work: &str, task: &str, name: &str, visitor: html::Visitor) -> Result<Object, (u16, String)> {
+fn task_text(work: &str, task: &str, name: &str, visitor: html::Visitor) -> Result<Object, Refusal> {
     let gone = |error| (404, error);
     let (_, work, id) = find(work, task).map_err(gone)?;
     let path = work.files(id).join(name);

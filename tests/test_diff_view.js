@@ -1333,6 +1333,10 @@ test('an address of the page names one place', () => {
   assert.deepEqual(pageRoute('#/you/shop/2'), {place: 'you', work: 'shop', task: '2'});
   assert.deepEqual(pageRoute('#/item/3'), {place: 'you', item: '3'});
   assert.equal(pageRoute('#/running').place, 'running');
+  assert.deepEqual(pageRoute('#/documents'), {place: 'documents'});
+  for (const address of ['#/documents/home/ada/50%25%20off.md', '#/documents//home/ada/50%25 off.md']) {
+    assert.deepEqual(pageRoute(address), {place: 'documents', document: '/home/ada/50% off.md'});
+  }
   assert.equal(pageRoute('#/constructor').place, 'you');
 });
 
@@ -1354,6 +1358,8 @@ test('a jump finds names first and then the text', () => {
   assert.deepEqual(to('blue', [{work: 'shop', task: 2}]), ['#shop/2']);
   assert.deepEqual(to('port'), ['#/item/3']);
   assert.equal(to('').length, 8);
+  assert.deepEqual(to('document'), []);
+  assert.deepEqual(jumpHits(shopData, 'document', [], true).map(hit => hit.to), ['#/documents']);
   assert.deepEqual(to('nothing like this'), []);
 });
 
@@ -1366,7 +1372,8 @@ function fakeShopPage(hash, isWide = true) {
     location: {hash}, history: {replaceState: (_, __, address) => { context.location.hash = address === '#' ? '' : address; }},
     offline: {childNodes: ['stopped'], hidden: true, said: [], replaceChildren(...said) { this.said.push(said.join('')); }}, matchMedia: () => ({matches: isWide}),
     document: {hidden: false, body: {dataset: {}, classList: {toggle() {}}}},
-    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null},
+    list: {dataset: {}, querySelectorAll: () => nodes, querySelector: () => null}, documents: null, wantsDocuments: true, documentsShown: 200, documentsList: () => [],
+    documentAddress: path => 'documents' + path.split('/').map(encodeURIComponent).join('/'),
     fetch: address => new Promise((resolve, reject) => asked.push({address, lost: () => reject(new TypeError('lost')),
       answer: (body, status = 200) => resolve({status, text: async () => JSON.stringify(body)})})),
     showPlaces() {}, mark() {}, draw() {}, youList: () => [], worksList: () => [], workList: () => [], openJump: () => opened.push('jump'),
@@ -1377,8 +1384,8 @@ function fakeShopPage(hash, isWide = true) {
     answerAll: async () => { while (asked.length) { asked.splice(0).forEach(({address, answer}) => answer(address.includes('works?') ? shopData : {})); await settle(); } }};
 }
 
-test('an attached Markdown file is read once, and again when it could not be read', async () => {
-  const page = fakeShopPage('#shop/2/the%20cups.md');
+test('an attached Markdown file is read once, whatever the answer is, and again when a person returns to it', async () => {
+  const page = rememberShown(fakeShopPage('#shop/2/the%20cups.md'));
   const refresh = async (body, status) => {
     page.context.refresh();
     page.asked.splice(0)[0].answer(shopData);
@@ -1390,12 +1397,134 @@ test('an attached Markdown file is read once, and again when it could not be rea
   };
   const address = ['/api/works/shop/2/the%20cups.md'];
   assert.deepEqual(await refresh({error: 'no file'}, 404), address);
+  assert.deepEqual(await refresh(), [], 'a refused file is not asked for every 3 seconds');
+  page.run('lookAgain()');
+  assert.deepEqual(await refresh({error: 'signed out'}, 401), address);
   assert.deepEqual(await refresh({text: '# Cups'}), address);
   assert.deepEqual(await refresh(), []);
-  page.run('lookAgain()');
+  page.run('shown = {key: "#shop"}');
   assert.deepEqual(await refresh({text: '# Cups'}), address);
   page.context.location.hash = '#shop/2/after.png';
   assert.deepEqual(await refresh({files: []}), ['/api/works/shop/2'], 'another kind of file keeps its own address');
+});
+
+test('the list of documents is read when it opens, not again and again', async () => {
+  const shelf = {folders: [{name: 'shop', path: '/home/ada/shop'}], documents: [{folder: 0, name: 'docs/a b.md', title: 'A', changed: 1}], problems: []};
+  const visit = async (page, hash) => {
+    page.context.location.hash = hash;
+    page.context.refresh();
+    const asked = [];
+    while (page.asked.length) {
+      page.asked.splice(0).forEach(({address, answer}) => { asked.push(address.replace(/\?.*/, '')); answer(address.includes('works') ? shopData : shelf); });
+      await page.settle();
+    }
+    return asked.filter(address => address !== '/api/works');
+  };
+  const wide = rememberShown(fakeShopPage(''));
+  assert.deepEqual(await visit(wide, '#/documents'), ['/api/documents']);
+  assert.deepEqual(await visit(wide, '#/documents'), []);
+  assert.deepEqual(await visit(wide, '#/documents/home/ada/shop/docs/a%20b.md'), ['/api/documents/home/ada/shop/docs/a%20b.md']);
+  assert.deepEqual(await visit(wide, '#/documents/home/ada/shop/docs/a%20b.md'), []);
+  assert.deepEqual(await visit(wide, '#shop'), []);
+  let drawn;
+  wide.context.documentsList = () => { drawn ??= wide.run('documents'); return []; };
+  assert.deepEqual(await visit(wide, '#/documents'), ['/api/documents'], 'a person opens the list again');
+  assert.equal(drawn?.list.documents.length, 1, 'the list before stays until the new one comes');
+  const narrow = rememberShown(fakeShopPage('', false));
+  assert.deepEqual(await visit(narrow, '#/documents/a.md'), ['/api/documents/a.md'], 'a link on a phone reads no list');
+  assert.deepEqual(await visit(narrow, '#/documents'), ['/api/documents']);
+});
+
+test('one reading of the documents serves each address that a person opens meanwhile', async () => {
+  const page = rememberShown(fakeShopPage('#/documents'));
+  let now = 1e12;
+  page.context.Date = {now: () => now};
+  const lists = [];
+  const look = async hash => {
+    page.context.location.hash = hash;
+    page.context.refresh();
+    while (page.asked.some(({address}) => address !== '/api/documents')) {
+      page.asked.splice(0).forEach(request => {
+        if (request.address === '/api/documents') lists.push(request);
+        else request.answer(request.address.includes('works') ? shopData : {text: '# A'});
+      });
+      await page.settle();
+    }
+    lists.push(...page.asked.splice(0));
+  };
+  await look('#/documents');
+  await look('#/documents/a.md');
+  now += 40000;
+  page.run('lookAgain()');
+  await look('#/documents/a.md');
+  await look('#/running');
+  await look('#/documents');
+  assert.equal(lists.length, 1);
+  assert.equal(page.run('isLoading'), false, 'the page goes on while the folders are read');
+  lists[0].answer({folders: [], documents: [], problems: ['slow']});
+  await page.settle();
+  assert.deepEqual(plain(page.run('documents.list.problems')), ['slow']);
+  await look('#/documents');
+  assert.equal(lists.length, 1);
+
+  await look('#shop');
+  await look('#/documents');
+  assert.equal(lists.length, 2);
+  lists[1].lost();
+  await page.settle();
+  assert.equal(page.context.offline.hidden, false, 'a lost answer is said');
+  await look('#/documents');
+  assert.equal(lists.length, 3, 'and asked again');
+});
+
+test('an error of a file or of the list heals while a person looks at it', async () => {
+  const page = rememberShown(fakeShopPage('#/documents/a.md'));
+  let now = 1e12, status = 500;
+  page.context.Date = {now: () => now};
+  const after = async seconds => {
+    now += seconds * 1000;
+    page.context.refresh();
+    const asked = [];
+    while (page.asked.length) {
+      page.asked.splice(0).forEach(({address, answer}) => {
+        if (address.includes('works')) return answer(shopData);
+        asked.push(address);
+        answer(status === 200 ? {documents: []} : {error: 'broken config'}, status);
+      });
+      await page.settle();
+    }
+    return asked.sort();
+  };
+  const both = ['/api/documents', '/api/documents/a.md'];
+  assert.deepEqual(await after(0), both);
+  assert.deepEqual(await after(3), []);
+  status = 200;
+  assert.deepEqual(await after(30), both);
+  assert.equal(page.run('documents.error'), '');
+  assert.deepEqual(await after(60), [], 'a good answer stays');
+});
+
+test('documents are grouped by their last change, and the oldest wait behind a button', () => {
+  const page = pageOf('work.html');
+  const part = name => page.match(new RegExp('(function|const) ' + name + '\\b[\\s\\S]*?\\n[}\\]];?\\n'))[0];
+  const context = vm.createContext({Date});
+  vm.runInContext(part('DOCUMENT_GROUPS') + part('documentGroups'), context);
+  const now = new Date(2026, 5, 20, 9).getTime() / 1000, day = 86400;
+  const documents = [now - 60, now - 10 * 3600, now - 6 * day, now - 20 * day, now - 400 * day].map(changed => ({changed}));
+  const groups = plain(context.documentGroups(documents, now)).map(([name, rows]) => [name, rows.length]);
+  assert.deepEqual(groups, [['Today', 1], ['This week', 2], ['This month', 1], ['Older', 1]]);
+  assert.deepEqual(plain(context.documentGroups([], now)), []);
+});
+
+test('a link to a document opens after the phone is added', () => {
+  const went = [];
+  const enterFrom = pathname => {
+    const location = {pathname, hash: '#/documents/a.md', reload: () => went.push('reload'), replace: to => went.push(to)};
+    vm.runInNewContext(pageOf('phone.html').match(/const enter = .*\n/)[0] + 'enter()', {location});
+  };
+  enterFrom('/');
+  enterFrom('/work/');
+  assert.deepEqual(went, ['reload', '/#/documents/a.md'], 'the same address with a # loads nothing');
 });
 
 test('the text before a document is not its title', () => {
@@ -1407,6 +1536,11 @@ test('the text before a document is not its title', () => {
   assert.deepEqual(split('---\r\ntags: cups\r\n---\r\n# Cups'), {properties: 'tags: cups', text: '# Cups'});
   for (const text of ['# Cups\n\n---\na\n---\n', '---\n\nNo end', '']) assert.deepEqual(split(text), {properties: '', text});
 });
+
+function rememberShown(page) {
+  page.context.showDetail = (open, answer, {hash}) => page.run('shown = {key: ' + JSON.stringify(hash) + '}');
+  return page;
+}
 
 test('an answer for the address before the last one changes nothing', async () => {
   const page = fakeShopPage('#shop/1');
@@ -1577,6 +1711,13 @@ test('a review reports itself only while its rail has room', async () => {
   wide.on.tick();
   wide.leave();
   assert.deepEqual(wide.asked, ['/api/closed']);
+});
+
+test('the phones have a place of their own only when phones are set up', () => {
+  assert.deepEqual(pageRoute('#/phones'), {place: 'phones'});
+  const to = data => jumpHits(data, 'phones').map(hit => hit.to);
+  assert.deepEqual(to(shopData), []);
+  assert.deepEqual(to({...shopData, phones: {added: []}}), ['#/phones']);
 });
 
 const vendor = name => fs.readFileSync(path.join(__dirname, '../assets/vendor', name), 'utf8');
@@ -1833,4 +1974,34 @@ test('the item that opens by itself is one that the list shows', async () => {
   page.context.refresh();
   await page.answerAll();
   assert.deepEqual(page.opened, ['1']);
+});
+
+test('a phone without a record is not said to be unused', () => {
+  const page = pageOf('work.html');
+  const context = vm.createContext({});
+  vm.runInContext(page.slice(page.indexOf('function usedText('), page.indexOf('const disconnecting = ')), context);
+  const said = [...context.deviceTexts({name: 'Pocket phone', device: null}, {}), context.usedText(null)];
+  assert.deepEqual(said, ['Not known yet', 'No use recorded yet', 'No record yet']);
+});
+
+function disconnectPage(answer, refresh) {
+  const page = pageOf('work.html');
+  const seen = {drawn: 0, said: []};
+  const context = vm.createContext({location: {hash: '#/phones'}, shown: {key: '#/phones'}, drawnPhones: 'before', capital: text => text,
+    route: () => pageRoute(context.location.hash), app: {querySelectorAll: () => [], querySelector: () => null},
+    send: async () => { seen.drawn = 0; return answer; }, drawPhones: () => { seen.drawn += 1; }, toast: text => seen.said.push(text), refresh: async () => refresh(context)});
+  vm.runInContext(page.slice(page.indexOf('const disconnecting = '), page.indexOf('function phoneButton(')), context);
+  return {seen, press: () => context.disconnect('Pocket phone')};
+}
+
+test('a disconnect leaves the page of a problem as it is, and says that it failed', async () => {
+  const signedOut = disconnectPage({problem: 'Sign in again', status: 401}, context => { context.shown = {key: null, problem: 'Sign in again'}; });
+  await signedOut.press();
+  assert.deepEqual(signedOut.seen, {drawn: 0, said: ['Pocket phone is not disconnected.']}, 'the page itself says why');
+  const stopped = disconnectPage({problem: 'No answer'}, () => {});
+  await stopped.press();
+  assert.deepEqual(stopped.seen, {drawn: 1, said: []}, 'the list that stays loses its question');
+  const elsewhere = disconnectPage({problem: 'No answer'}, context => { context.location.hash = '#/running'; });
+  await elsewhere.press();
+  assert.deepEqual(elsewhere.seen, {drawn: 0, said: ['Pocket phone may still have access. No answer']});
 });
