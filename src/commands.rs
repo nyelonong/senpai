@@ -17,6 +17,11 @@ use crate::reviewer::{self, Launch, HTML_REVIEWER};
 use crate::snapshot::{collect_snapshot, Snapshot};
 use crate::{EXIT_NOT_APPROVED, EXIT_OK};
 
+pub(crate) const CODE_CHANGED: &str =
+    "the reviewed repository state changed while the human was deciding; run the review again for the current state";
+pub(crate) const DOCUMENT_CHANGED: &str =
+    "the document changed while the human was deciding; run the review again for the current text";
+
 pub fn emit(payload: &Value) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{}", json::dumps(payload, json::SORTED))
@@ -143,11 +148,7 @@ pub fn command_review(
         if result.decision == APPROVING_DECISION {
             let recaptured = collect_snapshot(git, &request.repositories)?;
             if recaptured.fingerprint != snapshot.fingerprint {
-                return Err(Error::Result(
-                    "the reviewed repository state changed while the human was deciding; \
-                     run the review again for the current state"
-                        .into(),
-                ));
+                return Err(Error::Result(CODE_CHANGED.into()));
             }
         }
         let mut entry = Entry::new(
@@ -352,9 +353,7 @@ pub fn command_review_doc(
         }
         result::validate_decision_semantics(&result)?;
         if result.decision == APPROVING_DECISION && ledger::document_fingerprint(&path, &request.criterion)? != before {
-            return Err(Error::Result(
-                "the document changed while the human was deciding; run the review again for the current text".into(),
-            ));
+            return Err(Error::Result(DOCUMENT_CHANGED.into()));
         }
         let mut entry = document_entry(
             ledger::decision_state(&result.decision),

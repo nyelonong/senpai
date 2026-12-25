@@ -39,6 +39,7 @@ pub trait Inbox {
     /// `key` is the item's secret from `payload`, so a decision can only
     /// reach the item that was shown, even if the service restarted.
     fn decide(&mut self, id: i128, key: &str, decision: Value) -> Result<(), String>;
+    fn approval(&mut self, key: &str) -> Result<Object, String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +117,10 @@ impl Inbox for Service {
         crate::inbox::request(message.with("decision", decision))
             .map(|_| ())
             .map_err(|e| e.message())
+    }
+
+    fn approval(&mut self, key: &str) -> Result<Object, String> {
+        crate::inbox::request(Object::new().with("op", crate::approval::ASK_OP).with("key", key)).map_err(|e| e.message())
     }
 }
 
@@ -366,6 +371,42 @@ enum Screen {
     List { items: Vec<Item>, cursor: usize },
     Review(Box<Review>),
     Question(Question),
+    Sent(Sent),
+}
+
+struct Sent {
+    key: String,
+    title: &'static str,
+    text: String,
+    is_answered: bool,
+}
+
+impl Sent {
+    fn new(key: String) -> Self {
+        let text = "It counts after a last check that nothing changed.".into();
+        Sent { key, title: "Approval sent", text, is_answered: false }
+    }
+
+    fn becomes_recorded(&mut self, inbox: &mut dyn Inbox) -> bool {
+        if self.is_answered {
+            return false;
+        }
+        let answer = inbox.approval(&self.key).unwrap_or_default();
+        match text(&answer, "state").as_str() {
+            "recorded" => return true,
+            "waiting" => return false,
+            "refused" => {
+                self.title = "Not approved";
+                self.text = format!("{} Your agent knows this and can open a new review.", text(&answer, "reason"));
+            }
+            _ => {
+                self.title = "Approval sent, not confirmed";
+                self.text = "No answer came back, so senpai cannot tell if your approval counts. Ask your agent.".into();
+            }
+        }
+        self.is_answered = true;
+        false
+    }
 }
 
 pub struct App {
@@ -403,13 +444,19 @@ impl App {
         match &self.screen {
             Screen::Review(review) => Some((review.id, review.key.clone())),
             Screen::Question(question) => Some((question.id, question.key.clone())),
-            Screen::List { .. } => None,
+            Screen::List { .. } | Screen::Sent(_) => None,
         }
     }
 
     /// Loads the inbox; opens the `--item` target, and notices when the open
     /// item was decided elsewhere or withdrawn.
     pub fn refresh(&mut self, inbox: &mut dyn Inbox) {
+        if let Screen::Sent(sent) = &mut self.screen {
+            if sent.becomes_recorded(inbox) {
+                self.finish("Approved.");
+            }
+            return;
+        }
         let items = match inbox.items() {
             Ok(items) => items,
             Err(error) => {
@@ -515,7 +562,7 @@ impl App {
         match &mut self.screen {
             Screen::Review(review) => review.editor.as_mut().map(|(_, buffer)| buffer),
             Screen::Question(question) => Some(&mut question.answer),
-            Screen::List { .. } => None,
+            Screen::List { .. } | Screen::Sent(_) => None,
         }
     }
 
@@ -539,6 +586,10 @@ impl App {
                     }
                 }
                 KeyCode::Char('?') => self.help = true,
+                _ => {}
+            },
+            Screen::Sent(_) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.back(),
                 _ => {}
             },
             Screen::Question(question) => match key.code {
@@ -709,6 +760,11 @@ impl App {
                     }
                 }
             }
+            Screen::Sent(_) => {
+                if action == Action::Back {
+                    self.back();
+                }
+            }
             Screen::Question(question) => match action {
                 Action::Pick(index) => question.chosen = if question.chosen == Some(index) { None } else { Some(index) },
                 Action::Send => {
@@ -744,7 +800,11 @@ impl App {
                     if let Some(Confirm { decision, .. }) = review.confirm.take() {
                         let annotations = review.annotations();
                         let value = Object::new().with("decision", decision).with("annotations", Value::Array(annotations));
-                        self.send(inbox, Value::Object(value), "Decision sent.");
+                        if decision == "approve" {
+                            self.send_approval(inbox, Value::Object(value));
+                        } else {
+                            self.send(inbox, Value::Object(value), "Decision sent.");
+                        }
                     }
                 }
                 other => {
@@ -764,6 +824,17 @@ impl App {
         let Some((id, key)) = self.current() else { return };
         match inbox.decide(id, &key, decision) {
             Ok(()) => self.finish(done),
+            Err(error) => self.status = clean(&error),
+        }
+    }
+
+    fn send_approval(&mut self, inbox: &mut dyn Inbox, decision: Value) {
+        let Some((id, key)) = self.current() else { return };
+        match inbox.decide(id, &key, decision) {
+            Ok(()) => {
+                self.status.clear();
+                self.screen = Screen::Sent(Sent::new(key));
+            }
             Err(error) => self.status = clean(&error),
         }
     }
@@ -793,6 +864,11 @@ impl App {
             Screen::Question(question) => {
                 Self::draw_question(frame, main, question, &mut self.buttons);
                 vec![("Send", Action::Send), ("Dismiss", Action::Dismiss), ("Back", Action::Back)]
+            }
+            Screen::Sent(sent) => {
+                let block = Block::bordered().title(format!(" {} ", sent.title));
+                frame.render_widget(Paragraph::new(sent.text.as_str()).wrap(Wrap { trim: false }).block(block), main);
+                vec![("Back", Action::Back)]
             }
             Screen::Review(review) => {
                 review.draw(frame, main, &mut self.buttons);
@@ -827,6 +903,7 @@ impl App {
         let help = match &self.screen {
             Screen::List { .. } => "↑↓ move · Enter or click open · q quit · ? help",
             Screen::Question(_) => "1-9 pick · type an answer · Enter send · Ctrl-D dismiss · Esc back",
+            Screen::Sent(_) => "Esc back",
             Screen::Review(_) => "click or v + j/k select · c comment · a approve · r request changes · ? help",
         };
         let line = if self.status.is_empty() { help.to_string() } else { self.status.clone() };
@@ -1279,9 +1356,14 @@ mod tests {
         payloads: Vec<(i128, Object)>,
         decided: Vec<(i128, Value)>,
         refuse: Option<String>,
+        approval: Option<Object>,
     }
 
     impl Inbox for Fake {
+        fn approval(&mut self, key: &str) -> Result<Object, String> {
+            assert_eq!(key, "key-7");
+            self.approval.clone().ok_or("the service stopped".into())
+        }
         fn items(&mut self) -> Result<Vec<Item>, String> {
             Ok(self.items.clone())
         }
@@ -1320,6 +1402,7 @@ mod tests {
             payloads: vec![(7, payload)],
             decided: Vec::new(),
             refuse: None,
+            approval: Some(object(r#"{"state":"recorded"}"#)),
         }
     }
 
@@ -1387,7 +1470,50 @@ mod tests {
         confirm(&mut app, &mut inbox);
         assert_eq!(inbox.decided.len(), 1);
         assert_eq!(json::dumps(&inbox.decided[0].1, json::COMPACT), r#"{"decision":"approve","annotations":[]}"#);
+        app.refresh(&mut inbox);
         assert!(app.done);
+        assert_eq!(app.status, "Approved.");
+    }
+
+    fn screens_after_approval(answers: &[Option<&str>]) -> (App, Vec<String>) {
+        let mut inbox = diff_inbox();
+        let mut app = app(Some(7));
+        app.refresh(&mut inbox);
+        keys(&mut app, &mut inbox, "a");
+        confirm(&mut app, &mut inbox);
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        let mut screens = vec![render(&mut app, &mut terminal)];
+        for answer in answers {
+            inbox.approval = answer.map(object);
+            app.refresh(&mut inbox);
+            screens.push(render(&mut app, &mut terminal));
+        }
+        app.on_event(key(KeyCode::Enter), &mut inbox);
+        (app, screens)
+    }
+
+    #[test]
+    fn a_refused_approval_stays_on_the_screen() {
+        let refused = r#"{"state":"refused","reason":"The code changed while the review was open."}"#;
+        let (mut app, screens) = screens_after_approval(&[Some(r#"{"state":"waiting"}"#), Some(refused), Some(r#"{"state":"recorded"}"#)]);
+        for waiting in &screens[..2] {
+            assert!(waiting.contains("Approval sent") && !waiting.contains("Approved"), "{waiting}");
+        }
+        for refused in &screens[2..] {
+            assert!(refused.contains("Not approved") && refused.contains("The code changed") && refused.contains("new review"), "{refused}");
+        }
+        assert!(!app.done, "it waits for the person");
+        app.on_event(key(KeyCode::Esc), &mut diff_inbox());
+        assert!(app.done);
+    }
+
+    #[test]
+    fn an_approval_without_an_answer_is_not_confirmed() {
+        for answer in [None, Some(r#"{"state":"unknown"}"#), Some("{}")] {
+            let (app, screens) = screens_after_approval(&[answer]);
+            assert!(screens[1].contains("not confirmed") && screens[1].contains("Ask your agent"), "{}", screens[1]);
+            assert!(!app.done && !screens[1].contains("Approved"));
+        }
     }
 
     #[test]
@@ -1512,6 +1638,7 @@ mod tests {
             payloads: vec![(2, payload)],
             decided: Vec::new(),
             refuse: None,
+            approval: Some(object(r#"{"state":"recorded"}"#)),
         };
         let mut app = app(Some(2));
         app.refresh(&mut inbox);
@@ -1534,6 +1661,7 @@ mod tests {
             payloads: vec![(4, question)],
             decided: Vec::new(),
             refuse: None,
+            approval: Some(object(r#"{"state":"recorded"}"#)),
         };
         let mut app = app(None);
         app.refresh(&mut inbox);

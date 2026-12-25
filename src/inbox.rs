@@ -20,12 +20,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::address;
+use crate::approval::{self, Approvals};
 use crate::diag;
 use crate::documents;
 use crate::error::{os_error, Error, Result};
 use crate::html::{self, Prepared, Session, Visitor};
 use crate::screenshots::Screenshots;
 use crate::json::{self, Object, Value};
+use crate::ledger::APPROVING_DECISION;
 use crate::os;
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
@@ -355,6 +357,12 @@ pub fn request(message: Object) -> Result<Object> {
 
 pub(crate) fn request_in_time(message: Object) -> Result<Object> {
     exchange_within(message, Some(ANSWER_WAIT)).map(|(_, reply)| reply)
+}
+
+/// Starts no service and waits for no answer.
+pub(crate) fn notify_service(message: Object) {
+    let Some(mut stream) = socket_path().ok().filter(|_| enabled()).and_then(|socket| connect(&socket).ok()) else { return };
+    let _ = write_message(&mut stream, &Value::Object(message));
 }
 
 /// macOS refuses this only for a connection that the service closed, and a read
@@ -741,6 +749,7 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
         .with("op", "submit")
         .with("mode", prepared.mode)
         .with("review_id", &prepared.review_id)
+        .with("client", reviewer::client_pid())
         .with("document", prepared.document.clone())
         .with("title", &prepared.title)
         .with("places", Value::Array(prepared.places.iter().map(Value::from).collect()))
@@ -937,6 +946,7 @@ struct Service {
     socket_id: Option<(u64, u64)>,
     idle: Duration,
     inbox: Mutex<Inbox>,
+    approvals: Approvals,
 }
 
 impl Service {
@@ -1185,6 +1195,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         let _ = reply(&mut writer, Object::new().with("stopped", true));
         service.shutdown();
     }
+    // Before the check of the build: the binary can be replaced while a review is open.
+    if op == approval::ENDED_OP {
+        return service.approvals.end(&message);
+    }
     if op == "yield" || !matches!(text_field(&message, "build"), Some(b) if b == service.build.as_str()) {
         let inbox = service.lock();
         if inbox.items.is_empty() && inbox.connections == 1 {
@@ -1289,6 +1303,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             let session = Arc::new(Session::new(&prepared, os::token_urlsafe(24), None));
             let item_url = format!("{}{}/", service.base_url(), session.token());
             let limits = Limits { lifetime: seconds(&message, "lifetime"), idle: seconds(&message, "idle") };
+            service.approvals.add(session.token(), &message);
             let id = service.add(title.clone(), places, Kind::Review { session: Arc::clone(&session), mode }, limits);
             let accepted = Object::new()
                 .with("url", item_url)
@@ -1303,6 +1318,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             let limited = Arc::clone(&session);
             thread::spawn(move || limited.end_at_limits(limits.lifetime, limits.idle, None));
             let result = session.wait();
+            service.approvals.decided(session.token(), result.decision == APPROVING_DECISION);
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
         }
@@ -1362,6 +1378,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 None => Object::new().with("error", "that item is no longer waiting"),
             };
             let _ = reply(&mut writer, answer);
+        }
+        approval::ASK_OP => {
+            let key = text_field(&message, "key").map(|k| k.display()).unwrap_or_default();
+            let _ = reply(&mut writer, service.approvals.now(&key));
         }
         "decide" => {
             let id = message.get("id").and_then(Value::as_int).unwrap_or(-1);
@@ -1448,6 +1468,7 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     if html::constant_time_eq(first, &service.file_token) {
         return work_page::serve_file(request, &parts[1..], Visitor::Computer);
     }
+    let Some(request) = serve_approval(service, request, &parts) else { return };
     if !html::constant_time_eq(first, &service.token) {
         return match (service.session(first), &service.fixed) {
             (Some(session), fixed) => {
@@ -1460,6 +1481,18 @@ fn serve_http(service: &Arc<Service>, request: tiny_http::Request) {
     }
     let base = format!("/{}/", service.token);
     serve_pages(service, request, &parts[1..], &base, Visitor::Computer);
+}
+
+/// A review that ended has no page of its own any more, so its address answers here.
+fn serve_approval(service: &Service, request: tiny_http::Request, parts: &[&str]) -> Option<tiny_http::Request> {
+    match (request.method(), parts) {
+        (tiny_http::Method::Get, [token, "api", "approval"]) => html::respond_json(request, service.approvals.wait(token)),
+        (tiny_http::Method::Post, [token, "api", "decision" | "doc-decision"]) if service.session(token).is_none() => {
+            html::fail(request, 409, html::NOT_WAITING);
+        }
+        _ => return Some(request),
+    }
+    None
 }
 
 fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
@@ -1493,6 +1526,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
             _ => act_from_phone(service, request, &path, &parts),
         };
     }
+    let Some(request) = serve_approval(service, request, &parts) else { return };
     if let Some(session) = service.session(first) {
         return html::handle(&session, request, true, visitor);
     }
@@ -1836,6 +1870,7 @@ fn run_service(activated: bool) -> Result<()> {
         socket_id: file_id(&socket),
         socket,
         idle: idle_limit(),
+        approvals: Approvals::default(),
         inbox: Mutex::new(Inbox {
             items: Vec::new(),
             connections: 0,

@@ -7,6 +7,7 @@
 mod address;
 mod agent_checks;
 mod agents;
+mod approval;
 mod cli;
 mod commands;
 mod commit;
@@ -264,10 +265,12 @@ pub fn dispatch(args: &Args, git: &dyn Git, launcher: &mut dyn commands::Launche
             }
             None => None,
         };
-        return with_recovery(recovery, |recovery| {
+        let outcome = with_recovery(recovery, |recovery| {
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review(git, &request, &launcher_name, launcher, timeout, recovery, directory)
         });
+        approval::tell(&request.review_id, &outcome);
+        return outcome;
     }
     let repositories = if let Some(json) = args.value("--json") {
         require_no_json_with_flags(args, &["--repo", "--paths", "--staged", "--base", "--head", "--pr"])?;
@@ -301,10 +304,12 @@ fn dispatch_document(args: &Args, git: &dyn Git, launcher: &mut dyn commands::La
             None => None,
         };
         let launcher_name = reviewer::resolve_reviewer();
-        return with_recovery(recovery, |recovery| {
+        let outcome = with_recovery(recovery, |recovery| {
             let timeout = reviewer::resolve_timeout()?;
             commands::command_review_doc(git, &request, &launcher_name, launcher, timeout, recovery)
         });
+        approval::tell(&request.review_id, &outcome);
+        return outcome;
     }
     // verify and consume need the criterion the approval was recorded with,
     // because it is part of the fingerprint; take it from the ledger when the

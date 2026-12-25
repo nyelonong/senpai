@@ -922,6 +922,61 @@ test('a decision ends the review in the other tabs', () => {
   assert.equal(kept.size, 0);
 });
 
+async function decide(decision, {hasMenu = true, post = {ok: true}, approval = null, readyFor = null} = {}) {
+  const node = () => ({textContent: '', hidden: true, value: ''});
+  const ui = {'review-comment': node(), overlay: node(), 'overlay-title': node(), 'overlay-more': node()};
+  const kept = new Map(), said = [], calls = [];
+  const context = {el: id => ui[id], state: {threads: [], submitted: false}, boot: {url: '/one/', decisionUrl: 'api/decision'}, PHONE: false, APPROVAL_MS: 1000, AbortSignal,
+    NotSent: class NotSent extends Error {}, rail: hasMenu, dropDraft() {}, say: text => said.push(text), postAction: async () => post,
+    sessionStorage: {setItem: (key, value) => kept.set(key, value)}, window: {close: () => calls.push('close')}, location: {replace: to => calls.push(to)},
+    fetch: async url => {
+      calls.push(url);
+      if (readyFor) readyFor(ui, kept);
+      if (approval instanceof Error) throw approval;
+      return {ok: approval !== null, json: async () => approval};
+    }};
+  vm.createContext(context);
+  vm.runInContext(['showOverlay', 'leave'].map(pageFunction).concat(['askApproval', 'followApproval', 'sendDecision'].map(name => 'async ' + pageFunction(name))).join('\n'), context);
+  await context.sendDecision(decision);
+  return {title: ui['overlay-title'].textContent, more: ui['overlay-more'].textContent, isShown: !ui.overlay.hidden, toast: kept.get('senpai-said'), calls, said};
+}
+
+test('the page says Approved only when the client has recorded it', async () => {
+  let before = '';
+  const good = await decide('approve', {approval: {state: 'recorded'}, readyFor: (ui, kept) => { before = ui['overlay-title'].textContent + kept.size; }});
+  assert.equal(before, 'Approval sent0');
+  assert.equal(good.toast, 'Approved.');
+  assert.deepEqual(good.calls, ['/one/api/approval', 'close', '/']);
+  const alone = await decide('approve', {approval: {state: 'recorded'}, hasMenu: false});
+  assert.match(alone.title, /^Approved\./);
+  assert.deepEqual(alone.calls, ['/one/api/approval', 'close']);
+});
+
+test('a refused approval stays on the page with its reason', async () => {
+  const page = await decide('approve', {approval: {state: 'refused', reason: 'The code changed while the review was open.'}});
+  assert.equal(page.title, 'Not approved');
+  assert.match(page.more, /^The code changed while the review was open\. .*new review/);
+  assert.ok(page.isShown && !page.toast);
+  assert.deepEqual(page.calls, ['/one/api/approval']);
+});
+
+test('an approval without an answer is not called approved', async () => {
+  for (const approval of [{state: 'unknown'}, {}, null, new Error('gone')]) {
+    const page = await decide('approve', {approval});
+    assert.equal(page.title, 'Approval sent, not confirmed');
+    assert.match(page.more, /Ask your agent/);
+    assert.ok(page.isShown && !page.toast);
+    assert.deepEqual(page.calls, ['/one/api/approval']);
+  }
+});
+
+test('other decisions need no second answer', async () => {
+  assert.deepEqual((({toast, calls}) => [toast, calls])(await decide('cancelled')), ['Review cancelled.', ['close', '/']]);
+  assert.deepEqual((({toast, calls}) => [toast, calls])(await decide('request-changes')), ['Changes requested.', ['close', '/']]);
+  const refused = await decide('approve', {post: {ok: false, status: 409, statusText: '', json: async () => ({error: 'too late'})}});
+  assert.deepEqual([refused.said, refused.calls, refused.isShown], [['too late'], [], false]);
+});
+
 test('without the menu a draft stays in its tab', () => {
   const kept = new Map();
   const {context, calls} = draftPage(kept, {hasMenu: false});

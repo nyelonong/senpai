@@ -205,6 +205,10 @@ pub fn wait(ready: Option<&UnixStream>, most: Option<Duration>) -> Woken {
     if streams[0].revents != 0 { Woken::Ready } else { Woken::Interrupted }
 }
 
+pub(crate) fn client_pid() -> Option<libc::pid_t> {
+    std::env::var(CLIENT_ENV).ok().and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0)
+}
+
 pub struct Starter {
     parent: libc::pid_t,
     /// Set by the client, which can die before this process asks for its parent.
@@ -217,9 +221,8 @@ impl Starter {
     pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 
     pub fn find() -> Self {
-        let client = std::env::var(CLIENT_ENV).ok().and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0);
         // SAFETY: getppid has no preconditions.
-        Starter { parent: unsafe { libc::getppid() }, client }
+        Starter { parent: unsafe { libc::getppid() }, client: client_pid() }
     }
 
     pub fn is_gone(&self) -> bool {

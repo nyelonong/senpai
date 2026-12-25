@@ -1,0 +1,122 @@
+//! What the client did with an approval, so a page never says "Approved." too
+//! early. The client tells the service only after it has recorded or refused
+//! the approval. Nothing here decides anything.
+
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
+use crate::json::{Object, Value};
+use crate::pystr::PyStr;
+use crate::{commands, html, inbox};
+
+pub(crate) const ENDED_OP: &str = "approval-ended";
+pub(crate) const ASK_OP: &str = "approval";
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+const KEPT: Duration = Duration::from_secs(600);
+
+struct Waiting {
+    token: String,
+    review_id: Value,
+    /// A caller can give two reviews the same id, but two running clients never share a pid.
+    client: Value,
+    approved_at: Option<Instant>,
+    answer: Option<Object>,
+}
+
+fn state(name: &str) -> Object {
+    Object::new().with("state", name)
+}
+
+#[derive(Default)]
+pub(crate) struct Approvals {
+    waiting: Mutex<Vec<Waiting>>,
+    told: Condvar,
+}
+
+impl Approvals {
+    fn lock(&self) -> MutexGuard<'_, Vec<Waiting>> {
+        self.waiting.lock().expect("approvals")
+    }
+
+    /// `message` is the submission. One without `client` comes from a program
+    /// that never tells how its review ended.
+    pub(crate) fn add(&self, token: &str, message: &Object) {
+        let field = |key: &str| message.get(key).cloned().unwrap_or(Value::Null);
+        let client = field("client");
+        let answer = (client == Value::Null).then(|| state("unknown"));
+        self.lock().push(Waiting { token: token.into(), review_id: field("review_id"), client, approved_at: None, answer });
+    }
+
+    pub(crate) fn decided(&self, token: &str, is_approval: bool) {
+        let mut waiting = self.lock();
+        if let Some(own) = waiting.iter_mut().find(|own| own.token == token) {
+            own.approved_at = Some(Instant::now());
+        }
+        waiting.retain(|own| match own.approved_at {
+            Some(at) => at.elapsed() < KEPT && (is_approval || own.token != token),
+            None => true,
+        });
+    }
+
+    pub(crate) fn end(&self, message: &Object) {
+        let is_same = |own: &Waiting| Some(&own.client) == message.get("client") && Some(&own.review_id) == message.get("review_id");
+        if let Some(own) = self.lock().iter_mut().find(|own| own.approved_at.is_some() && own.answer.is_none() && is_same(own)) {
+            own.answer = Some(match message.get("state") {
+                Some(name) if name.is_str("recorded") => state("recorded"),
+                _ => state("refused").with("reason", message.get("reason").cloned()),
+            });
+            self.told.notify_all();
+        }
+    }
+
+    pub(crate) fn now(&self, token: &str) -> Object {
+        find(&self.lock(), token, Instant::now()).unwrap_or_else(|_| state("waiting"))
+    }
+
+    pub(crate) fn wait(&self, token: &str) -> Object {
+        let asked_at = Instant::now();
+        let mut waiting = self.lock();
+        loop {
+            match find(&waiting, token, asked_at) {
+                Ok(answer) => return answer,
+                Err(left) => waiting = self.told.wait_timeout(waiting, left).expect("approvals").0,
+            }
+        }
+    }
+}
+
+fn find(waiting: &[Waiting], token: &str, asked_at: Instant) -> std::result::Result<Object, Duration> {
+    let Some(own) = waiting.iter().find(|own| html::constant_time_eq(&own.token, token)) else { return Ok(state("unknown")) };
+    if let Some(answer) = &own.answer {
+        return Ok(answer.clone());
+    }
+    match ANSWER_WAIT.saturating_sub(own.approved_at.unwrap_or(asked_at).elapsed()) {
+        Duration::ZERO => Ok(state("unknown")),
+        left => Err(left),
+    }
+}
+
+fn reason(error: &Error) -> String {
+    let message = error.message();
+    match message.as_str() {
+        "" => "The command was interrupted.".into(),
+        commands::CODE_CHANGED => "The code changed while the review was open.".into(),
+        commands::DOCUMENT_CHANGED => "The document changed while the review was open.".into(),
+        _ => {
+            let mut letters = message.chars();
+            let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}{}", letters.as_str(), if message.ends_with('.') { "" } else { "." })
+        }
+    }
+}
+
+/// Never waits for the service: the result of the command does not depend on it.
+pub(crate) fn tell(review_id: &PyStr, outcome: &Result<i32>) {
+    let message = match outcome {
+        Ok(crate::EXIT_OK) => state("recorded"),
+        Ok(_) => return,
+        Err(error) => state("refused").with("reason", reason(error)),
+    };
+    inbox::notify_service(message.with("op", ENDED_OP).with("review_id", review_id).with("client", std::process::id()));
+}

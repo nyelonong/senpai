@@ -31,6 +31,8 @@ use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Rang
 
 pub const PRODUCER: &str = "html_review.py";
 const HOST: &str = "127.0.0.1";
+pub(crate) const NOT_WAITING: &str =
+    "This review is no longer waiting, so this decision does not count. It was decided already, or the command that asked for it ended.";
 const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
 const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 const LIFETIME_ENV: &str = "HTML_REVIEW_LIFETIME";
@@ -887,7 +889,7 @@ impl Session {
         if accepted {
             Ok(())
         } else {
-            Err("this review is no longer waiting for a decision".into())
+            Err(NOT_WAITING.into())
         }
     }
 
@@ -1161,7 +1163,7 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
             if open {
                 respond(request, 204, Vec::new(), "");
             } else {
-                fail(request, 409, "this review is no longer waiting for a decision");
+                fail(request, 409, NOT_WAITING);
             }
         }),
         Err(DecisionError(message)) => fail(request, 400, &message),

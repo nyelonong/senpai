@@ -620,6 +620,7 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   .section .guide-next{width:100%; min-height:48px; border-radius:24px}
 }
 [data-phone] :is(#toolbar>:not(#review-tabs),#threads-panel,#change-navigation){display:none}
+#overlay-more{margin:0; max-width:44ch; font-size:15px; font-weight:400; line-height:1.55; overflow-wrap:anywhere}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
 </style>
@@ -739,7 +740,7 @@ __SENPAI_MENU__
     <div class="acts" id="dialog-acts"></div>
   </div>
 </div>
-<div id="overlay" role="status" hidden>Decision sent. You can close this tab.<a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
+<div id="overlay" role="status" hidden><span id="overlay-title">Decision sent. You can close this tab.</span><p id="overlay-more" hidden></p><a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
 <script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
@@ -849,15 +850,50 @@ async function sendDecision(decision) {
   }
   state.submitted = true;
   dropDraft();
+  if (decision === "approve") await followApproval();
+  else leave(decision === "cancelled" ? "Review cancelled." : "Changes requested.");
+  return true;
+}
+
+function showOverlay(title, more) {
+  el("overlay-title").textContent = title;
+  el("overlay-more").textContent = more || "";
+  el("overlay-more").hidden = !more;
+  el("overlay").hidden = false;
+}
+
+function leave(said) {
   el("overlay").hidden = false;
   // Browsers close only tabs that a script or the OS opened with a single
   // history entry; any other tab ignores this and keeps the overlay.
   window.close();
-  if (rail) {
-    try { sessionStorage.setItem("senpai-said", {approve: "Approved.", cancelled: "Review cancelled."}[decision] || "Changes requested."); } catch {}
-    location.replace("/");
+  if (!rail) return;
+  try { sessionStorage.setItem("senpai-said", said); } catch {}
+  location.replace("/");
+}
+
+// The service itself waits at most 30 seconds.
+const APPROVAL_MS = 40000;
+
+async function askApproval() {
+  try {
+    const response = await fetch(boot.url + "api/approval", {cache: "no-store", credentials: PHONE ? "same-origin" : "omit", signal: AbortSignal.timeout(APPROVAL_MS)});
+    if (response.ok) return await response.json();
+  } catch {}
+  return {state: "unknown"};
+}
+
+async function followApproval() {
+  showOverlay("Approval sent", "It counts after a last check that nothing changed.");
+  const answer = await askApproval();
+  if (answer.state === "recorded") {
+    showOverlay("Approved. You can close this tab.");
+    leave("Approved.");
+  } else if (answer.state === "refused") {
+    showOverlay("Not approved", (answer.reason ? answer.reason + " " : "") + "Your agent knows this and can open a new review.");
+  } else {
+    showOverlay("Approval sent, not confirmed", "No answer came back, so this page cannot tell if your approval counts. Ask your agent.");
   }
-  return true;
 }
 
 // Every tab with this review shares the draft: a tab that knows nothing of an

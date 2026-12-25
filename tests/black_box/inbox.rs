@@ -36,6 +36,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("review_limits_default_to_an_hour", review_limits_default_to_an_hour),
     ("inbox_json_lists_waiting_reviews_without_starting_a_service", inbox_json_lists_waiting_reviews_without_starting_a_service),
     ("decision_after_the_review_ended_is_refused", decision_after_the_review_ended_is_refused),
+    ("a_recorded_approval_reaches_the_page", a_recorded_approval_reaches_the_page),
+    ("an_approval_of_changed_code_is_refused_on_the_page", an_approval_of_changed_code_is_refused_on_the_page),
+    ("an_approval_of_a_changed_document_is_refused_on_the_page", an_approval_of_a_changed_document_is_refused_on_the_page),
+    ("an_approval_that_cannot_be_recorded_is_refused_on_the_page", an_approval_that_cannot_be_recorded_is_refused_on_the_page),
+    ("an_approval_whose_client_died_is_never_recorded", an_approval_whose_client_died_is_never_recorded),
+    ("a_reviewer_without_a_client_never_says_approved", a_reviewer_without_a_client_never_says_approved),
+    ("an_answer_from_a_replaced_binary_keeps_the_service", an_answer_from_a_replaced_binary_keeps_the_service),
     ("home_owned_by_another_user_is_refused", home_owned_by_another_user_is_refused),
     ("waiting_for_a_person_leaves_the_processor_alone", waiting_for_a_person_leaves_the_processor_alone),
     ("a_reviewer_whose_client_died_before_it_started_ends", a_reviewer_whose_client_died_before_it_started_ends),
@@ -729,8 +736,95 @@ fn decision_after_the_review_ended_is_refused() {
     let (mut process, url) = case.review(&case.repo("one"));
     assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
     process.finish();
-    let status = post_status(&format!("{url}api/decision"), &approve());
-    assert!([404, 409].contains(&status), "{status}");
+    let refused = post(&format!("{url}api/decision"), &approve());
+    assert_eq!(refused.status, 409);
+    assert!(refused.text().contains("no longer waiting"), "{}", refused.text());
+}
+
+fn answer_to_approval(url: &str, place: &str) -> Value {
+    assert_eq!(post_status(&format!("{url}api/{place}"), &approve()), 204);
+    get_json(&format!("{url}api/approval"))
+}
+
+fn a_recorded_approval_reaches_the_page() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    assert_eq!(answer_to_approval(&url, "decision"), json!({"state": "recorded"}));
+    let newest = ledger(&root).last().cloned().expect("an entry");
+    assert_eq!((newest["state"].clone(), newest["decision"].clone()), (json!("approved"), json!("approve")));
+    assert_eq!(process.finish().0, EXIT_OK);
+    assert_eq!(get_json(&format!("{url}api/approval")), json!({"state": "recorded"}), "a second look says the same");
+}
+
+fn an_approval_of_changed_code_is_refused_on_the_page() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    write(&root.join("notes.txt"), "one\nthree\n");
+    assert_eq!(answer_to_approval(&url, "decision"), json!({"state": "refused", "reason": "The code changed while the review was open."}));
+    let (code, result, err) = process.finish();
+    assert_eq!((code, result), (EXIT_ERROR, None));
+    assert!(err.contains("changed while the human was deciding; run the review again"), "{err}");
+    assert_eq!(ledger(&root).last().expect("an entry")["state"], "error");
+}
+
+fn an_approval_of_a_changed_document_is_refused_on_the_page() {
+    let case = Case::new();
+    let (plan, url_file) = (case.temp().join("plan.md"), case.temp().join("plan.url"));
+    write(&plan, "# Plan\n");
+    let args = ["review-doc", "--criterion", "approve the plan", "--doc", plan.to_str().unwrap()];
+    let mut process = case.start(&args, Some(&url_file));
+    let url = wait_for_line(&url_file, 10.0);
+    write(&plan, "# Another plan\n");
+    assert_eq!(answer_to_approval(&url, "doc-decision"), json!({"state": "refused", "reason": "The document changed while the review was open."}));
+    assert_eq!(process.finish().0, EXIT_ERROR);
+}
+
+fn an_approval_that_cannot_be_recorded_is_refused_on_the_page() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    let ledger = git_common_dir(&root).join(LEDGER_NAME);
+    std::fs::remove_file(&ledger).unwrap();
+    std::fs::create_dir(&ledger).unwrap();
+    let answer = answer_to_approval(&url, "decision");
+    assert_eq!(answer["state"], "refused");
+    assert!(answer["reason"].as_str().unwrap().starts_with("Unable to append to the approval ledger"), "{answer}");
+    assert_eq!(process.finish().0, EXIT_ERROR);
+}
+
+fn an_approval_whose_client_died_is_never_recorded() {
+    let case = Case::new();
+    let (mut process, url) = case.review(&case.repo("one"));
+    let key = split_url(&url).1.trim_matches('/').to_string();
+    process.signal(libc::SIGSTOP);
+    assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 204);
+    process.kill();
+    process.communicate();
+    assert_eq!(case.call(json!({"op": "approval", "key": key})), json!({"state": "waiting"}));
+}
+
+fn a_reviewer_without_a_client_never_says_approved() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let url_file = case.temp().join("one.url");
+    let request = json!({"version": "1", "review_id": "r1", "criterion": "ship it", "repositories": [{"root": root}]}).to_string();
+    let mut process = case.start(&["html-review", "--review", &request], Some(&url_file));
+    let url = wait_for_line(&url_file, 10.0);
+    assert_eq!(answer_to_approval(&url, "decision"), json!({"state": "unknown"}));
+    assert_eq!(process.finish().0, EXIT_OK);
+}
+
+fn an_answer_from_a_replaced_binary_keeps_the_service() {
+    use std::io::{Read, Write};
+    let case = Case::new();
+    let inbox = case.inbox_url();
+    let mut stream = std::os::unix::net::UnixStream::connect(case.home.join("senpai.sock")).unwrap();
+    stream.write_all(b"{\"op\":\"approval-ended\",\"build\":\"other\",\"state\":\"recorded\"}\n").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert_eq!((answer.as_str(), case.inbox_url()), ("", inbox));
 }
 
 fn home_owned_by_another_user_is_refused() {
