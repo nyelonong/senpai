@@ -42,6 +42,7 @@ const SURFACE_ENV: &str = "SENPAI_SURFACE";
 const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 const IDLE_SECONDS: f64 = 600.0;
 const START_WAIT: Duration = Duration::from_secs(10);
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const TAB_ALIVE: Duration = Duration::from_secs(8);
 /// Chrome runs the timers of a background tab only once a minute.
 const WORK_TAB_ALIVE: Duration = Duration::from_secs(75);
@@ -305,11 +306,18 @@ fn wait_for_exit() {
 /// address always starts the build that set it up, so after two restarts this
 /// build starts a service of its own.
 fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
+    exchange_within(message, None)
+}
+
+fn exchange_within(message: Object, wait: Option<Duration>) -> Result<(BufReader<UnixStream>, Object)> {
     let message = Value::Object(message.with("build", build_id()));
     let mut last = String::from("the senpai service closed the connection before accepting the request");
     let mut restarts = 0;
     for _ in 0..4 {
         let stream = connect_or_start(restarts < 2)?;
+        if let Some(wait) = wait {
+            set_wait(&stream, wait);
+        }
         let mut writer = stream.try_clone().map_err(|e| Error::Launcher(e.to_string()))?;
         if let Err(error) = write_message(&mut writer, &message) {
             last = format!("unable to reach the senpai service: {}", os_error(&error, None));
@@ -330,6 +338,7 @@ fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
                 }
             }
             Ok(Some(_)) => return Err(Error::Launcher("the senpai service sent a malformed reply".into())),
+            Err(error) if is_timeout(&error) => return Err(no_answer()),
             Ok(None) | Err(_) => thread::sleep(Duration::from_millis(200)),
         }
     }
@@ -339,6 +348,24 @@ fn exchange(message: Object) -> Result<(BufReader<UnixStream>, Object)> {
 /// One request that needs no further reply, such as the terminal UI's.
 pub fn request(message: Object) -> Result<Object> {
     exchange(message).map(|(_, reply)| reply)
+}
+
+pub(crate) fn request_in_time(message: Object) -> Result<Object> {
+    exchange_within(message, Some(ANSWER_WAIT)).map(|(_, reply)| reply)
+}
+
+/// macOS refuses this only for a connection that the service closed, and a read
+/// there ends at once.
+fn set_wait(stream: &UnixStream, wait: Duration) {
+    let _ = stream.set_read_timeout(Some(wait));
+}
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+}
+
+fn no_answer() -> Error {
+    Error::Launcher("the senpai service does not answer; end its process `senpai serve`, then try again".into())
 }
 
 /// Where a new item is brought to the person's attention.
@@ -1701,8 +1728,12 @@ fn idle_limit() -> Duration {
 
 pub(crate) fn stop_when_idle() -> Result<()> {
     let Ok(mut stream) = connect(&socket_path()?) else { return Ok(()) };
+    set_wait(&stream, ANSWER_WAIT);
     let asked = Object::new().with("op", "yield").with("build", build_id());
     let answer = write_message(&mut stream, &Value::Object(asked)).and_then(|()| read_message(&mut BufReader::new(stream)));
+    if answer.as_ref().is_err_and(is_timeout) {
+        return Err(no_answer());
+    }
     match answer.ok().flatten().as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_pystr) {
         Some(error) if error != "restart" => Err(Error::Other(error.display())),
         _ => {
@@ -1833,7 +1864,7 @@ fn run_service(activated: bool) -> Result<()> {
 
 fn ask_same_build_service(socket: &std::path::Path, message: Object) -> Option<Object> {
     let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream.set_read_timeout(Some(ANSWER_WAIT)).ok()?;
     write_message(&mut stream, &Value::Object(message.with("build", build_id()))).ok()?;
     match read_message(&mut BufReader::new(stream)) {
         Ok(Some(Value::Object(reply))) if reply.get("error").is_none() => Some(reply),

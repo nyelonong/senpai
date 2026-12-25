@@ -33,10 +33,18 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_end_of_the_address_with_no_door_leaves_tailscale_as_it_is", the_end_of_the_address_with_no_door_leaves_tailscale_as_it_is),
     ("a_removal_with_no_door_and_no_page_on_its_port_is_silent", a_removal_with_no_door_and_no_page_on_its_port_is_silent),
     ("an_add_without_the_door_refuses_a_page_that_uses_its_port", an_add_without_the_door_refuses_a_page_that_uses_its_port),
+    ("a_removal_forgets_the_phones_when_the_service_hangs", a_removal_forgets_the_phones_when_the_service_hangs),
+    ("a_removal_that_failed_ends_a_code_that_waits", a_removal_that_failed_ends_a_code_that_waits),
+    ("the_end_of_the_address_ends_the_page_that_the_service_holds", the_end_of_the_address_ends_the_page_that_the_service_holds),
+    ("a_socket_without_an_address_is_no_door", a_socket_without_an_address_is_no_door),
     ("a_list_with_a_wrong_port_lets_nobody_in", a_list_with_a_wrong_port_lets_nobody_in),
     ("wrong_arguments_are_refused", wrong_arguments_are_refused),
     #[cfg(target_os = "macos")]
     ("launchd_opens_the_phone_door", launchd_opens_the_phone_door),
+    #[cfg(target_os = "macos")]
+    ("a_removal_forgets_the_phones_with_a_foreign_agent_file", a_removal_forgets_the_phones_with_a_foreign_agent_file),
+    #[cfg(target_os = "macos")]
+    ("a_setup_of_the_address_opens_no_door_for_phones", a_setup_of_the_address_opens_no_door_for_phones),
     #[cfg(target_os = "macos")]
     ("the_port_stays_taken_until_the_sharing_ends", the_port_stays_taken_until_the_sharing_ends),
     #[cfg(target_os = "macos")]
@@ -565,8 +573,6 @@ fn without_door() -> (Phones, std::net::TcpListener, u16) {
     phones.service.stop();
     let program = phones.service.phone_door.take().unwrap();
     phones.service.start();
-    // A service without this door forgets the keys as it starts, also in a list
-    // that a test writes before then.
     wait_for(10.0, "the service", || (phones.service.get("/", None).status == 200).then_some(()));
     let door = program.local_addr().unwrap().port();
     write(&phones.service.desk.home().join("address"), &format!("{}\n", door - 1));
@@ -643,6 +649,78 @@ fn an_add_without_the_door_refuses_a_page_that_uses_its_port() {
         assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shared);
         assert_eq!(read(&phones.list()), list);
     }
+}
+
+const REMOVALS: [&[&str]; 2] = [&["phone", "remove", "--all"], &["address", "--remove"]];
+
+fn a_removal_forgets_the_phones_when_the_service_hangs() {
+    for args in REMOVALS {
+        let phones = Phones::new();
+        let cookie = phones.add("pocket");
+        phones.service.signal(libc::SIGSTOP);
+        let removing = spawn(phones.tailscale.command(&phones.service.desk, args));
+        wait_for(4.0, "the end of the access", || (!read(&phones.list()).contains("pocket")).then_some(()));
+        let removed = finish(removing, 30);
+        phones.service.signal(libc::SIGCONT);
+        assert!(removed.code == EXIT_ERROR && removed.stderr.contains("no phone has access") && removed.stderr.contains("does not answer"), "{args:?}: {removed:?}");
+        assert_eq!(phones.get(&cookie, "/api/works").status, 404, "{args:?}");
+        let again = run(phones.tailscale.command(&phones.service.desk, args));
+        assert_eq!((again.code, phones.tailscale.served().trim()), (EXIT_OK, "{}"), "{args:?}: {again:?}");
+        assert!(!phones.list().exists());
+    }
+}
+
+fn a_removal_that_failed_ends_a_code_that_waits() {
+    let phones = Phones::new();
+    let code = phones.new_code("pocket");
+    phones.tailscale.fails(Some("serve*"));
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_ERROR);
+    assert_ne!(phones.send_code(&code).status, 204, "a phone could join after the removal");
+    let refused = phones.command(&["add", "tablet"]);
+    assert!(refused.code == EXIT_ERROR && refused.stderr.contains("senpai phone remove --all"), "{refused:?}");
+    phones.tailscale.fails(None);
+    assert_eq!(phones.command(&["remove", "--all"]).code, EXIT_OK);
+    phones.add("tablet");
+}
+
+fn the_end_of_the_address_ends_the_page_that_the_service_holds() {
+    for has_address_file in [false, true] {
+        let mut phones = Phones::at_port(8443);
+        phones.tailscale.serves(shop_at(443));
+        let cookie = phones.add("pocket");
+        if has_address_file {
+            write(&phones.service.desk.home().join("address"), &format!("{}\n", phones.service.port()));
+        }
+        let removed = run(phones.tailscale.command(&phones.service.desk, &["address", "--remove"]));
+        assert_eq!((removed.code, removed.json()), (EXIT_OK, json!({"state": "missing"})), "{removed:?}");
+        assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), shop_at(443));
+        assert!(!phones.list().exists());
+        phones.service.stop();
+        phones.service.start();
+        assert_eq!(phones.get(&cookie, "/api/works").status, 404);
+    }
+}
+
+fn a_socket_without_an_address_is_no_door() {
+    use std::os::fd::FromRawFd;
+    let mut phones = Phones::new();
+    let cookie = phones.add("pocket");
+    phones.service.stop();
+    // SAFETY: `socket` returns a new descriptor that nothing else owns.
+    let unbound = unsafe { std::net::TcpListener::from_raw_fd(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)) };
+    let other = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    for socket in [unbound, other] {
+        let door = phones.service.phone_door.replace(socket);
+        phones.service.start();
+        wait_for(10.0, "the service", || (phones.service.get("/", None).status == 200).then_some(()));
+        phones.tailscale.serves(json!({}));
+        let refused = phones.command(&["add", "tablet"]);
+        assert_eq!((refused.code, phones.tailscale.served().trim()), (EXIT_ERROR, "{}"), "{refused:?}");
+        phones.service.stop();
+        phones.service.phone_door = door;
+    }
+    phones.service.start();
+    assert_eq!(phones.get(&cookie, "/api/works").status, 401, "another program can hold the port, and the key with it");
 }
 
 fn phones_keep_their_port() {
@@ -763,6 +841,64 @@ fn add_at_address(desk: &Desk, tailscale: &Tailscale) -> (u16, String) {
 }
 
 #[cfg(target_os = "macos")]
+fn a_removal_forgets_the_phones_with_a_foreign_agent_file() {
+    use crate::address::{agent_file, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    for args in REMOVALS {
+        let (door, cookie) = add_at_address(desk, &tailscale);
+        let agent = agent_file(desk).unwrap();
+        let own = read(&agent);
+        write(&agent, "<plist>mine</plist>");
+        let removed = run(tailscale.command(desk, args));
+        assert!(removed.code == EXIT_ERROR && removed.stderr.contains("no phone has access") && removed.stderr.contains("was not written by senpai"), "{args:?}: {removed:?}");
+        assert_eq!(read(&agent), "<plist>mine</plist>");
+        assert_eq!(tailscale.served().trim(), "{}", "{args:?}: the service still knows its port");
+        assert_ne!(ask_door(door, "GET", "/api/works", &cookie, "").status, 200, "{args:?}");
+        write(&agent, &own);
+        let again = run(tailscale.command(desk, args));
+        assert_eq!(again.code, EXIT_OK, "{args:?}: {again:?}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", door)).is_err());
+        assert_eq!(crate::address::address(desk, &["--remove"]).code, EXIT_OK);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn a_setup_of_the_address_opens_no_door_for_phones() {
+    use crate::address::{address, agent_file, free_port, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let port = free_port();
+    assert_eq!(address(desk, &["--port", &port]).code, EXIT_OK);
+    let door = port.parse::<u16>().unwrap() + 1;
+    let shared = page_of_program(443, door);
+    let is_untouched = || serde_json::from_str::<Value>(&tailscale.served()).unwrap() == shared;
+    let list = desk.home().join("phones");
+    for text in [list_at(443), "{".into()] {
+        tailscale.serves(shared.clone());
+        write(&list, &text);
+        let again = address(desk, &[]);
+        assert_eq!((again.code, &again.json()["state"]), (EXIT_OK, &json!("current")), "{again:?}");
+        assert!(again.stderr.contains("senpai phone add"), "{again:?}");
+        assert!(!read(&agent_file(desk).unwrap()).contains("phone"), "nobody checked who uses that port");
+        assert_eq!(address(desk, &["--check"]).json()["state"], json!("current"));
+        let refused = tailscale.phone(desk, &["add", "tablet"]);
+        assert!(refused.code == EXIT_ERROR && is_untouched(), "{refused:?}");
+        let removed = tailscale.phone(desk, &["remove", "--all"]);
+        assert!(removed.code == EXIT_ERROR && removed.stderr.contains("`tailscale serve --https=443 off`"), "{removed:?}");
+        assert!(is_untouched() && !list.exists());
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn the_port_stays_taken_until_the_sharing_ends() {
     use crate::address::{address, agent_file, launchd, Installed};
     if !launchd() {
@@ -789,6 +925,7 @@ fn the_port_stays_taken_until_the_sharing_ends() {
     tailscale.serves(beside.clone());
     let failed = tailscale.phone(desk, &["remove", "--all"]);
     assert!(failed.code == EXIT_ERROR && failed.stderr.contains("tailscale serve status"), "{failed:?}");
+    assert!(!failed.stderr.contains("serve reset"), "that ends the other pages too: {failed:?}");
     assert!(is_taken() && serde_json::from_str::<Value>(&tailscale.served()).unwrap() == beside, "the page beside it stays, and so does the port");
     write(&tailscale.0.join("serve.json"), &alone);
     write(&list, "{");

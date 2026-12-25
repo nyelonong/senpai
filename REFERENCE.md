@@ -631,8 +631,11 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
   needs one. The address takes over again once nothing waits there.
 - `--remove` ends the service, and deletes the agent, the port and the key, which signs
   every browser out.
-- Setup and removal are refused while a review or a question waits. A change that fails
-  leaves the old address as it was.
+- Setup and removal are refused while a review or a question waits, or when the service does not
+  answer within 5 seconds. A change that fails leaves the old address as it was. A removal ends the
+  [phones](#the-page-for-phones) before that, also when it is refused.
+- Setup never opens the port for phones, but keeps it when it is open. When it is closed and there
+  are phones, setup says to run `senpai phone add`.
 - An open page starts the service again after `senpai serve --stop`.
 
 ### The page for phones
@@ -649,9 +652,16 @@ Tailscale.
   the phones again.
 - `add` refuses a port where Tailscale shows another page, or that Tailscale Funnel shows to the
   internet. It also refuses when Tailscale already shows a program on the port after the one of the
-  address, which senpai needs. `remove --all` and `senpai address --remove` end only the page of senpai.
-  When senpai cannot tell that it holds that port, they forget the phones, leave Tailscale as it
-  is, print how to end a page that uses the port, and exit 2.
+  address, which senpai needs.
+- senpai counts that port as its own only when the running service says that the system passed it
+  a socket for it on `127.0.0.1`. The LaunchAgent only asks for the port, so it proves nothing.
+- `remove --all` and `senpai address --remove` first end the access of every phone, and of a code
+  that still waits. Then they ask the service for its port, end the page of Tailscale that uses
+  it, and close the port. They end no other page.
+- When a later step fails, they say that no phone has access any more and what to do, and exit 2.
+  Until a removal is complete, `add` refuses. Run the same command again to finish it.
+- When senpai does not hold the port, they leave Tailscale as it is. When Tailscale shows a page
+  that uses the port, they print how to end it, and exit 2.
 - The host, and the origin of each signature, must have exactly this port. The passkey itself is
   for the name without the port, as browsers do it.
 - A cookie goes to every port of a name, so another page there can get it, but with the cookie

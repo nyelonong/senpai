@@ -139,6 +139,12 @@ impl ActivatedService {
         answer.json()["key"].as_str().expect("a key").to_string()
     }
 
+    pub fn signal(&self, signal: libc::c_int) {
+        let pid = self.child.as_ref().unwrap().id() as libc::pid_t;
+        // SAFETY: kill has no preconditions, and `child` keeps the pid from another process.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+
     pub fn stop(&mut self) {
         run(&mut self.desk.command(&["serve", "--stop"]));
         if let Some(child) = self.child.take() {
@@ -149,6 +155,9 @@ impl ActivatedService {
 
 impl Drop for ActivatedService {
     fn drop(&mut self) {
+        if self.child.is_some() {
+            self.signal(libc::SIGCONT);
+        }
         let _ = run(&mut self.desk.command(&["serve", "--stop"]));
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();

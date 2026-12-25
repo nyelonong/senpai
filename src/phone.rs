@@ -144,7 +144,7 @@ impl Phones {
     }
 
     fn read(home: &Path) -> Result<Option<Self>> {
-        let damaged = || other(format!("the list of phones is damaged: {}; run `senpai phone remove --all`, then add your phones again", list_path(home).display()));
+        let damaged = || other(format!("the list of phones is damaged, or its removal is not complete: {}; run `senpai phone remove --all`, then add your phones again", list_path(home).display()));
         read_raw(home)?.map(|raw| Self::parse(&raw).ok_or_else(damaged)).transpose()
     }
 
@@ -219,8 +219,9 @@ fn change<T>(home: &Path, edit: impl FnOnce(Option<Phones>) -> Result<T>) -> Res
     edit(Phones::read(home)?)
 }
 
+/// A list that cannot be read counts too, so a removal does not pass it over.
 pub(crate) fn is_set_up(home: &Path) -> bool {
-    list_path(home).exists()
+    !matches!(std::fs::symlink_metadata(list_path(home)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// A program that held the port of the door had the requests of the phones,
@@ -234,6 +235,24 @@ pub(crate) fn forget_keys(home: &Path) -> Result<()> {
         Some(list) if !list.phones.is_empty() => Phones { phones: Vec::new(), ..list }.write(home),
         _ => Ok(()),
     }
+}
+
+fn saved_host(home: &Path) -> Option<Host> {
+    let list = json::loads_str(&read_raw(home).ok()??).ok()?;
+    Host::parse(&text(&list, "host")?)
+}
+
+/// Keeps only the address of the page, which the rest of a removal needs. A
+/// list without `phones` lets nobody in, and a code that still waits adds nobody.
+fn end_access(home: &Path) -> Result<bool> {
+    if !is_set_up(home) {
+        return Ok(false);
+    }
+    let _lock = lock(home)?;
+    let host = saved_host(home).map(|host| Object::new().with("host", host.to_string().as_str()));
+    let list = json::dumps(&Value::Object(host.unwrap_or_default()), json::DEFAULT);
+    os::write_atomic(&list_path(home), format!("{list}\n").as_bytes()).map_err(other)?;
+    Ok(true)
 }
 
 pub(crate) fn new_code() -> String {
@@ -373,25 +392,10 @@ fn stop_sharing(port: Option<u16>, held: Option<u16>) -> Result<Option<Error>> {
             Some(port) => format!("run `tailscale serve --https={port} off`"),
             None => "find the page for phones with `tailscale serve status`, and end it".to_string(),
         };
-        return Ok(Some(other(format!("the phones are removed, but there is no `tailscale` here; if it is still installed, {advice}"))));
+        return Ok(Some(other(format!("there is no `tailscale` here; if it is still installed, {advice}"))));
     }
     let shared = shared_pages()?;
-    let Some(door) = held else {
-        if let Ok(guess) = address::phone_port() {
-            return left_as_it_is(&shared, port, guess);
-        }
-        return match port {
-            Some(port) if matches!(page_at(&shared, port, 0), Page::Free) => Ok(None),
-            None if ports(&shared).next().is_none() => Ok(None),
-            Some(port) => Err(other(format!(
-                "senpai does not know its own port for phones, and Tailscale shows a page on port {port}; see `tailscale serve status`, end that one, and try again"
-            ))),
-            None => Err(other(format!(
-                "the list of phones is damaged, and senpai cannot tell which page in `tailscale serve status` is for phones; end that one, then delete {}",
-                list_path(&inbox::home()?).display()
-            ))),
-        };
-    };
+    let Some(door) = held else { return left_as_it_is(&shared, port) };
     let port = port.or_else(|| ports(&shared).find(|port| matches!(page_at(&shared, *port, door), Page::Door { .. })));
     let ended = match port {
         Some(port) if matches!(page_at(&shared, port, door), Page::Door { .. }) => tailscale(&["serve", &format!("--https={port}"), "off"]).map(drop),
@@ -399,26 +403,35 @@ fn stop_sharing(port: Option<u16>, held: Option<u16>) -> Result<Option<Error>> {
     };
     if is_shared(door)? {
         return Err(other(format!(
-            "Tailscale still sends requests to port {door}, the one for phones; see `tailscale serve status`, end that entry (`tailscale serve reset` ends all of them), and try again"
+            "Tailscale still sends requests to port {door}, the one for phones; see `tailscale serve status`, end only that entry, and try again"
         )));
     }
     ended.map(|()| None)
 }
 
-fn left_as_it_is(shared: &Value, port: Option<u16>, guess: u16) -> Result<Option<Error>> {
-    if !is_shared(guess)? {
-        return Ok(None);
-    }
-    let page = port.into_iter().chain(ports(shared)).find(|port| matches!(page_at(shared, *port, guess), Page::Door { .. }));
-    let advice = match page {
-        Some(page) => format!("if the page on port {page} was for phones, end it with `tailscale serve --https={page} off`"),
-        None => format!("if an entry in `tailscale serve status` that uses port {guess} was for phones, end that one"),
+fn left_as_it_is(shared: &Value, port: Option<u16>) -> Result<Option<Error>> {
+    let end = |page: u16| format!("if the page on port {page} was for phones, end it with `tailscale serve --https={page} off`");
+    let (unknown, advice) = match address::phone_port().ok() {
+        Some(guess) if !is_shared(guess)? => return Ok(None),
+        Some(guess) => {
+            let page = port.into_iter().chain(ports(shared)).find(|port| matches!(page_at(shared, *port, guess), Page::Door { .. }));
+            let advice = page.map_or_else(|| format!("if an entry in `tailscale serve status` that uses port {guess} was for phones, end that one"), end);
+            (format!("that port {guess} was its own"), advice)
+        }
+        None => {
+            let is_free = port.map_or_else(|| ports(shared).next().is_none(), |port| matches!(page_at(shared, port, 0), Page::Free));
+            if is_free {
+                return Ok(None);
+            }
+            let advice = port.map_or_else(|| "if a page in `tailscale serve status` was for phones, end that one".to_string(), end);
+            ("its own port for phones".to_string(), advice)
+        }
     };
-    Ok(Some(other(format!("the phones are removed, but senpai does not know that port {guess} was its own, so it left Tailscale as it is; {advice}"))))
+    Ok(Some(other(format!("senpai does not know {unknown}, so it left Tailscale as it is; {advice}"))))
 }
 
 fn door_of_service() -> Result<Option<u16>> {
-    let reply = inbox::request(Object::new().with("op", "phone-door"))?;
+    let reply = inbox::request_in_time(Object::new().with("op", "phone-door"))?;
     Ok(reply.get("port").and_then(Value::as_int).and_then(|port| port.try_into().ok()))
 }
 
@@ -457,7 +470,7 @@ fn renamed() -> Error {
 }
 
 fn request_code(name: &str) -> Result<String> {
-    let reply = inbox::request(Object::new().with("op", "phone-code").with("name", name))?;
+    let reply = inbox::request_in_time(Object::new().with("op", "phone-code").with("name", name))?;
     let code = reply.get("code").and_then(Value::as_pystr).ok_or_else(|| other("the senpai service sent a malformed reply"))?;
     Ok(code.display())
 }
@@ -484,10 +497,10 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     if list.as_ref().is_some_and(|list| list.host != host) {
         return Err(renamed());
     }
-    let held = door_of_service()?.map_or_else(address::phone_door, |door| Ok(Some(door)))?;
+    let held = door_of_service()?;
     let door = held.map_or_else(address::phone_port, Ok)?;
-    // Until senpai holds the door, a page that shows it can be of another
-    // program, and this setup would take that page for its own.
+    // Until senpai holds the door, a page that sends requests to it can belong
+    // to another program, and this setup would take that page for its own.
     if held.is_none() && is_shared(door)? {
         let next = match list {
             Some(_) => "and try again",
@@ -502,7 +515,7 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
         Some(_) => Ok(false),
         None => Phones { host: host.clone(), phones: Vec::new() }.write(&home).map(|()| true),
     })?;
-    let code = open_door(&host).and_then(|()| request_code(name)).map_err(|error| match is_first.then(|| take_back(&home)) {
+    let code = open_door(&host).and_then(|()| request_code(name)).map_err(|error| match is_first.then(|| take_down(&home, address::remove_phone_door)) {
         Some(Err(more)) => other(format!("{}; and the setup is not taken back: {}; run `senpai phone remove --all`", error.message(), more.message())),
         _ => error,
     })?;
@@ -544,33 +557,45 @@ fn remove_phone(name: &str) -> Result<()> {
     list_phones()
 }
 
-/// Any program can take the port of the door once it is free, so Tailscale
+/// Any program can take the port of the door once `rest` frees it, so Tailscale
 /// must have stopped sending phones there first.
-pub(crate) fn end_sharing(home: &Path, held: Option<u16>) -> Result<Option<Error>> {
-    forget_keys(home)?;
-    let port = read_raw(home)?.as_deref().and_then(Phones::parse).map(|list| list.host.port);
-    let left = stop_sharing(port, held)?;
-    let _lock = lock(home)?;
-    match std::fs::remove_file(list_path(home)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(other(format!("unable to remove the list of phones: {error}"))),
-        _ => Ok(left),
+fn take_down(home: &Path, rest: impl FnOnce(bool) -> Result<()>) -> Result<()> {
+    let was_set_up = is_set_up(home) || address::may_have_phone_door();
+    let (mut held, mut left) = (None, None);
+    if was_set_up {
+        held = door_of_service()?;
+        left = stop_sharing(saved_host(home).map(|host| host.port), held)?;
     }
-}
-
-fn take_back(home: &Path) -> Result<()> {
-    // A service that does not answer must not stop the removal of the phones.
-    let held = address::phone_door()?.or_else(|| door_of_service().ok().flatten());
-    let left = end_sharing(home, held)?;
-    address::remove_phone_door()?;
+    if is_set_up(home) {
+        let _lock = lock(home)?;
+        std::fs::remove_file(list_path(home)).map_err(|e| other(format!("unable to remove the list of phones: {e}")))?;
+    }
+    rest(held.is_some())?;
     left.map_or(Ok(()), Err)
 }
 
-fn remove_all() -> Result<()> {
-    let home = inbox::ensure_home()?;
-    let _no_other_setup = lock_setup(&home)?;
-    if is_set_up(&home) || address::phone_door()?.is_some() {
-        take_back(&home)?;
+/// Each removal goes through here, so the phones lose their access before
+/// anything that can fail or hang.
+pub(crate) fn remove_with(has_more: impl FnOnce() -> bool, rest: impl FnOnce(bool) -> Result<()>) -> Result<()> {
+    let had_phones = end_access(&inbox::home()?)?;
+    if !had_phones && !has_more() {
+        return Ok(());
     }
+    let finish = || {
+        let home = inbox::ensure_home()?;
+        let _no_other_setup = lock_setup(&home)?;
+        // An `add` that ran until now can have written a new list.
+        end_access(&home)?;
+        take_down(&home, rest)
+    };
+    finish().map_err(|error| match had_phones {
+        true => other(format!("no phone has access any more, but the removal is not complete: {}", error.message())),
+        false => error,
+    })
+}
+
+fn remove_all() -> Result<()> {
+    remove_with(|| true, address::remove_phone_door)?;
     list_phones()
 }
 
