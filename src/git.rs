@@ -45,7 +45,7 @@ fn names_as_given(variables: &[(OsString, OsString)], args: &[OsString]) -> Vari
     settings_after(given.unwrap_or_else(settings_count), &[("core.precomposeunicode", "false".into())])
 }
 
-/// The names with composed letters where Git does that, else as they are.
+/// `git rev-parse` prints its arguments as Git reads them, so on macOS with composed letters.
 pub fn composed(git: &dyn Git, root: &[u8], names: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
     let mut found = Vec::new();
     for names in names.chunks(PATHS_PER_CALL) {

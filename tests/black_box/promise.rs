@@ -1256,7 +1256,6 @@ fn an_index_that_another_program_holds_is_left_alone() {
     std::fs::remove_file(shop.root.join(".git/index.lock")).expect("remove the lock");
 }
 
-/// A shop from Linux, where `e` and its accent stay two letters in the names that Git tracks.
 fn shop_with_separate_accents(steps: &str) -> Shop {
     let shop = Shop::new();
     let steps = format!(

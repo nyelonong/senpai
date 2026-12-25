@@ -272,8 +272,8 @@ impl PlannedTree {
         }
     }
 
-    /// A row and the tree can only differ when a file changed in between or Git did not
-    /// know a path that it got, which it does not report.
+    /// Git does not report a path that it does not know, so this compares the rows with the tree.
+    /// It also finds a file that changed in between.
     fn other_than_shown(&self, root: &[u8], entries: &[StatusEntry]) -> Result<Option<String>> {
         let mut rows: HashMap<&PyStr, (bool, bool)> = HashMap::new();
         for entry in entries.iter().filter(|entry| !entry.path.as_wtf8().ends_with(b"/")) {

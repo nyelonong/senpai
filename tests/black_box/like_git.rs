@@ -230,7 +230,7 @@ git commit -qm change"#,
     )
 }
 
-/// On macOS, both name the same folder.
+/// On macOS, both spellings of an accent name the same file.
 fn spellings(scope: &str) -> Vec<String> {
     let (one, two) = (scope.replace("e\u{301}", "\u{e9}"), scope.replace('\u{e9}', "e\u{301}"));
     if one == two { vec![one] } else if cfg!(target_os = "macos") { vec![one, two] } else { vec![scope.into()] }
