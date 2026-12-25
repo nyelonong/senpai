@@ -1761,6 +1761,7 @@ test('a label can name a direction, and a line that cannot be drawn whole is not
     'erDiagram\n  a ||--o{ last : "shelf Direction LR cup DIRECTION TB"',
     'flowchart TD\n  accTitleBox["shelf direction LR cup"] --> last',
     'flowchart TD\n  a["shelf\n  direction LR\n  cup"] --> last',
+    'sankey-beta\nshelf cup,direction LR,10\nshelf cup,last,5',
   ]) {
     const text = lettersOf((await drawing(source, 900)).svg);
     for (const word of ['direction', 'shelf', 'cup', 'last']) assert.ok(text.toLowerCase().includes(word), `${word} in ${source}: ${text}`);
@@ -1777,6 +1778,7 @@ test('a label can name a direction, and a line that cannot be drawn whole is not
     'stateDiagram-v2\n  direction TB; x --> y',
     'stateDiagram-v2\n  DIRECTION TB; x --> y',
     'erDiagram\n  a ||--o{ b : has direction LR',
+    'erDiagram\n  direction LR # left to right\n  a ||--o{ b : x',
   ]) {
     assert.match((await drawing(source, 900)).reason ?? 'drawn', /direction LR.*line of its own/, source);
   }
@@ -1812,7 +1814,7 @@ test('a box is blue, the group around it is neutral, and bold has no asterisks',
   }
   const {svg} = await diagramFrame().drawing('flowchart LR\n  a["**all** of src/*.ts and lib/*.ts"] --> b["__init__.py"]', 900);
   for (const text of ['src/*.ts', 'lib/*.ts', '__init__.py']) assert.ok(lettersOf(svg).includes(text), text);
-  for (const text of ['f(**kwargs, **opts)', '2**8 and 3**2', 'a ** b ** c', 'f(**a) + g(**b)']) {
+  for (const text of ['f(**kwargs, **opts)', '2**8 and 3**2', 'a ** b ** c', 'f(**a) + g(**b)', 'src/**/a/**/b']) {
     assert.ok(lettersOf((await diagramFrame().drawing(`flowchart LR\n  a["${text}"] --> b`, 900)).svg).includes(text), text);
   }
   const marked = await diagramFrame().drawing('flowchart LR\n  a["**Buy**, then (**pay**)"] --> b', 900);

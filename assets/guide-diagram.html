@@ -125,22 +125,25 @@ function controls(paths) {
 
 // Mermaid 13 drops each line that holds "direction LR", also in a label, and
 // reports nothing (github.com/mermaid-js/mermaid/issues/9460).
+const LOSES_DIRECTION = ["flowchart-v2", "flowchart-elk", "swimlane", "stateDiagram", "classDiagram", "er"];
 const CODE = {n: "#110;", N: "#78;"};
+const WAY = "\\s+(?:TB|TD|BT|LR|RL)";
 
 function keepDirectionText(source, type) {
-  const comment = ["stateDiagram", "requirement"].includes(type) ? "%%|#" : "%%";
-  const statement = `^[ \\t]*direction\\s+(?:TB|TD|BT|LR|RL)[ \\t]*;?[ \\t]*(?:(?:${comment}).*)?$`;
+  if (!LOSES_DIRECTION.includes(type)) return source;
+  const comment = type === "stateDiagram" ? "%%|#" : "%%";
+  const statement = `^[ \\t]*direction${WAY}[ \\t]*;?[ \\t]*(?:(?:${comment}).*)?$`;
   const frontMatter = "(?<![\\s\\S])\\s*---[\\s\\S]*?\\n---";
-  return source.replace(new RegExp(`${frontMatter}|${statement}|(?<=directio)(n)(?=\\s+(?:TB|TD|BT|LR|RL))`, "gim"),
+  return source.replace(new RegExp(`${frontMatter}|${statement}|(?<=directio)(n)(?=${WAY})`, "gim"),
     (found, letter) => letter ? CODE[letter] : found);
 }
 
 const isInName = svg => Object.values(CODE).some(code => svg.includes(`&amp;${code}"`));
 const withLetters = svg => Object.entries(CODE).reduce((text, [letter, code]) => text.replaceAll(`&amp;${code}`, letter), svg);
 
-// Mermaid reads all of Markdown or none of it, and `*.ts`, `f(**a, **b)` or `__init__` loses its marks.
+// Mermaid reads all of Markdown or none of it, and `src/**/a/**`, `f(**a, **b)` or `__init__` loses its marks.
 function hasOnlyBold(text) {
-  const rest = text.replace(/(?<![\p{L}\p{N}_*])\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?![\p{L}\p{N}_*])/gu, "").replaceAll("[*]", "");
+  const rest = text.replace(/(?<![\p{L}\p{N}_*/])\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?![\p{L}\p{N}_*/])/gu, "").replaceAll("[*]", "");
   return text.includes("**") && !/[*`\\]|\b_|_\b/.test(rest);
 }
 
@@ -173,7 +176,7 @@ const TURNS_BELOW = 640;
 async function drawing(source, room, isSketch) {
   const type = mermaid.detectType(source);
   const text = keepDirectionText(source, type);
-  const maxEdges = !type.startsWith("flowchart") ? Infinity : isSketch ? 500 : 80;
+  const maxEdges = !/^(flowchart|swimlane)/.test(type) ? Infinity : isSketch ? 500 : 80;
   const refused = {reason: "Not drawn: put “direction LR” on a line of its own, or in a label with quotes."};
   const drawn = (isNarrow, availableWidth) => {
     configure(text, maxEdges, isNarrow);
@@ -187,7 +190,9 @@ async function drawing(source, room, isSketch) {
     const best = narrow.width < written.width ? narrow : written;
     return {svg: withLetters(best.svg), width: best.width};
   } catch (error) {
-    if (!Object.values(CODE).some(code => text.startsWith(code, error.offset))) throw error;
+    const isAtDirection = Object.values(CODE).some(code => text.startsWith(code, error.offset)) ||
+      new RegExp(`directio(?:${Object.values(CODE).join("|")})${WAY}\\s*$`, "i").test(text.slice(0, error.offset));
+    if (!isAtDirection) throw error;
     return refused;
   }
 }
