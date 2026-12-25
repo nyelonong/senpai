@@ -365,7 +365,6 @@ What remains open:
 - When a commit fails, senpai puts the index back. What another program staged during that commit is then no
   longer staged.
 - A Git filter that stores the same file differently each time needs a `git add` for that file before the review.
-- A staged change to a file outside a sparse checkout is shown and committed as a deletion.
 - A repository inside the reviewed one, which Git does not track, is on the page but not in the commit.
 - Reviews of a range or a pull request have no last check, because senpai does not make their commit.
 

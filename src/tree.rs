@@ -49,20 +49,27 @@ pub struct Reviewed<'a> {
 }
 
 /// A path that the page shows as deleted can still be on the disk: an ignored file, or a
-/// file of a folder that is a link or a submodule now.
+/// file of a folder that is a link or a submodule now. The other way round, a file outside a
+/// sparse checkout is not on the disk and not deleted, so its index entry stays.
 pub fn stage<'a>(git: &dyn Git, root: &[u8], files: impl Iterator<Item = Reviewed<'a>>) -> Result<()> {
     let (mut gone, mut attributes, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    let is_absent = |path: &PyStr| -> Result<bool> {
+        let found = fs::symlink_metadata(os::os_path(&absolute_path(root, path)?));
+        Ok(found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)))
+    };
     for file in files {
         // A file that is back at the old path of a rename is a change nobody
         // reviewed, unless it has its own entry, so only an absent one is staged.
         if let Some(old) = file.old_path {
-            let found = fs::symlink_metadata(os::os_path(&absolute_path(root, old)?));
-            if found.is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)) {
+            if is_absent(old)? {
                 gone.push(encode_path(old)?);
             }
         }
-        let list = if file.is_deleted { &mut gone } else if is_attributes(file.path) { &mut attributes } else { &mut others };
-        list.push(encode_path(file.path)?);
+        if file.is_deleted {
+            gone.push(encode_path(file.path)?);
+        } else if !is_absent(file.path)? {
+            if is_attributes(file.path) { &mut attributes } else { &mut others }.push(encode_path(file.path)?);
+        }
     }
     // Git converts a file by the .gitattributes in the index when the disk has none that it
     // reads, so what is gone goes first, then the attributes, then the other files.

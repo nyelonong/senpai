@@ -52,6 +52,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_folder_that_becomes_a_submodule_is_committed_as_one", a_folder_that_becomes_a_submodule_is_committed_as_one),
     ("a_deletion_that_the_page_shows_is_committed_though_the_file_is_still_there", a_deletion_that_the_page_shows_is_committed_though_the_file_is_still_there),
     ("a_submodule_that_leaves_its_repository_is_committed_alone", a_submodule_that_leaves_its_repository_is_committed_alone),
+    ("a_merge_in_a_sparse_checkout_keeps_the_files_outside_it", a_merge_in_a_sparse_checkout_keeps_the_files_outside_it),
     ("the_same_content_can_be_approved_again_during_a_commit", the_same_content_can_be_approved_again_during_a_commit),
     ("a_head_outside_the_branches_has_the_last_check_too", a_head_outside_the_branches_has_the_last_check_too),
     ("git_packs_its_refs_after_a_commit", git_packs_its_refs_after_a_commit),
@@ -1135,6 +1136,25 @@ fn a_deletion_that_the_page_shows_is_committed_though_the_file_is_still_there() 
     kept.review(&[]);
     assert_eq!(kept.commit(None).code, EXIT_OK);
     assert_eq!(git(&kept.root, &["show", "HEAD:env/key"]), "key 2\n", "a file that is not ignored is a new file");
+}
+
+fn a_merge_in_a_sparse_checkout_keeps_the_files_outside_it() {
+    let shop = Shop::new();
+    git(&shop.root, &["checkout", "-q", "--", "price"]);
+    write(&shop.root.join("far/cups"), "cups 1\n");
+    commit(&shop.root, "far");
+    git(&shop.root, &["checkout", "-q", "-b", "other"]);
+    write(&shop.root.join("far/cups"), "cups 2\n");
+    write(&shop.root.join("far/more"), "more 1\n");
+    commit(&shop.root, "other");
+    git(&shop.root, &["checkout", "-q", "main"]);
+    git(&shop.root, &["sparse-checkout", "set", "--no-cone", "/price"]);
+    git(&shop.root, &["merge", "-q", "--no-ff", "--no-commit", "other"]);
+    assert!(!shop.root.join("far").exists());
+    shop.review(&[]);
+    let result = shop.commit(None);
+    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
+    assert_eq!(git(&shop.root, &["diff", "--name-status", "other", "HEAD"]), "");
 }
 
 fn a_submodule_that_leaves_its_repository_is_committed_alone() {
