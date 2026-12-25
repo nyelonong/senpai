@@ -1,5 +1,5 @@
-//! The page that shows the work and its tasks. It only reads them, and without
-//! `work.lock`, because senpai replaces each file there in one step.
+//! The page that shows the work and its tasks. It reads them without `work.lock`,
+//! because senpai replaces each file there in one step.
 
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::json::{self, Object, Value};
+use crate::pystr::PyStr;
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
+use crate::question::{self, Question};
 use crate::{agents, html, inbox, keys, ledger, os, request, running};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
+const FIND: &str = include_str!("../assets/find.js");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const MAX_TEXT_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
 /// Agents write these files. The sandbox gives each an origin of its own, and
 /// without `connect-src` a script in it cannot use `fetch`.
 const FILE_POLICY: &str = "default-src 'none'; sandbox allow-scripts; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'";
@@ -25,7 +28,7 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: html::Visitor) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
@@ -122,6 +125,13 @@ pub(crate) fn serve_stop(request: tiny_http::Request, body: &[u8]) {
     reply(request, answer, 500);
 }
 
+pub(crate) fn serve_task_answer(request: tiny_http::Request, body: &[u8]) {
+    match question::save_answer(body) {
+        Ok(()) => html::respond(request, 204, Vec::new(), ""),
+        Err((status, error)) => html::fail(request, status, &error),
+    }
+}
+
 fn program_and_choice(body: &[u8], choice: &str) -> Option<(String, bool, Option<String>)> {
     let value = json::loads_str(std::str::from_utf8(body).ok()?).ok()?;
     let asked = value.as_object()?;
@@ -161,15 +171,18 @@ fn work_value(work: &Work) -> Outcome<Object> {
 }
 
 fn list_value(work: &Work, id: u32) -> Object {
-    let shown = work.task(id).and_then(|task| task_value(work, id, &task));
+    let shown = work.task(id).and_then(|task| task_value(work, id, &task, &Question::read(work, id, &task)?));
     shown.unwrap_or_else(|error| {
         Object::new().with("id", id).with("name", format!("Task {id}")).with("group", "damaged").with("note", error)
     })
 }
 
-fn task_value(work: &Work, id: u32, task: &Task) -> Outcome<Object> {
+fn task_value(work: &Work, id: u32, task: &Task, question: &Question) -> Outcome<Object> {
     let after = task.waits_for_task()?;
+    let value = work.task_value(id, task, question)?;
+    let answered_at = value.get("answer").and_then(|answer| answer.get("at")).cloned();
     let group = match (task.status.as_str(), task.waits.as_deref()) {
+        ("waiting", Some("me")) if answered_at.is_some() => "answered",
         ("waiting", Some("me")) => "you",
         ("waiting", _) if after.is_some() => "tasks",
         ("waiting", _) => "people",
@@ -182,7 +195,8 @@ fn task_value(work: &Work, id: u32, task: &Task) -> Outcome<Object> {
             .with("name", first.as_ref().map(|task| task.name.clone()))
             .with("done", first.is_some_and(|task| task.status == "done"))
     });
-    Ok(work.task_value(id, task)?.with("group", group).with("after", after.map_or(Value::Null, Value::Object)))
+    let updated = answered_at.as_ref().and_then(Value::as_pystr).map(PyStr::display).max(task.updated.clone());
+    Ok(value.with("updated", updated).with("group", group).with("after", after.map_or(Value::Null, Value::Object)))
 }
 
 fn find(work: &str, task: &str) -> Outcome<(PathBuf, Work, u32)> {
@@ -203,7 +217,14 @@ fn task_page(work: &str, task: &str, file_token: &str) -> Outcome<Object> {
             Value::Object(Object::new().with("name", name).with("url", url).with("image", image))
         })
         .collect::<Vec<_>>();
-    let mut value = task_value(&work, id, &work.task(id)?)?;
+    let task = work.task(id)?;
+    let question = Question::read(&work, id, &task)?;
+    let mut value = task_value(&work, id, &task, &question)?;
+    let can_answer = task.waits_for_me() && work.state() != "closed";
+    let reader = question.has_unread_answer().then(|| question::reader(&work.id, id)).flatten();
+    value.insert("question", can_answer.then(|| question.key(&task)).into());
+    value.insert("reader", reader.into());
+    value.insert("answer", question.answer.map(|answer| answer.value()).into());
     value.insert("work", Value::Object(Object::new().with("id", work.id.as_str()).with("title", work.title.as_str())));
     value.insert("sketch", sketch_value(&root, &work.sketch(id))?);
     value.insert("files", Value::Array(files));

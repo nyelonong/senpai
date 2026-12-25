@@ -22,6 +22,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_with_face_id_cannot_close_a_review", a_phone_with_face_id_cannot_close_a_review),
     ("a_review_that_a_phone_can_decide_stays_open", a_review_that_a_phone_can_decide_stays_open),
     ("a_phone_answers_the_question_that_it_shows", a_phone_answers_the_question_that_it_shows),
+    ("a_phone_answers_a_task_with_face_id", a_phone_answers_a_task_with_face_id),
     ("a_phone_asks_for_programs_with_face_id", a_phone_asks_for_programs_with_face_id),
 ];
 
@@ -402,6 +403,25 @@ fn a_phone_answers_the_question_that_it_shows() {
     assert_eq!(accepted.status, 204, "{}", accepted.text());
     let done = finish(asking, 15);
     assert!(done.code == EXIT_OK && done.stdout.contains("blue"), "{done:?}");
+}
+
+fn a_phone_answers_a_task_with_face_id() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let desk = &phones.service.desk;
+    desk.ok(&["task", "add", "Refunds", "--status", "waiting", "--waits", "me", "--choice", "Card", "--choice", "Credit"]);
+    let task = || phones.get(&phone.cookie, "/api/works/build-with-ai/1").json();
+    let body = json!({"work": "build-with-ai", "task": 1, "question": task()["question"], "option": "Card", "text": ""}).to_string();
+    assert_eq!(phones.call(&phone.cookie, "POST", "/api/task-answer", &body).status, 403, "no signature");
+    assert_eq!(phones.call(&phones.add("tablet"), "POST", "/api/task-answer", &body).status, 403, "it can only look");
+    let other = body.replace("Card", "Credit");
+    let proof = Answer::good().sign(&phone.key, &phone.nonce(&phones), "/api/task-answer", &other);
+    assert_eq!(phone.send(&phones, "/api/task-answer", &body, &proof).status, 403, "Face ID confirmed another answer");
+    assert_eq!(task()["answer"], Value::Null);
+    let accepted = phone.act(&phones, "/api/task-answer", &body);
+    assert_eq!(accepted.status, 204, "{}", accepted.text());
+    assert_eq!((&task()["group"], &task()["answer"]["option"]), (&json!("answered"), &json!("Card")));
+    assert!(read_entries(&desk.root().join(".git").join(LEDGER_NAME)).is_empty(), "an answer approves nothing");
 }
 
 fn a_phone_asks_for_programs_with_face_id() {

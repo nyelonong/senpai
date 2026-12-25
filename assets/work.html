@@ -38,6 +38,8 @@ a.it:hover:not([aria-current]){background:var(--raised)}
 .it[aria-current]{background:var(--accent-soft)}
 .it b{font-weight:600;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .it .end{font-size:13px;line-height:1.55;color:var(--faint)}
+.it .end.near{color:var(--fg);font-weight:600}
+.it .end.late,.due.late b{color:var(--hot);font-weight:600}
 .it p{grid-column:1/-1;margin:2px 0 0;color:var(--muted);font-size:14px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .it.now b::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--hot);margin-right:7px;vertical-align:2px}
 .it.over b{color:var(--muted);font-weight:500}
@@ -55,8 +57,8 @@ a.it:hover:not([aria-current]){background:var(--raised)}
 .open{display:inline-block;font-weight:600;text-decoration:none}
 textarea{display:block;width:100%;min-height:76px;background:var(--raised);color:var(--fg);border:0;border-radius:14px;padding:11px 14px;font:16px/1.45 var(--font);resize:vertical;field-sizing:content}
 textarea::placeholder,#jump input::placeholder{color:var(--faint)}
-.question .choices{margin-top:12px}
-.question .choices button{min-height:42px;padding:9px 18px}
+:is(.question,.ask) .choices{margin-top:12px}
+:is(.question,.ask) .choices button{min-height:42px;padding:9px 18px}
 .quiet{background:none;color:var(--muted)}
 .question>[inert]:is(textarea,.open),.question>[inert] button{opacity:.6}
 .error{color:var(--hot);font-weight:600;margin:10px 0 0}
@@ -64,6 +66,11 @@ textarea::placeholder,#jump input::placeholder{color:var(--faint)}
 #jump{top:16vh;margin:0 auto;width:min(560px,calc(100vw - 24px));max-height:70vh;padding:14px}
 #jump input{width:100%;border:0;outline:0;background:none;color:var(--fg);font:18px/1.4 var(--font);padding:6px 10px 12px}
 #jump .none{padding:4px 10px 12px}
+#jump h2{margin:10px 12px 4px;color:var(--faint);font-size:13px;font-weight:500}
+#jump .all{background:none;color:var(--accent);padding:6px 12px}
+:root{--warn-bg:#fff4d6;--warn-fg:#7a5600}
+@media (prefers-color-scheme: dark){:root{--warn-bg:#3a2f12;--warn-fg:#f1cf7c}}
+mark{background:var(--warn-bg);color:var(--warn-fg);border-radius:4px}
 #toast{position:fixed;z-index:9;bottom:calc(86px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:11px 18px;border-radius:20px;font-weight:600;width:max-content;max-width:90vw}
 .tabs{display:none}
 a{color:var(--accent)}
@@ -151,6 +158,25 @@ table.programs{width:100%;border-collapse:separate;border-spacing:0;font-variant
 .card h2{margin:0;font-size:17px}
 #app .head{margin:0 0 20px}
 #app .head p{max-width:100ch;margin:8px 0 0}
+#app .head .due{color:var(--fg);margin-top:10px;font-variant-numeric:tabular-nums}
+#app .head.after{padding:0 22px}
+#app .head.after p{margin:0}
+.ask>*{max-width:720px}
+.ask>p{margin:0 0 14px}
+.ask .best{color:var(--muted)}
+.ask .best b{color:var(--fg);font-weight:600}
+.ask textarea{min-height:48px}
+.ask .choices{align-items:center}
+.ask .choices button{border-radius:21px}
+.ask .error{margin:10px 0 0}
+.ask .face{margin:12px 0 0;color:var(--faint);font-size:13.5px;text-align:right}
+.ask ul{margin:0 0 14px;padding-left:20px}
+.ask>.said{font-size:17px;font-weight:600}
+.ask>.said:has(+.words){margin-bottom:4px}
+.ask :is(.said,.words){white-space:pre-wrap}
+.hand{display:flex;align-items:center;gap:8px;background:var(--raised);border-radius:14px;padding:8px 8px 8px 14px}
+.hand code{flex:1;min-width:0;white-space:pre-wrap}
+.hand button{background:var(--surface)}
 #app :is(.head,.question,.reading) h1{font-size:22px;line-height:1.25;letter-spacing:-.012em}
 .head b{font-weight:600;color:var(--fg)}
 .head .ok{color:var(--ok)}
@@ -226,7 +252,11 @@ code{font-family:var(--mono);font-size:.88em}
   .card{padding:16px 14px}
   .back{display:inline-block}
   .top button{display:none}
-  .question .choices button{flex:1;min-height:50px;border-radius:25px}
+  :is(.question,.ask) .choices button{flex:1;min-height:50px;border-radius:25px}
+  .ask .answers{display:grid}
+  .ask .answers button{min-height:48px;border-radius:24px}
+  .ask .face{text-align:center}
+  #app .head.after{padding:0 14px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
   .shows-detail:not([data-place=running],[data-place=phones]) .tabs{display:none}
@@ -252,9 +282,10 @@ __SENPAI_MENU__
 const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
 __SENPAI_RAIL__
+__SENPAI_FIND__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
-  ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
+  ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["answered", "Answered, not read yet"], ["blocked", "Blocked"], ["doing", "In progress"],
   ["people", "Waiting for others"], ["tasks", "Waiting for a task"], ["todo", "To do"], ["later", "Later"],
 ];
 const LABELS = Object.fromEntries([...GROUPS, ["done", "Done"]]);
@@ -338,9 +369,9 @@ function folds(...groups) {
   return filled.length ? el("div", "folds", ...filled) : null;
 }
 
-function listRow({pick, href, className = "", title, name = "", end = "", sub = "", mark = null}) {
+function listRow({pick, href, className = "", title, name = "", end = "", endTone = "", sub = "", mark = null}) {
   const to = href || pick;
-  const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", "end", end), sub || mark ? el("p", "", mark, sub) : null);
+  const node = el(to ? "a" : "div", "it " + className, el("b", "", title), el("span", ("end " + endTone).trim(), end), sub || mark ? el("p", "", mark, sub) : null);
   if (to) node.href = to;
   if (name) node.title = name;
   if (pick) node.dataset.pick = node.dataset.key = pick;
@@ -349,18 +380,42 @@ function listRow({pick, href, className = "", title, name = "", end = "", sub = 
 
 const isAtFixedAddress = BASE === "/";
 
+function dueParts(due) {
+  const time = new Date(due);
+  const minutes = Math.floor((time - Date.now()) / 60000);
+  const clock = time.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  const day = time.toLocaleDateString("en-GB", {weekday: "short"}) + " " + time.toLocaleDateString("en-GB", {day: "numeric", month: "short"});
+  if (minutes < 0) {
+    const late = age(-minutes) + " late";
+    return {tone: "late", short: late, full: day + ", " + clock, left: late};
+  }
+  const left = minutes < 60 ? minutes + " min" : minutes < 2880 ? Math.floor(minutes / 60) + " h" : Math.floor(minutes / 1440) + " days";
+  const near = days === 0 ? "Today" : days === 1 ? "Tomorrow" : "";
+  return {tone: near ? "near" : "", short: (near || day) + " " + clock, full: (near ? near.toLowerCase() : day) + ", " + clock, left: "in " + left};
+}
+
+function dueLine(due) {
+  const {tone, full, left} = dueParts(due);
+  const isLate = tone === "late";
+  const node = el("p", ("due " + tone).trim(), el("b", "", (isLate ? "Was due " : "Due ") + full), " · ", isLate ? el("b", "", left) : left);
+  node.dataset.due = due;
+  return node;
+}
+
 function waitingRow(row, names) {
   const isReview = row.item?.url;
   const title = row.item ? row.title : shortName(row.title, names);
   const saysWhyInDetail = Boolean(row.task);
-  const node = listRow({...row, href: isReview ? row.item.url : "", title, name: row.title, className: row.task ? "strong" : "now",
-    end: row.minutes === null ? "" : age(row.minutes), sub: saysWhyInDetail ? "" : row.sub || "No note"});
+  const {short, tone} = row.task?.due ? dueParts(row.task.due) : {short: row.minutes === null ? "" : age(row.minutes)};
+  const node = listRow({...row, href: isReview ? row.item.url : "", title, name: row.title, className: !row.task ? "now" : row.task.group === "you" ? "strong" : "",
+    end: short, endTone: tone, sub: saysWhyInDetail ? "" : row.sub || "No note"});
   if (isReview && !isAtFixedAddress) outside(node);
   return node;
 }
 
 const NEEDS_PERSON = ["damaged", "you", "blocked"];
-const OPEN_GROUPS = [...NEEDS_PERSON, "doing"];
+const OPEN_GROUPS = [...NEEDS_PERSON, "answered", "doing"];
 const firstSentence = text => text.split(/(?<=;)\s|(?<=\.)\s+(?=\p{Lu})/u)[0].replace(/[.;]$/, "");
 
 const workTaskRow = (work, names) => task => {
@@ -410,12 +465,14 @@ function agentFolds(agents, start) {
 
 function youList(data) {
   const waiting = waitingCount(data);
+  const answered = data.works.filter(isOpen).flatMap(work => work.tasks.filter(task => task.group === "answered").map(task => taskRow(work, task, "#/you/")));
   return [
     el("div", "head", heading(!waiting ? data.error ? "No review or question waits for you" : "Nothing waits for you" : waiting === 1 ? "1 thing for you" : waiting + " things for you")),
     ...forYou(data).map(group => {
       const names = group.rows.map(row => row.title);
       return section(group.title, group.rows.map(row => waitingRow(row, names)));
     }),
+    section(LABELS.answered, answered.map(row => waitingRow(row, answered.map(other => other.title)))),
     folds(...agentFolds(data.agents)),
   ];
 }
@@ -523,7 +580,7 @@ function newQuestion(item) {
   const where = [kindNames.question, ...item.places].join(" · ");
   const back = link("back", "#", "‹ For you");
   const title = heading(item.title || "(no description)");
-  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", "Answer it on your computer. To answer here, remove this phone and add it again with Face ID."));
+  if (PHONE && !ACTS) return el("section", "question", back, title, el("p", "lead", where), el("p", "", ONLY_LOOKS));
   const choices = item.options.map(option => {
     const choice = button(option, () => {
       chosen = chosen === option ? null : option;
@@ -1123,6 +1180,7 @@ addEventListener("message", event => {
       drawing.isDrawn = true;
       heights.set(drawing.source, Math.min(height, 1600));
       frame.style.height = heights.get(drawing.source) + "px";
+      scrollBackToSought();
     }
   }
 });
@@ -1177,11 +1235,11 @@ function splitProperties(text) {
   return {properties, text: text.slice(all.length)};
 }
 
-async function copyPath(path) {
+async function copyText(text, name) {
   try {
-    await navigator.clipboard.writeText(path);
-    toast("Path copied.");
-  } catch { prompt("Copy this path:", path); }
+    await navigator.clipboard.writeText(text);
+    toast(name + " copied.");
+  } catch { prompt("Copy this:", text); }
 }
 
 function readingView(file, back, ...facts) {
@@ -1196,7 +1254,7 @@ function readingView(file, back, ...facts) {
   const changed = file.changed === null ? null : changedSpan(new Date(file.changed * 1000).toISOString());
   const about = properties && el("details", "", el("summary", "", "Properties"), el("div", "text", el("pre", "", properties)));
   if (about) about.dataset.key = "properties";
-  return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyPath(file.path))),
+  return [back, el("article", "reading", el("div", "top", heading(title), PHONE ? null : button("Copy path", () => copyText(file.path, "Path"))),
     el("p", "lead", ...facts, changed), about, markdown(tokens, env))];
 }
 
@@ -1231,16 +1289,203 @@ function changedSpan(time) {
   return node;
 }
 
+const ONLY_LOOKS = "Answer it on your computer. To answer here, remove this phone and add it again with Face ID.";
+const answerForms = new Map();
+const changingAnswers = new Set();
+const answerKey = task => task.work.id + "/" + task.id;
+
+function clockOf(time) {
+  const at = new Date(time);
+  const day = at.toDateString() === new Date().toDateString() ? "" : at.toLocaleDateString("en-GB", {day: "numeric", month: "short"}) + ", ";
+  return day + at.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+}
+
+function quietButton(text, press) {
+  const node = button(text, press);
+  node.className = "quiet";
+  return node;
+}
+
+async function redrawAnswer() {
+  shown.body = null;
+  await refresh();
+  hold();
+}
+
+const readDraft = key => {
+  try { return JSON.parse(sessionStorage.getItem("senpai-answer " + key)); } catch { return null; }
+};
+
+function keepDraft(key, draft) {
+  try {
+    if (draft) sessionStorage.setItem("senpai-answer " + key, JSON.stringify(draft));
+    else sessionStorage.removeItem("senpai-answer " + key);
+  } catch {}
+}
+
+function forgetForm(key) {
+  answerForms.delete(key);
+  keepDraft(key, null);
+}
+
+function hasDraft(pick) {
+  return Boolean(answerForms.get(pick?.replace(/^#(\/you\/)?/, ""))?.draft());
+}
+
+function changeAnswer(key, isOn) {
+  forgetForm(key);
+  if (isOn) changingAnswers.add(key);
+  else changingAnswers.delete(key);
+  redrawAnswer();
+}
+
+async function sendAnswer(form, task, option) {
+  const key = answerKey(task);
+  form.error.textContent = "";
+  form.isSending = true;
+  form.sent = null;
+  form.show();
+  keepDraft(key, {question: task.question, text: form.text.value, option});
+  const {problem, status, notSent} = await send("task-answer", {work: task.work.id, task: task.id, question: task.question, option, text: form.text.value});
+  form.isSending = false;
+  form.show();
+  if (problem) {
+    form.why = status || notSent ? capital(problem) : "";
+    form.sent = {option};
+    form.error.textContent = capital(problem);
+    shown.body = null;
+    return;
+  }
+  forgetForm(key);
+  changingAnswers.delete(key);
+  toast("Answer saved.");
+  const here = route();
+  // Without its own address, the page would leave this task as soon as an agent reads the answer.
+  if (here.place === "you" && !here.task && shown.pick === "#/you/" + key) history.replaceState(null, "", "#/you/" + key);
+  redrawAnswer();
+}
+
+const askingLines = task => [task.note ? el("p", "", task.note) : null,
+  task.why ? el("p", "best", el("b", "", "Recommended: " + task.choices[0] + "."), " " + task.why) : null];
+
+function newAnswerForm(task, carried, notice) {
+  const {choices, answer} = task;
+  const key = answerKey(task);
+  if (PHONE && !ACTS) return {question: task.question, draft: () => null, node: el("section", "card ask", ...askingLines(task),
+    choices.length > 1 ? el("ul", "", ...choices.map(choice => el("li", "", choice))) : null, el("p", "", ONLY_LOOKS))};
+  const text = el("textarea");
+  const error = el("p", "error");
+  const before = {option: answer?.option || null, text: answer?.text || ""};
+  const isAction = choices.length === 1;
+  let chosen = [carried ? carried.option : before.option].find(option => choices.includes(option)) || null;
+  text.rows = 1;
+  text.value = carried ? carried.text : before.text;
+  text.placeholder = isAction ? "Did it go another way? Write it here" : choices.length ? "Add a note, or answer in your own words" : "Write your answer";
+  text.dataset.key = "answer " + key;
+  text.setAttribute("aria-label", "Answer");
+  error.setAttribute("role", "alert");
+  error.textContent = notice;
+  const picks = isAction ? [] : choices.map(choice => button(choice, () => {
+    chosen = chosen === choice ? null : choice;
+    change();
+  }));
+  const main = button(isAction ? choices[0] : notice && (chosen || text.value) ? "Send it anyway" : "Send answer", () => sendAnswer(form, task, isAction ? choices[0] : chosen));
+  main.className = "primary";
+  const note = isAction ? quietButton("Send only the note", () => sendAnswer(form, task, null)) : null;
+  const keep = answer ? quietButton(notice ? "Keep that answer" : "Keep my answer", () => changeAnswer(key, false)) : null;
+  const form = {
+    question: task.question, text, error, isSending: false, sent: null, why: "",
+    draft() {
+      const option = form.sent ? form.sent.option : chosen;
+      const isOwn = form.sent || text.value !== before.text || option !== before.option;
+      return isOwn && (option || text.value.trim()) ? {question: task.question, text: text.value, option} : null;
+    },
+    show() {
+      const hasText = Boolean(text.value.trim());
+      for (const node of [...picks, note, keep, text].filter(Boolean)) node.disabled = form.isSending;
+      picks.forEach((node, i) => node.setAttribute("aria-pressed", String(choices[i] === chosen)));
+      main.disabled = form.isSending || !isAction && !chosen && !hasText;
+      if (note) note.hidden = !hasText;
+    },
+  };
+  const change = () => {
+    form.sent = null;
+    form.show();
+    keepDraft(key, form.draft());
+  };
+  text.addEventListener("input", change);
+  form.show();
+  form.node = el("section", "card ask", ...askingLines(task), picks.length ? el("div", "answers", ...picks) : null, text, error,
+    el("div", "choices", keep, note, main), PHONE ? el("p", "face", "Face ID, because an agent acts on it.") : null);
+  return form;
+}
+
+const handOver = (text, name) => el("div", "hand", el("code", "", text), button("Copy", () => copyText(text, name)));
+
+function answerCard(task) {
+  const {answer, reader} = task;
+  const key = answerKey(task);
+  const state = answer.read ? [el("p", "best", answer.read.by + " read this at " + clockOf(answer.read.at) + (task.group === "doing" ? " and continues with it." : "."))]
+    : reader ? [el("p", "best", reader + " waits for this and reads it now.")]
+    : [el("p", "best", el("b", "", "No agent waits for this answer, so nothing happens yet."), " Give this to an agent, and it gets your answer:"),
+      handOver("Continue task " + task.id + " of " + task.work.id + " in senpai", "Message")];
+  const canChange = task.question && (!PHONE || ACTS);
+  return el("section", "card ask", el("p", "best", "Your answer, " + clockOf(answer.at)), el("p", "said", answer.option || answer.text),
+    answer.option && answer.text ? el("p", "words", answer.text) : null, ...state,
+    canChange ? el("div", "choices", quietButton("Change answer", () => changeAnswer(key, true))) : null);
+}
+
+function unsentCard(key, {option, text}, why) {
+  const discard = quietButton("Discard", () => {
+    forgetForm(key);
+    redrawAnswer();
+  });
+  return el("section", "card ask", el("p", "best", el("b", "", "Your answer was not sent."), " " + (why || "This task does not wait for it any more.") + " You answered:"),
+    handOver([option, text].filter(Boolean).join("\n"), "Answer"), el("div", "choices", discard));
+}
+
+const isSaved = (draft, answer) => Boolean(draft && answer) && draft.text.trim() === answer.text && draft.option === answer.option;
+// The last part of a key changes with each answer, the others only with the question.
+const isSameQuestion = (one, other) => Boolean(one && other) && one.replace(/[^.]*$/, "") === other.replace(/[^.]*$/, "");
+
+function changeNotice(task, form) {
+  if (task.answer) return "Another answer arrived: " + [task.answer.option, task.answer.text].filter(Boolean).join(", ") + ". Yours is not sent.";
+  return form?.sent && !form.why ? "This question changed, and your last answer maybe arrived. Read it again."
+    : "This question changed while you were writing, so nothing was sent. Read it again.";
+}
+
+function answerParts(task) {
+  const key = answerKey(task);
+  if (answerForms.get(key)?.isSending) return [answerForms.get(key).node];
+  if (isSaved(answerForms.get(key)?.draft() || readDraft(key), task.answer)) forgetForm(key);
+  const form = answerForms.get(key);
+  const draft = form ? form.draft() : readDraft(key);
+  const isOwn = draft && isSameQuestion(draft.question, task.question);
+  if (form && !draft && form.question !== task.question) changingAnswers.delete(key);
+  if (task.question && (task.group === "you" || changingAnswers.has(key) || isOwn)) {
+    if (form?.question === task.question) return [form.node];
+    const notice = draft && draft.question !== task.question ? changeNotice(task, form) : "";
+    const carried = draft && {...draft, option: isOwn ? draft.option : null};
+    answerForms.set(key, newAnswerForm(task, carried, notice));
+    return [answerForms.get(key).node];
+  }
+  changingAnswers.delete(key);
+  return [draft ? unsentCard(key, draft, form?.why) : null, task.answer ? answerCard(task) : null].filter(Boolean);
+}
+
 function taskView(task) {
-  const reason = taskNote(task);
+  const answers = answerParts(task);
+  const isAsked = Boolean(task.question);
+  const reason = isAsked ? "" : taskNote(task);
+  const next = task.next ? el("p", "", el("b", "", "Next: "), task.next) : null;
   const facts = el("p", "", el("b", "", LABELS[task.group]), " · " + task.work.title + " · Task " + task.id + (reason ? " · " + reason : ""));
-  if (task.sketch) facts.append(" · ", sketchState(task.sketch));
+  if (task.sketch && !isAsked) facts.append(" · ", sketchState(task.sketch));
   if (task.updated) facts.append(changedSpan(task.updated));
   return [
     route().place === "you" ? link("back", "#", "‹ For you") : link("back", "#" + task.work.id, "‹ " + task.work.title),
-    el("div", "head", heading(task.name), facts,
-      task.next ? el("p", "", el("b", "", "Next: "), task.next) : null),
-    task.sketch ? sketchParts(task.sketch) : el("p", "none", "This task has no sketch yet."),
+    el("div", "head", heading(task.name), facts, task.due ? dueLine(task.due) : null, isAsked ? null : next),
+    ...answers, isAsked && next ? el("div", "head after", next) : null,
+    task.sketch ? sketchParts(task.sketch) : answers.length ? null : el("p", "none", "This task has no sketch yet."),
     filesCard(task),
   ];
 }
@@ -1330,7 +1575,7 @@ const pickOf = here => here.document ? "#/" + documentAddress(here.document) : h
 function opened(here, moved) {
   if (isPicked(here) || !isWide.matches || !["you", "work", "documents"].includes(here.place)) return here;
   const rows = [...list.querySelectorAll("[data-pick]")].filter(node => isPicked(pageRoute(node.dataset.pick)));
-  const isKept = !moved && rows.some(node => node.dataset.pick === shown.pick);
+  const isKept = !moved && (rows.some(node => node.dataset.pick === shown.pick) || hasDraft(shown.pick));
   const pick = isKept ? shown.pick : (rows.find(node => node.checkVisibility()) || rows[0])?.dataset.pick;
   return pick ? pageRoute(pick) : here;
 }
@@ -1490,27 +1735,35 @@ async function detailOf(open) {
   const data = JSON.parse(body);
   const shownParts = () => isText ? attachedView(data) : open.file ? otherFileView(data, open.file) : taskView(data);
   const parts = () => status === 200 ? shownParts() : [link("back", "#" + open.work + (open.file ? "/" + open.task : ""), "‹ Back"), el("p", "none", data.error)];
-  return {body: JSON.stringify({...data, waiting: 0}), parts};
+  return {body: JSON.stringify({...data, waiting: 0}), parts, question: data.question};
 }
 
 function showDetail(open, answer, {hash, listBody, moved}) {
   const pick = viewOf(open);
   const isNew = shown.pick !== pick;
   const before = shown.body;
+  const isAskedAnew = !isNew && shown.question !== answer.question;
   const isOpenedByPerson = moved && isPicked(pageRoute(hash));
-  shown = {key: hash, list: listBody, pick, body: answer.body};
+  shown = {key: hash, list: listBody, pick, body: answer.body, question: answer.question};
   if (isOpenedByPerson) release();
   if (isNew || before !== answer.body) {
     draw(app, answer.parts(), isNew);
     app.querySelectorAll(".diagram").forEach(box => box.closest(".reading") ? drawWhenNear(box) : drawDiagram(box));
     if (!isOpenedByPerson && (isNew || open.item)) hold();
+    // An inert field would lose the cursor of a person who types.
+    else if (isAskedAnew) hold(".ask button");
   }
   retellAgesWithoutRedraw();
   finish(moved, isNew);
+  showSought(open, app);
 }
 
 function retellAgesWithoutRedraw() {
   for (const node of app.querySelectorAll("[data-since]")) node.textContent = sinceChange(node.dataset.since);
+  for (const node of app.querySelectorAll("[data-due]")) {
+    const now = dueLine(node.dataset.due);
+    if (now.textContent !== node.textContent) node.replaceWith(now);
+  }
 }
 
 const HOLD_MS = 700;
@@ -1523,9 +1776,9 @@ function release() {
 }
 
 // A second press that was meant for the item before must not reach the one that replaced it.
-function hold() {
+function hold(what = ":scope>:not(:has(h1)),.question>:not(h1)") {
   release();
-  held = [...app.querySelectorAll(":scope>:not(:has(h1)),.question>:not(h1)")];
+  held = [...app.querySelectorAll(what)];
   for (const node of held) node.inert = true;
   holding = setTimeout(release, HOLD_MS);
 }
@@ -1552,10 +1805,14 @@ function draw(host, parts, isNew = false) {
   if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
 }
 
+let searched = null;
+const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (text, answer) => searched?.(text, answer));
+
 function openJump() {
   if (document.getElementById("jump")) return;
+  const hasDocuments = Boolean(document.querySelector(".rail>[data-place=documents]"));
   const words = el("input");
-  words.placeholder = "Work, task, review or words in a sketch";
+  words.placeholder = "Work, task, review or words in a " + (hasDocuments ? "document" : "sketch");
   words.setAttribute("aria-label", "Jump to");
   const hits = el("div");
   const box = el("dialog", "", words, hits);
@@ -1564,19 +1821,34 @@ function openJump() {
   let found = [];
   let on = 0;
   let asked = 0;
+  let result = null;
+  let isAll = false;
   const show = () => {
-    const rows = works ? jumpHits(works, words.value, found, Boolean(document.querySelector(".rail>[data-place=documents]"))) : [];
+    const things = (works ? jumpHits(works, words.value, found, hasDocuments) : []).map(hit => listRow({href: hit.to, title: hit.title, sub: hit.sub}));
+    const text = words.value.trim();
+    const docs = hasDocuments && [...text].length >= SEARCH_CHARS ? documentPart(text, result, isAll, () => {
+      isAll = true;
+      show();
+      hits.querySelectorAll("[data-document]")[HITS_FIRST]?.focus({preventScroll: true});
+    }) : null;
+    const rows = [...things, ...(docs ? docs.rows : [])];
     on = Math.max(0, Math.min(on, rows.length - 1));
-    hits.replaceChildren(...rows.map((hit, i) => {
-      const node = listRow({href: hit.to, title: hit.title, sub: hit.sub});
-      if (i === on) node.setAttribute("aria-current", "true");
-      node.addEventListener("click", () => box.close());
-      return node;
-    }), ...(rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
+    rows[on]?.setAttribute("aria-current", "true");
+    for (const node of rows) node.addEventListener("click", () => box.close());
+    for (const node of docs ? docs.rows : []) node.dataset.document = "";
+    hits.replaceChildren(...(docs && things.length ? [el("h2", "", "Works and tasks")] : []), ...things,
+      ...(docs ? [docs.title, ...docs.rows, ...docs.after] : rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
+  };
+  searched = (text, answer) => {
+    const data = answer ? JSON.parse(answer.body) : {error: "The senpai service did not answer."};
+    result = {words: text, data};
+    show();
   };
   words.addEventListener("input", () => {
     on = 0;
     found = [];
+    isAll = false;
+    if (hasDocuments) search([...words.value.trim()].length >= SEARCH_CHARS ? words.value : "");
     show();
     clearTimeout(asked);
     const text = words.value.trim();
@@ -1593,12 +1865,16 @@ function openJump() {
     if (step) {
       event.preventDefault();
       on += step;
+      words.focus();
       show();
     }
     if (event.key === "Enter" && event.target === words) hits.querySelector("[aria-current]")?.click();
   });
   box.addEventListener("click", event => { if (event.target === box) box.close(); });
-  box.addEventListener("close", () => box.remove());
+  box.addEventListener("close", () => {
+    search("");
+    box.remove();
+  });
   document.body.append(box);
   box.showModal();
   words.focus();
@@ -1618,6 +1894,8 @@ document.addEventListener("keydown", event => {
 });
 
 history.scrollRestoration = "manual";
+for (const type of ["pointerdown", "wheel", "touchstart"]) detail.addEventListener(type, stopScrollingBack, {passive: true});
+document.addEventListener("keydown", stopScrollingBack);
 list.addEventListener("scroll", () => { if (list.dataset.place) scrolls.set(list.dataset.place, list.scrollTop); }, {passive: true});
 detail.addEventListener("scroll", () => { if (shown.pick) scrolls.set(shown.pick, detail.scrollTop); }, {passive: true});
 isWide.addEventListener("change", () => refresh());

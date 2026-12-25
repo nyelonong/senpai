@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
+use crate::question::Question;
 use crate::work::{self, failed, main_checkout, usage, Arguments, Outcome, Reply, Task, Work, WORK_ENV};
 use crate::{agents, inbox, os};
 
@@ -183,7 +184,10 @@ impl Progress {
     }
 
     fn waits_for_me(&self) -> usize {
-        self.count(|task| task.waits.as_deref() == Some("me"))
+        let is_open = |(id, task): &&(u32, Task)| {
+            task.waits_for_me() && !Question::read(&self.work, *id, task).is_ok_and(|question| question.has_unread_answer())
+        };
+        self.tasks.iter().filter(is_open).count()
     }
 
     fn later(&self) -> usize {
@@ -385,6 +389,13 @@ fn task_text(target: &Target) -> Outcome<String> {
         return Ok(lines.join("\n"));
     };
     lines.push(format!("Next: {}", task.next.as_deref().unwrap_or("not written; ask the user if the log and the sketch do not tell it.")));
+    let question = Question::read(&progress.work, *id, task)?;
+    if let Some(reader) = question.is_left_after_reading(task) {
+        lines.push(format!("{reader} read the user's answer to this task, and the task did not change after that. Run `senpai task wait {id} --work {work}` to print the answer again, and continue with it if nobody else does."));
+    }
+    if question.has_unread_answer() {
+        lines.push(format!("The user answered this task. Run `senpai task wait {id} --work {work}` first: it prints the answer."));
+    }
     let sketch = progress.work.sketch(*id);
     if sketch.is_file() {
         lines.push(format!("Read its sketch before you work: {}", sketch.display()));

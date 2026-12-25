@@ -53,7 +53,7 @@ Invoke the canonical client in the native gate subagent's foreground command.
 Do not generate launch scripts, PID files, shell redirection or detached commands.
 The native async run supplies ownership, waiting and cancellation; optional
 child-side progress messaging is not required. Set native run/tool deadlines
-longer than the client timeout (default 1800 seconds) plus preparation time.
+longer than the client timeout (default 3600 seconds) plus preparation time.
 
 `--recovery-dir` works with both `review` and `review-doc`. It is optional for
 manual callers and required by the delegated workflow. Supply a new or empty
@@ -443,9 +443,15 @@ senpai task list
   `blocked` needs `--note` with the reason. A new status drops the old reason.
 - A name of more than 45 characters is saved with a warning on stderr, because the page lists each
   task on one line.
+- `--due "2026-12-28 17:00"` is a day and a time of this computer. It stays until the task is done,
+  and `--due none` takes it away. `task list --json` gives it in UTC.
+- `--choice TEXT`, once for each, gives answers to pick for a task that waits for `me`. The first one
+  is the recommended one, and `--why TEXT` says why. A single one is an action, such as `I restarted it`.
+  Without any, the person writes the answer. New `--choice` options replace all the old ones, and
+  a new status drops them.
 - The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
   `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
-  `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
+  `tasks/<n>.question.json` with the deadline, the choices and the answer, `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
 - The status and the sketch are separate files, because `review-doc` approves the
   exact bytes of a document.
 - `work/` is a Git repository of its own with one commit for each change, so an
@@ -466,6 +472,32 @@ senpai task list
   cannot make without touching them.
 - An attachment can be up to 20 MiB, and its content stays in the history.
 
+#### Wait for the answer to a task
+
+`senpai task wait N [--work ID]` blocks until the person answers the task on the page, as `ask` does. It
+prints `{"version": "1", "work": …, "task": N, "option": TEXT or null, "text": TEXT, "question":
+{"name": …, "note": …, "choices": […]}}` with exit 0, and sets the task to `doing`. `question` is what the
+person saw. `task list --json` keeps it with an answer that was read.
+
+- Exit 2 means that there is no answer: the task does not wait for `me`, its question changed since the
+  command started, its work closed, another
+  agent read the answer first, or `TASK_REVIEW_TIMEOUT` seconds passed (3600; `0` waits without an end).
+  After a timeout the question stays on the page, so run the command again.
+- An answer that came before the command is printed at once. The same command prints it again
+  while the task is `doing`, so an interrupted wait loses nothing.
+- It needs no service and opens no page. The system wakes it when a file of the work changes, and when
+  the program that started it ends. Before Linux 5.3 it sees that end only at the next change of a file.
+- When a shell stands between the agent and the command, a wait can outlive its agent and read the answer. So
+  the [session hook](#the-agents-that-run-now) names an answer that was read until the first `task set` after it.
+- The first agent that reads an answer locks it. Until then the person can change it, and a `task set` that
+  would ask something else, and a `work close`, are refused. `task list --json` shows only the time of such an answer.
+- An answer counts for the question that the person saw. When its name, note or choices changed
+  in the meantime, the page keeps the typed words and asks to read the question again. When another
+  device answered first, it keeps your choice and words too, and names the other answer. Words that you did not send stay until you close the tab.
+- An answer is no approval of a review: it writes no ledger, and `verify` does not see it.
+- An older senpai still reads and changes the tasks, but does not know the deadline, the choices and the
+  answer. When it changes the question, the choices and the answer to the old one do not count any more.
+
 `senpai open` opens the page with your work and its tasks and prints
 `{"url": URL}`. While that page is still open in a browser tab, it opens no second one
 and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address.
@@ -475,22 +507,24 @@ and says so. `HTML_REVIEW_NO_BROWSER=1` only prints the address.
 One page shows everything, on a laptop and on a phone. Its parts are on the left, or at the bottom
 of a small screen:
 
-- **For you** lists the reviews and questions that an agent waits for, then the tasks of active works
-  that wait for you, one line each with its age, under the name of their work. On a wide screen the
-  first one is open.
+- **For you** lists the tasks of active works that wait for you and have a deadline, the nearest
+  first, then the reviews and questions that an agent waits for, then the other tasks that wait for you, one
+  line each with its age, under the name of their work. Tasks that you answered and no agent read yet
+  are at the end, and do not count. On a wide screen the first one is open.
 - **Works** lists every work. A work shows one line for each task. The tasks that wait for you, are
   blocked or are in progress are in view; each other state, **Done** too, is one row with its count
   that opens its tasks. A task that waits for you or is blocked also shows the first sentence of its
   reason or next step, and its age. A click on the title of the work shows its goal. A task shows
-  its reason, next step, age, sketch and files.
+  its reason, next step, deadline, age, sketch and files. A task that waits for you
+  [takes your answer](#wait-for-the-answer-to-a-task) there.
 - The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
 - **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
   phone it opens from **Jump to**.
 - **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
   fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
-- **Jump to** finds a work, a task, a review or a question by its name, and a task also by the words in
-  its sketch.
+- **Jump to** finds a work, a task, a review or a question by its name, a task also by the words in
+  its sketch, and [a document by the words in it](#documents).
 
 A question is answered on the page. Then the next item opens on a wide screen, and on a phone you are
 back at the list. An item that opened by itself takes no press for the first 0.7 seconds, so a double
@@ -512,7 +546,7 @@ review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decisi
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
 
-- The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
+- In your work, the page changes only what you answer to a task. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
   fixed address updates the list beside it once a minute, and only on a wide screen.
 - When the works cannot be read, the page still shows each waiting review and question, with the error.
@@ -551,6 +585,14 @@ folders:
 - The list has the last changed document first. What did not change this week is in folded groups. A
   document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
   senpai never changes a document.
+- **Jump to** also searches the documents, from 2 characters, when you pause. A document must have
+  all the words, in any case, in its file name or text. First come those with all the words in the
+  title or file name, then those where a heading has the rest, then the others, each group with the
+  last changed first. A hit opens at the first place with the words. Jump to shows 4 hits, and up to
+  50 when you ask for all.
+- A search reads the documents that the list shows. It leaves out a document larger than 1 MB,
+  finds one that is only in iCloud by its file name alone, and says how many it did not read. On a
+  phone, a document with text that looks like a key gives no hit.
 - A document has an address that ends with its full path, such as
   `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. It also opens after
   you sign in. At an address with a token, the link works until the service stops.
@@ -564,7 +606,8 @@ folders:
   1 MB. An address outside the folders gives the same answer as a missing file.
 - A phone that you added reads the same documents. A document with text that looks like a key is not
   sent to it, and the page says so.
-- There is no index and nothing runs in the background. The list is read when you open it, and again
+- There is no index and nothing runs in the background. A search reads the files when you search.
+  The list is read when you open it, and again
   when you come back to the tab after 30 seconds. While the page shows an error for the list or a
   document, it asks again every 30 seconds. senpai remembers for 10 minutes which folders match
   `**`, so a new one can be missing from the list for that long. Its documents open by their address at once.

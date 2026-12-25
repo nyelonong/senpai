@@ -33,6 +33,7 @@ senpai task add "Pay by card" --work shop-checkout                              
 senpai task set 1 --work shop-checkout --status doing --next "Validate the card number"
 senpai task sketch 1 sketch.md --work shop-checkout        # - reads stdin
 senpai task attach 1 after.png --work shop-checkout        # a mockup or proof
+senpai task wait 1 --work shop-checkout                    # blocks until the user answers a task that waits for `me`
 senpai task list --work shop-checkout
 senpai work log "Tested with the sandbox bank" --work shop-checkout
 ```
@@ -43,6 +44,8 @@ senpai work log "Tested with the sandbox bank" --work shop-checkout
 - `waiting` needs `--waits`: a name, `me`, or `task 2`. **`me` is the user who reads the page,
   never you.** Use it when a person or another task must act first, with `--note` for what they
   must do. `blocked` is for a fault or a missing thing, and needs `--note` with the reason.
+- **Each decision or action that waits for the user belongs in a task that waits for `me`**, also when you
+  ask it in the chat: the chat ends, and the page keeps it. See "Ask with a task" below.
 - `--next` is the first action of the next session, written for somebody who knows nothing of
   this one. A result or a decision that must stay belongs in `senpai work log`. To read the
   log, open `log.jsonl` in the `path` that `senpai work list --json` prints for the work.
@@ -54,6 +57,31 @@ senpai work log "Tested with the sandbox bank" --work shop-checkout
 - `task add` and `task set` take the same fields. A new status drops the old `--waits` and `--note`.
 - Keep a task name to 45 characters: the page lists each task on one line. A longer name is saved
   with a warning on stderr. Put details in the sketch, `--note` or `--next`.
+
+## Ask with a task
+
+```sh
+senpai task set 4 --work shop-checkout --status waiting --waits me \
+  --note "The bank closes its old form on Monday. How are refunds paid?" \
+  --choice "Back to the card" --choice "Shop credit" --why "The buyer has the money in 3 days" \
+  --due "2026-12-28 17:00"
+senpai task wait 4 --work shop-checkout    # {"version": "1", "work": …, "task": 4, "option": "Shop credit", "text": "", "question": {…}}
+```
+
+- `--choice` once for each answer, short, and the one that you recommend first. `--why` says why it is the
+  best one. For something that the user must do, give one choice, such as `--choice "I restarted it"`.
+  For an open question give none. The user can always answer in their own words: then `option` is null.
+- `--due` only for a real deadline, in the time of this computer. `--due none` takes it away.
+- `task wait` blocks like `senpai review`. Run it the way your runtime waits for a long command, with a deadline
+  longer than `TASK_REVIEW_TIMEOUT` (default 3600 seconds). Continue with other work that does not need
+  the answer. It opens no page, so tell the user in the chat that a question is there.
+- Exit 0 prints the answer and sets the task to `doing`. Its `question` holds the name, note and choices that the
+  user saw: check that it is what you asked, because another session can change the task. Then write the new
+  `--next`. Exit 2 is no answer: read stderr. After a timeout, run
+  it again or leave the question for a later session. Never take a missing answer for a yes.
+- When you continue a task that says `answered`, or the user says that they answered, run `task wait` first:
+  it prints the answer at once. An answer that nobody read stops a `task set` with a new question, and a `work close`.
+- An answer approves no plan and no diff. A review that the user requested still needs `senpai review`.
 
 End or pause a work only when the user decided it:
 
@@ -89,7 +117,7 @@ added can read what is in them.
 code for the user to type there. Run it only when the user asks for it: it shows their work on
 one more device. When it says to choose another port with `--port`, let the user choose a free one,
 and run it with `--port PORT`; do not end the other page. With Face ID on, the user can also
-decide and answer there, and your command gets that answer like any other. The user sees the phones
+decide and answer there, also a task, and your command gets that answer like any other. The user sees the phones
 under **Phones** on the page, at `#/phones`, and can disconnect one there. Run `senpai phone remove NAME`
 only when the user asks for it.
 
