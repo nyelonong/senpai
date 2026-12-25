@@ -1778,6 +1778,9 @@ test('a label can name a direction, and a line that cannot be drawn whole is not
     'stateDiagram-v2\n  direction TB; x --> y',
     'stateDiagram-v2\n  DIRECTION TB; x --> y',
     'erDiagram\n  a ||--o{ b : has direction LR',
+    'stateDiagram-v2\n  direction TD\n  a --> b',
+    'stateDiagram-v2\n  state s {\n    direction TD\n    a --> b\n  }',
+    'erDiagram\n  direction TD\n  a ||--o{ b : x',
     'erDiagram\n  direction LR # left to right\n  a ||--o{ b : x',
   ]) {
     assert.match((await drawing(source, 900)).reason ?? 'drawn', /direction LR.*line of its own/, source);
@@ -1814,7 +1817,7 @@ test('a box is blue, the group around it is neutral, and bold has no asterisks',
   }
   const {svg} = await diagramFrame().drawing('flowchart LR\n  a["**all** of src/*.ts and lib/*.ts"] --> b["__init__.py"]', 900);
   for (const text of ['src/*.ts', 'lib/*.ts', '__init__.py']) assert.ok(lettersOf(svg).includes(text), text);
-  for (const text of ['f(**kwargs, **opts)', '2**8 and 3**2', 'a ** b ** c', 'f(**a) + g(**b)', 'src/**/a/**/b']) {
+  for (const text of ['f(**kwargs, **opts)', '2**8 and 3**2', 'a ** b ** c', 'f(**a) + g(**b)', 'src/**/a/**/b', 'skip **/node_modules/** here', 'match **/dist/** and **/build/**']) {
     assert.ok(lettersOf((await diagramFrame().drawing(`flowchart LR\n  a["${text}"] --> b`, 900)).svg).includes(text), text);
   }
   const marked = await diagramFrame().drawing('flowchart LR\n  a["**Buy**, then (**pay**)"] --> b', 900);

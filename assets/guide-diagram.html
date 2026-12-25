@@ -132,7 +132,8 @@ const WAY = "\\s+(?:TB|TD|BT|LR|RL)";
 function keepDirectionText(source, type) {
   if (!LOSES_DIRECTION.includes(type)) return source;
   const comment = type === "stateDiagram" ? "%%|#" : "%%";
-  const statement = `^[ \\t]*direction${WAY}[ \\t]*;?[ \\t]*(?:(?:${comment}).*)?$`;
+  const way = ["stateDiagram", "er"].includes(type) ? WAY.replace("TD|", "") : WAY;
+  const statement = `^[ \\t]*direction${way}[ \\t]*;?[ \\t]*(?:(?:${comment}).*)?$`;
   const frontMatter = "(?<![\\s\\S])\\s*---[\\s\\S]*?\\n---";
   return source.replace(new RegExp(`${frontMatter}|${statement}|(?<=directio)(n)(?=${WAY})`, "gim"),
     (found, letter) => letter ? CODE[letter] : found);
@@ -143,7 +144,7 @@ const withLetters = svg => Object.entries(CODE).reduce((text, [letter, code]) =>
 
 // Mermaid reads all of Markdown or none of it, and `src/**/a/**`, `f(**a, **b)` or `__init__` loses its marks.
 function hasOnlyBold(text) {
-  const rest = text.replace(/(?<![\p{L}\p{N}_*/])\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?![\p{L}\p{N}_*/])/gu, "").replaceAll("[*]", "");
+  const rest = text.replace(/(?<![\p{L}\p{N}_*/])\*\*[^\s*/](?:[^*\n]*[^\s*/])?\*\*(?![\p{L}\p{N}_*/])/gu, "").replaceAll("[*]", "");
   return text.includes("**") && !/[*`\\]|\b_|_\b/.test(rest);
 }
 
@@ -177,7 +178,7 @@ async function drawing(source, room, isSketch) {
   const type = mermaid.detectType(source);
   const text = keepDirectionText(source, type);
   const maxEdges = !/^(flowchart|swimlane)/.test(type) ? Infinity : isSketch ? 500 : 80;
-  const refused = {reason: "Not drawn: put “direction LR” on a line of its own, or in a label with quotes."};
+  const refused = {reason: "Not drawn: put “direction LR” (or TB, BT, RL) on a line of its own, or in a label with quotes."};
   const drawn = (isNarrow, availableWidth) => {
     configure(text, maxEdges, isNarrow);
     return mermaid.render("guide-graph", text, {availableWidth});
