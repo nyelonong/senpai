@@ -145,7 +145,7 @@ fn plan<'a>(store: &Store, work: &'a Work, change: &Change, parked_before: &[&st
     };
     match change {
         Change::Park { reason } => {
-            Ok(Planned::new(work, &vec![("state", Some("parked")), ("note", Some(reason))], Some(entry(format!("Parked: {reason}"))))?)
+            Ok(Planned::new(work, &vec![("state", Some("parked")), ("note", Some(reason))], Some(entry(parked(reason))))?)
         }
         Change::Finish { note, answers } => {
             let open = open_tasks(work)?;
@@ -172,6 +172,10 @@ fn plan<'a>(store: &Store, work: &'a Work, change: &Change, parked_before: &[&st
             Ok(Planned::new(work, &vec![("state", None), ("outcome", None), ("note", None)], Some(entry))?)
         }
     }
+}
+
+fn parked(reason: &str) -> String {
+    format!("Parked: {reason}")
 }
 
 fn closed_as(outcome: &str, note: Option<&str>) -> String {
@@ -253,24 +257,43 @@ pub(crate) fn save(store: &Store, planned: Vec<Planned>) -> Result<Saved, Refuse
 
 const LOG_END_BYTES: u64 = 64 * 1024;
 
+fn last_entry(work: &Work, text: &str, most_bytes: u64) -> Option<(u64, Value)> {
+    let mut log = File::open(work.log_path()).ok()?;
+    let start = log.metadata().ok()?.len().saturating_sub(most_bytes);
+    log.seek(SeekFrom::Start(start)).ok()?;
+    let mut end = Vec::new();
+    log.read_to_end(&mut end).ok()?;
+    let mut line_end = end.len();
+    for line in end.rsplit(|byte| *byte == b'\n') {
+        let line_start = line_end - line.len();
+        let entry = std::str::from_utf8(line).ok().and_then(|line| json::loads_str(line).ok());
+        if let Some(entry) = entry.filter(|entry| entry.get("text").and_then(Value::as_pystr).is_some_and(|found| found.display() == text)) {
+            return Some((start + line_start as u64, entry));
+        }
+        line_end = line_start.saturating_sub(1);
+    }
+    None
+}
+
+/// Another one for each park and close, also with the same reason.
+pub(crate) fn stop_key(work: &Work) -> Option<String> {
+    let (outcome, note) = (work.text("outcome").unwrap_or_default(), work.text("note").unwrap_or_default());
+    let text = match work.state().as_str() {
+        "active" => return None,
+        "parked" => parked(&note),
+        _ => closed_as(&outcome, work.text("note").as_deref()),
+    };
+    let place = last_entry(work, &text, u64::MAX).map(|(place, _)| place.to_string()).unwrap_or_default();
+    Some([work.id.clone(), work.state(), outcome, note, place].join("\n"))
+}
+
 /// The page asks for them every 3 seconds, so this reads only the end of a long log.
 pub(crate) fn closing_answers(work: &Work) -> Option<Value> {
     if work.state() != "closed" {
         return None;
     }
-    let mut log = File::open(work.log_path()).ok()?;
-    let start = log.metadata().ok()?.len().saturating_sub(LOG_END_BYTES);
-    log.seek(SeekFrom::Start(start)).ok()?;
-    let mut end = Vec::new();
-    log.read_to_end(&mut end).ok()?;
-    let end = String::from_utf8_lossy(&end);
     let closing = closed_as(&work.text("outcome").unwrap_or_default(), work.text("note").as_deref());
-    let closed = |line: &str| {
-        let entry = json::loads_str(line).ok()?;
-        let text = entry.get("text")?.as_pystr()?.display();
-        (text == closing).then_some(entry)
-    };
-    end.lines().rev().find_map(closed)?.get("answers").cloned()
+    last_entry(work, &closing, LOG_END_BYTES)?.1.get("answers").cloned()
 }
 
 pub(crate) type PageRefusal = (u16, Object);

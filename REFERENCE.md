@@ -584,7 +584,7 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
 | **Park** | `work park` | A reason. Choose one, write one, or both |
 | **Finish** | `work close --outcome done` | No open task, no answer that waits for an agent, and the answers to `work.close_questions` |
 | **Drop** | `work close --outcome dropped` | A reason, no answer that waits for an agent, and the same answers |
-| **Resume**, **Reopen** | `work resume` | Room below `work.max_active`. When there is none, choose a work to park. Both change together, or neither does |
+| **Resume**, **Reopen** | `work resume` | Room below `work.max_active`. When there is none, choose a work to park first, in one step |
 
 - The buttons are at [the fixed address](#an-address-that-stays-the-same) and on
   [a phone](#the-page-for-phones) that you added, which asks for Face ID each time. At an address with a
@@ -593,7 +593,10 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
   services that run in its repositories. The page stops no service: use
   [**Running**](#the-programs-that-run-now).
 - When the work changed after you opened the box, senpai changes nothing and says so. A failed write
-  also leaves everything as it was.
+  also leaves everything as it was, also when one work is parked to resume another.
+- Those two works are two files, the parked one first. When senpai is killed or the computer stops between
+  them, the first work is parked and the other one is not active yet. Press **Resume** or **Reopen**
+  again: there is room for it now. Its log then has that entry twice.
 - Your typed text stays while the page updates, and also when you close the box, until you close the tab.
 - An answer to a closing question is under the title of the closed work.
 

@@ -17,7 +17,7 @@ use crate::{diag, inbox, os, yaml};
 pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
 const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "done"];
 pub(crate) const OPEN_STATUSES: [&str; 4] = ["doing", "todo", "waiting", "blocked"];
-const MAX_TEXT_CHARS: usize = 200;
+pub(crate) const MAX_TEXT_CHARS: usize = 200;
 const LINE_NAME_CHARS: usize = 45;
 const MAX_NEXT_CHARS: usize = 1000;
 const MAX_SKETCH_BYTES: u64 = 256 * 1024;
@@ -709,6 +709,18 @@ pub(crate) enum Reply {
     Text(String),
 }
 
+pub(crate) fn print(reply: Reply) -> Outcome<()> {
+    let text = match reply {
+        Reply::Json(value) => json::dumps(&value, json::DEFAULT) + "\n",
+        Reply::Text(text) => text,
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| format!("the command is complete, but its reply could not be written: {e}. Do not repeat a change."))
+}
+
 pub(crate) fn main_checkout(folder: &Path) -> PathBuf {
     let Some(root) = folder.ancestors().find(|dir| dir.join(".git").exists()) else {
         return folder.to_path_buf();
@@ -1076,18 +1088,7 @@ pub(crate) fn run(command: &str, help: &str, usage_text: &'static str, actions: 
         }
         action(&argv[1..])
     };
-    let written = outcome().and_then(|reply| {
-        let text = match reply {
-            Reply::Json(value) => json::dumps(&value, json::DEFAULT) + "\n",
-            Reply::Text(text) => text,
-        };
-        let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.flush())
-            .map_err(|e| format!("the command is complete, but its reply could not be written: {e}. Do not repeat a change."))
-    });
-    match written {
+    match outcome().and_then(print) {
         Ok(()) => crate::EXIT_OK,
         Err(message) => {
             diag::write(&format!("senpai {command}: {}\n", message.trim_end()));
