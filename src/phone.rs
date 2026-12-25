@@ -29,8 +29,8 @@ const ADD_PAGE: &str = include_str!("../assets/phone.html");
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-pub(crate) const NOT_ADDED: &str = "This phone is not added. Run `senpai phone add` on your computer, then open this page again.";
-pub(crate) const NEEDS_FACE_ID: &str = "This phone needs Face ID. On your computer, open Phones and disconnect this phone, then run `senpai phone add`.";
+pub(crate) const NOT_ADDED: &str = "This phone is not added. On your computer, open Phones and click Add a phone. Then open this page again.";
+pub(crate) const NEEDS_FACE_ID: &str = "This phone needs Face ID. On your computer, open Phones, disconnect this phone and add it again.";
 
 const USAGE: &str = "usage: senpai phone add [NAME] [--port PORT] | list | remove NAME | remove --all\n";
 const HELP: &str = "
@@ -295,19 +295,24 @@ pub(crate) fn serve_asset(request: tiny_http::Request, name: &str) {
 }
 
 pub(crate) enum AddPage {
-    New,
+    Closed,
+    Open,
+    Waiting(u8),
     Again,
     NeedsFaceId,
 }
 
 pub(crate) fn serve_add_page(request: tiny_http::Request, kind: AddPage) {
     let nonce = os::token_urlsafe(24);
-    let (title, class) = match kind {
-        AddPage::New => ("Add this phone", "new"),
-        AddPage::Again => ("Add this phone again", "again"),
-        AddPage::NeedsFaceId => ("This phone needs Face ID", "again"),
+    let number = if let AddPage::Waiting(number) = kind { number.to_string() } else { String::new() };
+    let (view, title) = match kind {
+        AddPage::Closed => ("closed", ""),
+        AddPage::Open => ("start", ""),
+        AddPage::Waiting(_) => ("waiting", ""),
+        AddPage::Again => ("again", "Add this phone again"),
+        AddPage::NeedsFaceId => ("again", "This phone needs Face ID"),
     };
-    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_ADD_TITLE__", title).replace("__SENPAI_ADD_CLASS__", class).replace("__SENPAI_NONCE__", &nonce);
+    let page = html::with_look(ADD_PAGE, "").replace("__SENPAI_ADD_VIEW__", view).replace("__SENPAI_ADD_TITLE__", title).replace("__SENPAI_ADD_NUMBER__", &number).replace("__SENPAI_NONCE__", &nonce);
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
 }
 
@@ -581,7 +586,7 @@ fn add_phone(name: &str, port: Option<u16>) -> Result<()> {
     }
     let page = format!("{}/", host.origin());
     diag::write(&format!(
-        "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there and type {code}. The code works once, for {CODE_MINUTES} minutes\n"
+        "senpai phone: open {page} in Safari on the phone, add it to the Home Screen, open it there, tap I have a code and type {code}. The code works once, for {CODE_MINUTES} minutes\n"
     ));
     inbox::print_json(Object::new().with("address", page.as_str()).with("code", code.as_str()).with("name", name));
     Ok(())

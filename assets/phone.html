@@ -11,7 +11,7 @@
 *{box-sizing:border-box}
 [hidden]{display:none !important}
 body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.5 system-ui,-apple-system,sans-serif}
-main{max-width:440px;margin:0 auto;padding:12vh 20px 40px}
+main{max-width:440px;margin:0 auto;padding:88px 20px 40px}
 h1{font-size:26px;line-height:1.2;margin:0 0 8px}
 p{margin:0 0 16px;color:var(--muted)}
 code{font:.9em ui-monospace,Menlo,monospace;color:var(--fg)}
@@ -20,98 +20,229 @@ input{width:100%;height:60px;border:1px solid var(--line);border-radius:16px;bac
 button{width:100%;margin:14px 0 0;padding:15px;border:0;border-radius:26px;background:var(--ok);color:var(--bg);font:inherit;font-weight:650}
 input:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.6}
-.new .if-again,.again .if-new{display:none}
+.number{display:grid;place-items:center;height:168px;margin:22px 0;border-radius:24px;border:1px solid var(--line);color:var(--fg);font-size:92px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+button.quiet{background:none;color:var(--muted)}
 ol{margin:0 0 20px;padding-left:28px;color:var(--muted)}
 li{padding-left:2px;margin:0 0 8px}
-li b{color:var(--fg)}
+li b,p b{color:var(--fg)}
 .problem{margin:14px 0 0;color:var(--hot)}
 </style>
 </head>
 <body><main>
-<section id="with-code" class="__SENPAI_ADD_CLASS__">
-<h1>__SENPAI_ADD_TITLE__</h1>
-<div class="if-new">
-<p id="install">First put senpai on your Home Screen: tap Share, then Add to Home Screen. Open it from there and type the code, because the Home Screen and the browser sign in separately.</p>
-<p>On your computer, run <code>senpai phone add</code>. It prints a code that works once, for 5 minutes.</p>
-</div>
-<ol class="if-again">
-<li>On your computer, open <b>Phones</b> and disconnect this phone.</li>
-<li>Run <code>senpai phone add</code> there. It prints a code.</li>
+<section data-view="install" hidden>
+<h1>Put senpai on your Home Screen</h1>
+<ol>
+<li id="share">Tap <b>•••</b> below, then <b>Share</b></li>
+<li>Tap <b>Add to Home Screen</b>, then <b>Add</b></li>
+<li>Open senpai from there</li>
 </ol>
+<button id="skip" class="quiet">Use Safari instead</button>
+</section>
+<section data-view="closed" hidden>
+<h1>Add this phone</h1>
+<p>On your computer, open Phones and click <b>Add a phone</b>.</p>
+<button id="look">Try again</button>
+<p class="problem" role="alert" hidden></p>
+<button id="has-code" class="quiet">I have a code</button>
+</section>
+<section data-view="start" hidden>
+<h1>Add this phone</h1>
+<p>Only you can open senpai here. Your phone asks for your face, your finger or its passcode.</p>
+<button data-ask>Turn on Face ID</button>
+<p class="problem" role="alert" hidden></p>
+</section>
+<section data-view="waiting" hidden>
+<h1>Allow it on your computer</h1>
+<p>Your computer shows the same number.</p>
+<div id="number" class="number">__SENPAI_ADD_NUMBER__</div>
+<button id="stop" class="quiet">Stop</button>
+<p class="problem" role="alert" hidden></p>
+</section>
+<section data-view="refused" hidden>
+<h1>Your computer refused this phone</h1>
+<p>Nothing was added.</p>
+<button data-ask>Ask again</button>
+<p class="problem" role="alert" hidden></p>
+</section>
+<section data-view="late" hidden>
+<h1>Your computer stopped waiting</h1>
+<p>On your computer, open Phones and click <b>Add a phone</b>.</p>
+<button data-ask>Try again</button>
+<p class="problem" role="alert" hidden></p>
+</section>
+<section data-view="again" hidden>
+<h1>__SENPAI_ADD_TITLE__</h1>
+<ol>
+<li>On your computer, open <b>Phones</b> and disconnect this phone</li>
+<li>Click <b>Add a phone</b> there</li>
+</ol>
+<button id="go-on">Continue</button>
+</section>
+<section data-view="code" hidden>
+<h1>Add this phone</h1>
+<p>Run <code>senpai phone add</code> on your computer. It prints a code that works once, for 5 minutes.</p>
 <form id="form">
 <label for="code">Code</label>
 <input id="code" maxlength="6" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" required>
 <button id="send">Continue</button>
-<p id="problem" class="problem" role="alert" hidden></p>
+<p class="problem" role="alert" hidden></p>
 </form>
 </section>
-<section id="with-face" hidden>
+<section data-view="face" hidden>
 <h1>Turn on Face ID</h1>
 <p>Only you can open senpai here. Your phone asks for your face, your finger or its passcode.</p>
 <button id="turn-on">Turn on</button>
-<p id="face-problem" class="problem" role="alert" hidden></p>
+<p class="problem" role="alert" hidden></p>
 </section>
 </main>
 <script nonce="__SENPAI_NONCE__">
 "use strict";
 __SENPAI_SEND__
-const [install, form, code, send, problem, withCode, withFace, turnOn, faceProblem] =
-  ["install", "form", "code", "send", "problem", "with-code", "with-face", "turn-on", "face-problem"].map(id => document.getElementById(id));
-install.hidden = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const START = "__SENPAI_ADD_VIEW__";
+const LOOK_MS = 2000;
+const NO_ANSWER = "Your computer does not answer. Check that it is awake, then try again.";
+const NO_FACE_ID = "Face ID is not on yet. Check that this phone has a passcode, then try again.";
+const [skip, look, hasCode, number, stop, goOn, form, code, send, turnOn] =
+  ["skip", "look", "has-code", "number", "stop", "go-on", "form", "code", "send", "turn-on"].map(id => document.getElementById(id));
+const views = [...document.querySelectorAll("[data-view]")];
+let view = "";
+
+function show(name, problem = "") {
+  view = name;
+  for (const section of views) section.hidden = section.dataset.view !== name;
+  tell(problem);
+}
+
+function tell(problem) {
+  for (const node of document.querySelectorAll(".problem")) node.hidden = true;
+  const node = views.find(section => section.dataset.view === view).querySelector(".problem");
+  if (!node || !problem) return;
+  node.textContent = problem;
+  node.hidden = false;
+}
+
 const enter = () => location.pathname === "/" ? location.reload() : location.replace("/" + location.hash);
-form.addEventListener("submit", async event => {
-  event.preventDefault();
-  send.disabled = true;
-  problem.hidden = true;
+const post = (path, body = "") => fetch(path, {method: "POST", cache: "no-store", body});
+
+async function pressed(button, work) {
+  button.disabled = true;
+  tell("");
   try {
-    if (!window.PublicKeyCredential) throw new NotSent("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
-    const answer = await fetch("/phone/code", {method: "POST", cache: "no-store", body: JSON.stringify({code: code.value})});
-    if (answer.ok) {
-      withCode.hidden = true;
-      withFace.hidden = false;
-      return;
-    }
-    problem.textContent = (await answer.json()).error;
-  } catch (failure) {
-    problem.textContent = failure instanceof NotSent ? failure.message : "Your computer does not answer. Check that it is awake, then try again.";
+    await work();
+  } finally {
+    button.disabled = false;
   }
-  problem.hidden = false;
-  send.disabled = false;
+}
+
+async function newPasskey(path, from) {
+  if (!window.PublicKeyCredential) throw new NotSent("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
+  const {challenge} = await newChallenge(path, "", from);
+  const {rawId, response} = await navigator.credentials.create({publicKey: {
+    challenge, timeout: CONFIRM_MS,
+    rp: {name: "senpai"},
+    user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "senpai", displayName: "senpai"},
+    pubKeyCredParams: [{type: "public-key", alg: -7}],
+    authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"},
+  }}).catch(() => { throw new NotSent(NO_FACE_ID); });
+  return {id: toHex(rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON)};
+}
+
+async function askToComeIn() {
+  let passkey;
+  try {
+    passkey = await newPasskey("/phone/ask", "/phone/ask/start");
+  } catch (failure) {
+    if (!(failure instanceof NotSent)) throw failure;
+    return failure.status === 403 ? show(view === "start" ? "closed" : view, NOT_WAITING) : tell(failure.message);
+  }
+  try {
+    const answer = await post("/phone/ask", JSON.stringify(passkey));
+    if (answer.ok) return await lookAtAnswer();
+    if (answer.status === 403) return show("late");
+    tell((await answer.json()).error);
+  } catch {
+    tell(NO_ANSWER);
+  }
+}
+
+const NOT_WAITING = "Your computer does not wait for a phone yet.";
+
+async function lookAtAnswer() {
+  const answer = await post("/phone/ask/wait");
+  const said = answer.ok ? await answer.json() : {state: "ended"};
+  if (isStopped) return;
+  if (said.state === "in") return enter();
+  if (said.state === "waiting") number.textContent = said.number;
+  show({waiting: "waiting", refused: "refused"}[said.state] || "late");
+}
+
+let isStopped = false;
+let isLooking = false;
+
+async function keepLooking() {
+  if (view !== "waiting" || document.hidden || isLooking) return;
+  isLooking = true;
+  await lookAtAnswer().catch(() => tell("Your computer does not answer. Check that it is awake."));
+  isLooking = false;
+}
+
+for (const button of document.querySelectorAll("[data-ask]")) button.addEventListener("click", () => pressed(button, () => {
+  isStopped = false;
+  return askToComeIn();
+}));
+look.addEventListener("click", () => pressed(look, async () => {
+  const answer = await post("/phone/ask/start").catch(() => null);
+  answer?.ok ? show("start") : tell(answer ? NOT_WAITING : NO_ANSWER);
+}));
+stop.addEventListener("click", () => pressed(stop, async () => {
+  isStopped = true;
+  const answer = await post("/phone/ask/stop").catch(() => null);
+  if (answer?.ok) return show("start");
+  isStopped = false;
+  tell(NO_ANSWER);
+}));
+hasCode.addEventListener("click", () => { show("code"); code.focus(); });
+goOn.addEventListener("click", enter);
+skip.addEventListener("click", () => show(START));
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  pressed(send, async () => {
+    if (!window.PublicKeyCredential) return tell("This browser cannot ask for Face ID or a fingerprint. Open this page in another one.");
+    const answer = await post("/phone/code", JSON.stringify({code: code.value})).catch(() => null);
+    if (answer?.ok) return show("face");
+    tell(answer ? (await answer.json()).error : NO_ANSWER);
+  });
 });
 let isMaybeOn = false;
-turnOn.addEventListener("click", async () => {
+turnOn.addEventListener("click", () => pressed(turnOn, async () => {
   if (isMaybeOn) return enter();
-  turnOn.disabled = true;
-  faceProblem.hidden = true;
-  const path = "/phone/passkey";
   let isSent = false;
   try {
-    const {challenge} = await newChallenge(path, "");
-    const passkey = await navigator.credentials.create({publicKey: {
-      challenge, timeout: CONFIRM_MS,
-      rp: {name: "senpai"},
-      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "senpai", displayName: "senpai"},
-      pubKeyCredParams: [{type: "public-key", alg: -7}],
-      authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"},
-    }});
-    const {response} = passkey;
-    const body = {id: toHex(passkey.rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON), code: code.value};
+    const passkey = await newPasskey("/phone/passkey");
     isSent = true;
-    const answer = await fetch(path, {method: "POST", cache: "no-store", body: JSON.stringify(body)});
+    const answer = await post("/phone/passkey", JSON.stringify({...passkey, code: code.value}));
     if (answer.ok) return enter();
-    faceProblem.textContent = (await answer.json()).error;
+    tell((await answer.json()).error);
   } catch (failure) {
-    if (isSent) {
-      faceProblem.textContent = "No answer came back, so Face ID is maybe on. Open senpai to see it.";
-      turnOn.textContent = "Open senpai";
-      isMaybeOn = true;
-    } else {
-      faceProblem.textContent = failure instanceof NotSent ? failure.message : "Face ID is not on yet. Check that this phone has a passcode, then try again.";
-    }
+    if (!isSent) return tell(failure instanceof NotSent ? failure.message : NO_FACE_ID);
+    tell("No answer came back, so Face ID is maybe on. Open senpai to see it.");
+    turnOn.textContent = "Open senpai";
+    isMaybeOn = true;
   }
-  faceProblem.hidden = false;
-  turnOn.disabled = false;
-});
+}));
+
+const agent = navigator.userAgent;
+const isApple = /iPhone|iPad/.test(agent) || /Macintosh/.test(agent) && navigator.maxTouchPoints > 1;
+const safari = isApple && !/CriOS|FxiOS|EdgiOS/.test(agent) ? Number(agent.match(/Version\/(\d+)/)?.[1]) : 0;
+const isInstalled = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const share = document.getElementById("share");
+if (/Android/.test(agent)) share.replaceChildren("Open the menu of the browser");
+else if (safari < 26) share.replaceChildren("Tap ", Object.assign(document.createElement("b"), {textContent: "Share"}));
+if (!safari) skip.textContent = "Use this browser instead";
+const canInstall = !isInstalled && (isApple || /Android/.test(agent)) && ["closed", "start"].includes(START);
+show(canInstall ? "install" : START);
+setInterval(keepLooking, LOOK_MS);
+document.addEventListener("visibilitychange", keepLooking);
 </script>
 </body>
 </html>

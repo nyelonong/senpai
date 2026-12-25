@@ -116,7 +116,7 @@ fn each_page_of_a_phone_has_the_lock_and_no_data() {
     assert_eq!(shown, page("/nothing-waits-here/"), "a waiting review looks like any other address");
     assert!(shown.0.contains(">null</script>") && shown.0.contains("id=\"unlock\""));
     assert_eq!(page("/").0, page("/inbox/").0);
-    assert!(page("/").0.contains("id=\"unlock\"") && page("/phone/again").0.contains("senpai phone add"));
+    assert!(page("/").0.contains("id=\"unlock\"") && page("/phone/again").0.contains("<h1>Add this phone again</h1>"));
     let boot = phones.get(&phone.cookie, &format!("{path}api/boot")).json();
     assert!(boot["mode"] == "document" && boot["url"] == path.as_str(), "{boot}");
     for path in ["/", path.as_str()] {

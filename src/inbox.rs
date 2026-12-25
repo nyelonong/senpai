@@ -1536,7 +1536,7 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     }
     let Some(phone) = phones.signed_in(&request) else {
         return match is_get && !parts.contains(&"api") {
-            true => phone::serve_add_page(request, phone::AddPage::New),
+            true => phone_ask::serve_page(&service.asks, request),
             false => html::fail(request, 401, phone::NOT_ADDED),
         };
     };

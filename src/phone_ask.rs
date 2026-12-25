@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::json::{self, Object, Value};
 use crate::passkey::{self, Challenge, Passkey};
-use crate::phone::{self, Phones};
+use crate::phone::{self, AddPage, Phones};
 use crate::phone_lock::Moment;
 use crate::phone_page::Caller;
 use crate::pystr::PyStr;
@@ -216,6 +216,16 @@ pub(crate) fn serve_start(asks: &Asks, request: tiny_http::Request) {
         Some(nonce) => html::respond_json(request, Object::new().with("nonce", nonce)),
         None => html::fail(request, 403, NOT_OPEN),
     }
+}
+
+/// A phone that opens the page again while it asks sees its number again.
+pub(crate) fn serve_page(asks: &Asks, request: tiny_http::Request) {
+    let page = match asks.standing(phone::key_of(&request).as_deref(), Moment::now()) {
+        Standing::Waiting(number) => AddPage::Waiting(number),
+        _ if asks.is_open() => AddPage::Open,
+        _ => AddPage::Closed,
+    };
+    phone::serve_add_page(request, page);
 }
 
 pub(crate) fn serve_ask(asks: &Asks, mut request: tiny_http::Request) {

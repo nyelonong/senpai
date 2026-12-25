@@ -11,8 +11,8 @@ class NotSent extends Error {
 const toHex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
 const fromHex = text => Uint8Array.from(text.match(/../g), pair => parseInt(pair, 16));
 
-async function newChallenge(path, body) {
-  const answer = await fetch("/phone/challenge", {method: "POST", cache: "no-store"}).catch(() => {
+async function newChallenge(path, body, from = "/phone/challenge") {
+  const answer = await fetch(from, {method: "POST", cache: "no-store"}).catch(() => {
     throw new NotSent("Your computer does not answer, so nothing was sent. Check that it is awake, then try again.", 0);
   });
   const said = await answer.json().catch(() => ({}));
