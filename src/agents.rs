@@ -154,7 +154,7 @@ pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
-fn own_agent() -> Option<(u32, u64)> {
+pub(crate) fn own_agent() -> Option<(u32, u64)> {
     let mut pid = std::os::unix::process::parent_id();
     while pid > 1 {
         let found = process::find(pid)?;

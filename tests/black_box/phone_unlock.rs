@@ -191,7 +191,7 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/cups/api/questions", "/api/questions", "/api/ask", "/api/take-back", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();
