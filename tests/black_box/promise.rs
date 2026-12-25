@@ -110,6 +110,7 @@ impl Shop {
             .env("PATH", format!("{}:{path}", text(&self.tmp.path().join("bin"))))
             .env("REAL_GIT", real_git())
             .env("AT", self.tmp.path())
+            .env("TMPDIR", self.tmp.path())
             .env("SENPAI", binary())
             .env("SHOP", &self.root)
             .env(TIMEOUT_ENV, "60")
@@ -452,11 +453,9 @@ fn nothing_of_a_killed_commit_opens_the_gate() {
     let shop = Shop::new();
     shop.review(&[]);
     shop.hook("pre-commit", &format!("exec {} gate", shell_quote(&text(&binary()))));
-    let folder = shop.tmp.path().join("tmp");
-    std::fs::create_dir(&folder).expect("a folder");
     let mut command = shop.command(&["commit", "--message", "change"]);
     shop.act(&mut command, &at("commit", "kill -9 $1 $PPID"));
-    let killed = run(command.env("TMPDIR", &folder));
+    let killed = run(&mut command);
     assert_ne!(killed.code, EXIT_OK);
     assert_eq!(run(&mut shop.command(&["revoke"])).code, EXIT_OK);
     let plain = |plan: Option<PathBuf>| {
@@ -469,7 +468,7 @@ fn nothing_of_a_killed_commit_opens_the_gate() {
         run(&mut command).code
     };
     assert_eq!(plain(None), 1);
-    let left = std::fs::read_dir(&folder).expect("read the folder").flatten().map(|file| file.path());
+    let left = std::fs::read_dir(shop.tmp.path()).expect("read the folder").flatten().map(|file| file.path());
     let left = left.into_iter().find(|path| text(path).contains("senpai-commit-")).expect("the folder of the killed commit");
     assert_eq!(plain(Some(left)), 1, "its plan allows nothing after a revoke");
     assert_eq!(shop.commits(), 1);
