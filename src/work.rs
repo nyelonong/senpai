@@ -16,6 +16,7 @@ const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "do
 pub(crate) const OPEN_STATUSES: [&str; 4] = ["doing", "todo", "waiting", "blocked"];
 const OUTCOMES: [&str; 2] = ["done", "dropped"];
 const MAX_TEXT_CHARS: usize = 200;
+const LINE_NAME_CHARS: usize = 45;
 const MAX_NEXT_CHARS: usize = 1000;
 const MAX_SKETCH_BYTES: u64 = 256 * 1024;
 pub(crate) const LONG_SKETCH_LINES: usize = 60;
@@ -849,6 +850,13 @@ fn work_log(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("work", id))))
 }
 
+fn warn_long_name(name: &str) {
+    let chars = name.chars().count();
+    if chars > LINE_NAME_CHARS {
+        diag::write(&format!("senpai task: the name has {chars} characters and the page lists a task on one line; keep it to {LINE_NAME_CHARS} and put details in the sketch\n"));
+    }
+}
+
 const TASK_FIELDS: [&str; 6] = ["--work", "--name", "--status", "--waits", "--note", "--next"];
 
 fn next_step(args: &Arguments) -> Outcome<Option<String>> {
@@ -882,6 +890,7 @@ fn task_add(argv: &[String]) -> Outcome<Reply> {
     let task_id = work.ids()?.last().map_or(1, |last| last + 1);
     work.save(task_id, &mut task)?;
     store.record(&format!("{id}: task {task_id}"))?;
+    warn_long_name(&task.name);
     Ok(Reply::Json(work.changed(task_id)))
 }
 
@@ -917,6 +926,9 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     task.next = next.or(task.next);
     work.save(task_id, &mut task)?;
     store.record(&format!("{id}: task {task_id}"))?;
+    if args.option("--name").is_some() {
+        warn_long_name(&task.name);
+    }
     Ok(Reply::Json(work.changed(task_id)))
 }
 

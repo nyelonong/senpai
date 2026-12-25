@@ -190,7 +190,10 @@ senpai phone remove phone
    certificate puts the Tailscale name of the computer in a public log, so choose that name first.
 2. Run `senpai address` once, then `senpai phone add`. The first time it runs `tailscale serve`
    for port 443 of that name. It refuses when another page is there, or when the internet can
-   reach it.
+   reach it. When another page has port 443, use `senpai phone add --port 8443`, or another free
+   port. The page stays on that port until `senpai phone remove --all`. A page on another port of
+   the same computer name receives the phone's cookie, and with it can look at your work and
+   diffs, but cannot decide.
 3. Open the address in Safari, add it to the Home Screen, open it from there and type the code.
 4. Turn on Face ID, or choose to only look.
 

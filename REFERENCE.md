@@ -441,6 +441,8 @@ senpai task list
 - A status is `todo`, `doing`, `waiting`, `blocked`, `later` or `done`. `waiting`
   needs `--waits`: a name, `me` for the person who reads the page, or `task 2`.
   `blocked` needs `--note` with the reason. A new status drops the old reason.
+- A name of more than 45 characters is saved with a warning on stderr, because the page lists each
+  task on one line.
 - The files are in `work/<id>/` in the senpai folder (`SENPAI_HOME`; on macOS
   `~/Library/Application Support/senpai`): `work.yaml`, `tasks/<n>.yaml`,
   `sketches/<n>.md`, `files/<n>/` and `log.jsonl`. The folder is private to you.
@@ -474,8 +476,14 @@ One page shows everything, on a laptop and on a phone. Its parts are on the left
 of a small screen:
 
 - **For you** lists the reviews and questions that an agent waits for, then the tasks of active works
-  that wait for you, then the agents that run. On a wide screen the first one is open.
-- **Works** lists every work. A work shows its tasks by state, and a task shows its sketch and files.
+  that wait for you, one line each with its age, under the name of their work. On a wide screen the
+  first one is open.
+- **Works** lists every work. A work shows one line for each task. The tasks that wait for you, are
+  blocked or are in progress are in view; each other state, **Done** too, is one row with its count
+  that opens its tasks. A task that waits for you or is blocked also shows the first sentence of its
+  reason or next step, and its age. A click on the title of the work shows its goal. A task shows
+  its reason, next step, age, sketch and files.
+- The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
 - **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
   phone it opens from **Jump to**.
@@ -484,7 +492,9 @@ of a small screen:
 
 A question is answered on the page. Then the next item opens on a wide screen, and on a phone you are
 back at the list. An item that opened by itself takes no press for the first 0.7 seconds, so a double
-click does not answer it too. Text that you did not send yet stays while the page is open. A review has a page of its own. At the [fixed address](#an-address-that-stays-the-same)
+click does not answer it too. A long task name shows only the part before its `: ` or ` (`, or else
+ends with `…`; the whole name is in the detail and, with a mouse, on the row. A direct link to a task
+in a folded state opens that state, and a row that you opened stays open while the page updates. Text that you did not send yet stays while the page is open. A review has a page of its own. At the [fixed address](#an-address-that-stays-the-same)
 it opens in the same tab, and you are back at **For you** after the decision. At an address with a token
 it opens in a new tab.
 
@@ -492,7 +502,7 @@ it opens in a new tab.
 | --- | --- |
 | `⌘K` or `Ctrl+K` | Opens **Jump to**, also from a review at the fixed address |
 | `↑` `↓` `Enter` `Esc` | Choose a result, open it, or close **Jump to** |
-| `j` `k` | Open the next or the previous item of the list |
+| `j` `k` | Open the next or the previous item of the list, and pass over a folded state |
 
 - The page changes nothing in your work. A visible page updates itself every 3 seconds, and a
   hidden one about every 15 seconds, or once a minute when the browser slows it down. A review at the
@@ -529,8 +539,9 @@ folders:
   - ~/code/**/docs       # each folder `docs`, however deep it is under ~/code
 ```
 
-- The list has the last changed document first. A document opens with its tables and diagrams, and
-  **Copy path** gives its full path for your editor. senpai never changes a document.
+- The list has the last changed document first. What did not change this week is in folded groups. A
+  document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
+  senpai never changes a document.
 - A document has an address that ends with its full path, such as
   `http://senpai.localhost:7367/#/documents/home/ada/code/shop/docs/refund.md`. It also opens after
   you sign in. At an address with a token, the link works until the service stops.
@@ -694,9 +705,48 @@ the simulator down and has no **Force stop**; **Keep** knows it by its device.
   needs one. The address takes over again once nothing waits there.
 - `--remove` ends the service, and deletes the agent, the port and the key, which signs
   every browser out.
-- Setup and removal are refused while a review or a question waits. A change that fails
-  leaves the old address as it was.
+- Setup and removal are refused while a review or a question waits, or when the service does not
+  answer within 5 seconds. A change that fails leaves the old address as it was. A removal ends the
+  [phones](#the-page-for-phones) before that, also when it is refused.
+- Setup never opens the port for phones, but keeps it when it is open. When it is closed and there
+  are phones, setup says to run `senpai phone add`.
 - An open page starts the service again after `senpai serve --stop`.
+
+### The page for phones
+
+`senpai phone add [NAME] [--port PORT]` prints
+`{"address": URL, "code": CODE, "name": NAME}`. The [README](README.md#your-work-on-your-phone)
+has the steps. It needs [the address that stays the same](#an-address-that-stays-the-same) and
+Tailscale.
+
+- `--port` is the HTTPS port in Tailscale, 1 to 65535. Browsers do not open some of them, such as
+  5060 and 6000. The first `add` chooses it, and the default
+  is 443. Later ones use the same port and refuse another, because the phones and their Home
+  Screen icons open the old address. To move the page, run `senpai phone remove --all` and add
+  the phones again.
+- `add` refuses a port where Tailscale shows another page, or that Tailscale Funnel shows to the
+  internet. It also refuses when Tailscale already shows a program on the port after the one of the
+  address, which senpai needs.
+- senpai counts that port as its own only when the running service says that the system passed it
+  a socket for it on `127.0.0.1`. The LaunchAgent only asks for the port, so it proves nothing.
+- `remove --all` and `senpai address --remove` first end the access of every phone, and of a code
+  that still waits. Then they ask the service for its port, end the page of Tailscale that uses
+  it, and close the port. They end no other page.
+- When a later step fails, they say that no phone has access any more and what to do, and exit 2.
+  Until the port is closed, `add` refuses. Run the same command again to finish the removal. An
+  `add` that runs at the same time prints no code and exits 2.
+- When senpai does not hold the port, they leave Tailscale as it is. When Tailscale shows a page
+  that uses the port, they print how to end it, and exit 2.
+- When you delete both the file `phones` and the port for phones in the LaunchAgent by hand, a
+  removal does not see the setup: nobody has access, but the page can stay in Tailscale. Find it
+  with `tailscale serve status`, and end it with `tailscale serve --https=PORT off`.
+- The host, and the origin of each signature, must have exactly this port. The passkey itself is
+  for the name without the port, as browsers do it.
+- A cookie goes to every port of a name, so another page there can get it, but with the cookie
+  alone it can only look: each action needs a new signature of the passkey, and adding a passkey
+  needs the code.
+- The file `phones` keeps the port as a part of `host`. Without one it means 443. An older
+  senpai shows such a page, but refuses its actions and new phones.
 
 ## Tern
 

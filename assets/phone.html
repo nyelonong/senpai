@@ -86,7 +86,7 @@ turnOn.addEventListener("click", async () => {
       authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required"},
     }});
     const {response} = passkey;
-    const body = {id: toHex(passkey.rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON)};
+    const body = {id: toHex(passkey.rawId), key: toHex(response.getPublicKey()), client: toHex(response.clientDataJSON), code: code.value};
     isSent = true;
     const answer = await fetch(path, {method: "POST", cache: "no-store", body: JSON.stringify(body)});
     if (answer.ok) return enter();

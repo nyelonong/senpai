@@ -7,6 +7,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("tasks_are_files_with_a_status_and_a_reason", tasks_are_files_with_a_status_and_a_reason),
     ("a_status_that_needs_a_reason_is_refused_without_one", a_status_that_needs_a_reason_is_refused_without_one),
     ("a_new_status_drops_the_old_reason", a_new_status_drops_the_old_reason),
+    ("a_name_that_does_not_fit_a_line_is_saved_with_a_warning", a_name_that_does_not_fit_a_line_is_saved_with_a_warning),
     ("the_next_step_stays_until_the_task_is_done", the_next_step_stays_until_the_task_is_done),
     ("parallel_writers_never_share_an_id_or_lose_a_task", parallel_writers_never_share_an_id_or_lose_a_task),
     ("a_sketch_keeps_its_old_version_and_a_status_change_keeps_the_sketch", a_sketch_keeps_its_old_version_and_a_status_change_keeps_the_sketch),
@@ -177,6 +178,22 @@ fn a_status_that_needs_a_reason_is_refused_without_one() {
     desk.refused(&["task", "add", "two\nlines"], "one line");
     desk.refused(&["task", "add", "Two", "--status", "waiting"], "--waits");
     assert_eq!(desk.task(1)["status"], json!("todo"));
+}
+
+fn a_name_that_does_not_fit_a_line_is_saved_with_a_warning() {
+    let desk = Desk::new();
+    let (fits, long) = ("é".repeat(45), "é".repeat(46));
+    let warned = |args: &[&str]| {
+        let done = run(&mut desk.command(args));
+        assert_eq!(done.code, EXIT_OK, "{args:?}: {done:?}");
+        assert_eq!(done.json(), json!({"work": "build-with-ai", "task": 1}), "{args:?}: {done:?}");
+        done.stderr.contains("has 46 characters")
+    };
+    assert!(warned(&["task", "add", &long]));
+    assert!(!warned(&["task", "set", "1", "--status", "doing"]), "a change that leaves the name");
+    assert!(!warned(&["task", "set", "1", "--name", &fits]));
+    assert!(warned(&["task", "set", "1", "--name", &long]));
+    assert_eq!(desk.task(1)["name"], json!(long));
 }
 
 fn a_new_status_drops_the_old_reason() {

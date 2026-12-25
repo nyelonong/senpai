@@ -12,13 +12,15 @@
 //! - `gh`: answers `gh pr view N --json ...` with the file at `FAKE_GH_JSON`,
 //!   read on every call so a test can change it; exits 1 when the file is
 //!   missing, as a logged-out or offline `gh` would fail.
+//! - `tailscale`: `serve --bg --https=PORT TARGET` and `serve --https=PORT off`
+//!   change only that page in `serve.json` of the current directory.
 
 #![allow(dead_code)]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::support::{script, shell_quote, Value};
+use crate::support::{json, read, script, shell_quote, write, Value};
 
 pub const ROLE_FLAG: &str = "--senpai-fake=";
 
@@ -46,6 +48,7 @@ pub fn run(role: &str, argv: &[String]) -> i32 {
         "rex" => rex(&argv[1..]),
         "tern" => tern(&argv[1..]),
         "gh" => gh(&argv[1..]),
+        "tailscale" => tailscale(&argv[1..]),
         other => {
             eprintln!("unknown fake role {other}");
             2
@@ -186,4 +189,34 @@ fn gh(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn tailscale(args: &[String]) -> i32 {
+    let file = Path::new("serve.json");
+    let mut shared: Value = serde_json::from_str(&read(file)).unwrap();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (port, target) = match args[..] {
+        ["serve", "--bg", port, target] => (port, Some(target)),
+        ["serve", port, "off"] => (port, None),
+        _ => return 2,
+    };
+    let port = port.strip_prefix("--https=").unwrap();
+    let site = format!("{}:{port}", crate::phone::HOST);
+    if let Some(target) = target {
+        shared["TCP"][port] = json!({"HTTPS": true});
+        shared["Web"][&site]["Handlers"]["/"] = json!({"Proxy": target});
+    } else {
+        for (part, key) in [("TCP", port), ("Web", &site)] {
+            let Some(entries) = shared[part].as_object_mut().filter(|entries| entries.contains_key(key)) else {
+                eprintln!("error: failed to remove web serve: handler does not exist");
+                return 1;
+            };
+            entries.remove(key);
+            if entries.is_empty() {
+                shared.as_object_mut().unwrap().remove(part);
+            }
+        }
+    }
+    write(file, &shared.to_string());
+    0
 }

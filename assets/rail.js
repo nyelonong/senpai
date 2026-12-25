@@ -82,6 +82,16 @@ function jumpHits(data, words, inSketches = [], hasDocuments = false) {
   return [...named, ...inText.map(hit => ({...hit, sub: hit.sub + " · in the text"}))].slice(0, 8);
 }
 
+const NAME_CHARS = 45;
+const headOf = name => name.length > NAME_CHARS ? name.match(/^(.{4,60}?)(?:: | \()/)?.[1] : undefined;
+
+function shortName(name, names) {
+  const head = headOf(name);
+  const hasTwoWords = Boolean(head?.includes(" "));
+  const isSharedHead = () => names.filter(other => other === head || headOf(other) === head).length > 1;
+  return hasTwoWords && !isSharedHead() ? head : name;
+}
+
 // Storage belongs to one address with its port; a cookie goes to every port.
 function keyHeader() {
   try {
@@ -148,4 +158,4 @@ function showRail(data, base, route) {
     ...(parked.length ? [heading("Parked")] : []), ...parked.map(workLink));
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = {pageRoute, forYou, jumpHits};
+if (typeof module !== "undefined" && module.exports) module.exports = {pageRoute, forYou, jumpHits, shortName};
