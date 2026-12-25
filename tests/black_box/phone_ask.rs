@@ -362,6 +362,6 @@ fn a_new_phone_needs_a_name_of_its_own() {
         assert_eq!(answer.status, status, "{name}: {}", answer.text());
         assert!(shop.is_out(&asker));
     }
-    assert_eq!(shop.allow(&asker, "Kasir 2").status, 204);
-    assert_eq!(shop.names(), ["till", "Kasir 2"]);
+    assert_eq!(shop.allow(&asker, "Till 2").status, 204);
+    assert_eq!(shop.names(), ["till", "Till 2"]);
 }
