@@ -5,14 +5,17 @@ No sequence of events ends in "approved" and then in a commit, unless the person
 `approval.qnt` is a model of this rule in [Quint](https://quint-lang.org). A checker goes through every
 order of events that fits in the bounds below.
 
-**The code of today breaks the rule.** 15 trials on a real senpai show gaps. Eight of them end in a
-commit that nobody approved: 1 to 6, 14 and 15. Number 12 ends in an approval that nobody gave. The
-other six break a weaker promise, such as one commit for one approval. Many need another program that
-writes at an exact moment. Gaps 4 and 14 do not: a Git filter or a `git merge` at any time after the
-approval is enough.
+**The old code broke the rule.** "The old code" is senpai at commit 6e77fad. 15 trials on a real build
+of it showed gaps. Eight of them ended in a commit that nobody approved: 1 to 6, 14 and 15. Number 12
+ended in an approval that nobody gave. The other six broke a weaker promise, such as one commit for one
+approval. Many needed another program that writes at an exact moment. Gaps 4 and 14 did not: a Git
+filter or a `git merge` at any time after the approval was enough.
+
+**The code closes all 15 now.** `gaps.sh` shows it on a real build, and `tests/black_box/promise.rs` has a
+test for each one.
 
 **With seven fixes, the model keeps the rule**, for any number of steps with 2 reviews and 2 commits.
-The fixes are not in the code yet.
+The code does the same in another way, see [What the code does](#what-the-code-does).
 
 This is a proof about the model, not about the code. The browser, Git, the file system and the Rust
 code itself are not proven.
@@ -22,7 +25,7 @@ proofs/check.sh                     # the model, 18 minutes, 4 threads
 proofs/check.sh --long              # also the second checker for all properties, 17 minutes more
 proofs/check.sh gap                 # only the runs with this word in the name
 cargo build --profile fast
-proofs/gaps.sh target/fast/senpai   # the real program, 15 seconds; exit 1 while a gap is open
+proofs/gaps.sh target/fast/senpai   # the real program, 15 seconds; exit 1 when a gap is open
 ```
 
 `check.sh` needs Node, Python 3, and Java or Nix. quint puts the checkers into `~/.quint`, about 200 MB.
@@ -34,8 +37,8 @@ inbox. It needs `curl` and `python3`, and it ran on macOS only.
 ## Read the model
 
 1. The properties are at the top of `approval.qnt`, after the switches.
-2. The steps follow in the order of the code: R1 to R10 for a review, C1 to C8 for a commit. Each one
-   names its function in `src/`.
+2. The steps follow in the order of the old code: R1 to R10 for a review, C1 to C8 for a commit. Each one
+   names its function in `src/` at commit 6e77fad.
 3. The last part holds what can go wrong: edits, other commits, kills, errors.
 
 | | Property | Name in the model |
@@ -54,9 +57,9 @@ errors and time limits have no limit.
 
 | Code | What may happen | Bounds | States | Result |
 | --- | --- | --- | --- | --- |
-| today | anything | 1 or 2 changes | stops at the first case | A, B, C, E and F each break |
-| today | the assumption below | 1 change, 2 reviews, 2 commits | 692,439 | A, B, C, E and F hold |
-| today | the assumption below | 3 changes, 1 review, 1 commit | 136,672 | A, B, C, E and F hold |
+| old | anything | 1 or 2 changes | stops at the first case | A, B, C, E and F each break |
+| old | the assumption below | 1 change, 2 reviews, 2 commits | 692,439 | A, B, C, E and F hold |
+| old | the assumption below | 3 changes, 1 review, 1 commit | 136,672 | A, B, C, E and F hold |
 | fixed | anything | 1 change, 2 reviews, 2 commits | 7,221,114 | A, B, C, E and F hold |
 | fixed | anything | 3 changes, 1 review, 1 commit | 463,066 | A, B, C, E and F hold |
 | both | nothing fails | no change, 1 review, 1 commit | 39 | D holds |
@@ -67,14 +70,14 @@ Two checkers looked at it:
 | --- | --- | --- |
 | TLC | Every order of events within the bounds, and the runs with one guard or fix less | the table above, and the two lists below |
 | Apalache | A proof by induction for A and C of the fixed code, in `unbounded.qnt` | both hold |
-| Apalache | A, B, C, E and F again with 1 change, 1 review and 1 commit, for at most 18 steps. That is one whole review and commit without project checks | hold for the fixed code, and for the code of today under the assumption |
+| Apalache | A, B, C, E and F again with 1 change, 1 review and 1 commit, for at most 18 steps. That is one whole review and commit without project checks | hold for the fixed code, and for the old code under the assumption |
 
 The proof by induction has **no bound on the number of steps**. It still has bounds on the rest: 2
 reviews, 2 runs of `senpai commit`, 4 different contents and a million changes. It fails, as it
 should, without `page`, `tree`, `exactCommit` or `reviewId`. B, D, E and F have no such proof, only
 the bounds of the table. With one commit, B cannot fail, so for B only the rows with 2 commits count.
 
-### The assumption for the code of today
+### The assumption for the old code
 
 Nobody else acts in two windows, and senpai is not killed and has no error in the second one:
 
@@ -84,9 +87,9 @@ Nobody else acts in two windows, and senpai is not killed and has no error in th
 It also leaves out Git filters, hooks that change the index, an open merge, a half-written ledger line
 and a service that mixes up two reviews. The gaps below are what happens without this assumption.
 
-## Gaps in senpai today
+## The gaps of the old code
 
-The numbers are those of `gaps.sh`. "Moment" means that another program must write at an exact time.
+All of them are closed now. The numbers are those of `gaps.sh`. "Moment" means that another program must write at an exact time.
 
 | # | What happens | Needs | Breaks | Fix |
 | --- | --- | --- | --- | --- |
@@ -106,37 +109,56 @@ The numbers are those of `gaps.sh`. "Moment" means that another program must wri
 | 14 | A merge that starts after the approval gets into the commit as a second parent, and senpai reports success | a `git merge` in between | A, F | `exactCommit` |
 | 15 | The index changes between the last hash in C4 and the tree of C5. senpai commits it and reports success | moment | A, F | `tree` |
 
-The gate as a pre-commit hook makes gap 6 smaller and does not close it: Git reads the index again
-after its hooks, so a later hook can still change what is committed. It also allows any tree while a
+The gate as a pre-commit hook made gap 6 smaller and did not close it: Git reads the index again
+after its hooks, so a later hook can still change what is committed. It still allows any tree while a
 cherry-pick or revert is open.
 
-Two more came from reading the code. They have no trial and no place in the model:
+Two more came from reading the old code. They have no trial and no place in the model:
 
-- the terminal UI does not show a new file mode, so a person approves it unseen there;
-- the hash of a file does not see that the commit of a submodule changed.
+- another reviewer than the page may not show a new file mode, so a person can approve it unseen there;
+- the hash of a file did not see that the commit of a submodule changed. The tree in the approval sees it now.
 
-## What each fix must do
+## What each fix does in the model
 
-The results hold for these exact conditions. A weaker version needs its own check.
+The results hold for these exact conditions. A different version needs its own check.
 
 | Fix | Condition |
 | --- | --- |
 | `page` | The person sees the same content that the client took a fingerprint of. The diff, the text view and the Markdown view come from the same bytes, or the reviewer hashes what it sends and refuses a difference. For a document, `text_fingerprint` of the shown bytes is enough. Pass the fingerprint of the client in a variable |
-| `tree` | After C5 wrote the tree, its patch of each approved file equals the approved `patch_hash`, with the mode. The check reads the tree, not the files. A new file has a patch made from raw bytes today, so with LFS or `autocrlf` the page and the snapshot must first use what Git would store |
+| `tree` | After C5 wrote the tree, its patch of each approved file equals the approved `patch_hash`, with the mode. The check reads the tree, not the files. A new file had a patch made from raw bytes in the old code, so with LFS or `autocrlf` the page and the snapshot must first use what Git would store |
 | `exactCommit` | The commit has the tree of C5 and exactly one parent, the approved `HEAD`. `HEAD` moves only if it still is that commit, in one step: `git commit-tree TREE -p BASE`, then `git update-ref HEAD NEW BASE`. The first commit has no `-p`, and its old value is all zeros. An open merge is refused, and so is a tree without a change |
 | `reportParent` | C7 reads the tree and the parents of the commit that C6 made, by its id, and not of `HEAD`. Needed only while `git commit` stays |
 | `newLine` | Each entry is written as a new line, the entry and a new line, in one write. Empty lines are skipped already |
-| `consumeFirst` | One lock for everybody who writes to the ledger: R1, R10, errors, `revoke`, `consume` and `commit`. Under the lock, `commit` reads the newest entry again, writes `consumed` and then commits. It refuses when that entry does not approve the same content, or comes from another review than the one in C2. The ledger names no review today, so an entry needs a new field for this. It keeps the lock until its Git has ended, also when senpai is killed. It puts the approval back only when `HEAD` surely did not move. A `revoke` that waited for the lock then says that the approval was already used |
+| `consumeFirst` | One lock for everybody who writes to the ledger: R1, R10, errors, `revoke`, `consume` and `commit`. Under the lock, `commit` reads the newest entry again, writes `consumed` and then commits. It refuses when that entry does not approve the same content, or comes from another review than the one in C2. The ledger names no review, so an entry needs a new field for this. It keeps the lock until its Git has ended, also when senpai is killed. It puts the approval back only when `HEAD` surely did not move. A `revoke` that waited for the lock then says that the approval was already used |
 | `reviewId` | `submit_review` refuses a result that names another review |
 
 `exactCommit` is a decision about the product: `commit-tree` runs no commit hook and ignores
 `commit.gpgSign`. Without it, but with the other six and `git commit`, B, C, E and F still hold
 (9,931,974 states, with 1 change, 2 reviews and 2 commits). Then a wrong commit can exist, and senpai says so.
 
+## What the code does
+
+The code keeps `git commit`, so the hooks and the signing of the person still run, and it does not
+take the weaker version of the model either. Git calls its `reference-transaction` hook when the
+commit exists and the branch is locked, but has not moved. senpai is that hook for its own commit. There
+it reads the tree and the parents of the commit and the newest ledger entry, writes `consumed`, and lets the
+branch move, or refuses. See `src/commit_hook.rs`, and `src/rule.rs` for the rule itself.
+
+| Fix | The same as in the model | Different |
+| --- | --- | --- |
+| `page` | The page is built from the tree that the fingerprint names, and sends that fingerprint back | A custom reviewer may leave it out. Then only the check of the files before and after the review is left, as in the old code |
+| `tree` | The tree of the index must be the approved tree | The approval holds the id of the tree, so no patch is compared |
+| `exactCommit` | The branch moves only for a commit with the approved tree and parents, and only from the commit that it was on | An open merge is allowed when it was open at the review with the same parents. The page does not show it |
+| `newLine` | A new entry never joins a half-written one | |
+| `consumeFirst` | One lock for each write, and `consumed` is there before the branch moves | The lock ends before Git does. A new approval of the same content counts for a commit that already runs. An approval stays used when Git fails in that last step |
+| `reviewId` | The client refuses the result of another review | |
+
+No checker looked at these differences. The tests and `gaps.sh` cover them, and the model does not.
+
 ## Take one guard away
 
 `check.sh` takes one guard away and expects a counterexample. It starts from the fixed code. Where a
-fix would hide the guard, it starts without that fix or from the code of today.
+fix would hide the guard, it starts without that fix or from the old code.
 
 | Guard | Step | What breaks without it |
 | --- | --- | --- |

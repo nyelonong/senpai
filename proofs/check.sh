@@ -99,15 +99,15 @@ prove() {
   cd "$HERE" || exit 2
 }
 
-echo "== The code of today"
+echo "== The old code"
 for property in onlyApproved endedStaysEnded neverSilent; do
-  run fails "today, anything happens: $property" $property "" "" "$ANY" false 2 "A B" 1 11
+  run fails "old code, anything happens: $property" $property "" "" "$ANY" false 2 "A B" 1 11
 done
-run fails "today, anything happens: onlyOnce" onlyOnce "" "" "$ANY" false 1 "A" 1 11,12
-run fails "today, anything happens: noFalseApproval" noFalseApproval "" "" "$ANY" false 1 "A" 1,2 11
-run holds "today, under the assumption" "$SAFE" "" "" "$WORLD" true 1 "A B" 1,2 11,12
-run holds "today, under the assumption, more changes" "$SAFE" "" "" "$WORLD" true 3 "A B A+x" 1 11
-run holds "today, nothing fails: a commit follows" commitFollows "" "" "" false 0 "A" 1 11
+run fails "old code, anything happens: onlyOnce" onlyOnce "" "" "$ANY" false 1 "A" 1 11,12
+run fails "old code, anything happens: noFalseApproval" noFalseApproval "" "" "$ANY" false 1 "A" 1,2 11
+run holds "old code, under the assumption" "$SAFE" "" "" "$WORLD" true 1 "A B" 1,2 11,12
+run holds "old code, under the assumption, more changes" "$SAFE" "" "" "$WORLD" true 3 "A B A+x" 1 11
+run holds "old code, nothing fails: a commit follows" commitFollows "" "" "" false 0 "A" 1 11
 
 echo "== The code with the fixes"
 run holds "fixed, anything happens" "$SAFE" "$ALL" "" "$ANY" false 1 "A B" 1,2 11,12
@@ -137,7 +137,7 @@ run fails "gap 14, without exactCommit, an open merge" onlyApproved "$(without e
 run fails "gap 15, without tree, the index" onlyApproved "$(without tree)" "" "index" false 1 "A B" 1 11
 run fails "a hook that changes the index" onlyApproved "$(without exactCommit)" "" "hook" false 0 "A B" 1 11
 
-echo "== Remove one guard that exists today"
+echo "== Remove one guard of the old code"
 run fails "R1 endOldApproval" endedStaysEnded "$ALL" "endOldApproval" "" false 0 "A" 1,2 11
 run fails "R4 token" noFalseApproval "$ALL" "token" "serviceStops" false 0 "A" 1,2 11
 run fails "R5 phoneAccess" noFalseApproval "$ALL" "phoneAccess" "removePhone" false 1 "A" 1 11
@@ -156,7 +156,7 @@ run fails "C8 consume" onlyOnce "" "consume" "undo" true 1 "A" 1 11,12
 
 if [ -n "$long" ]; then
   echo "== The second checker"
-  APALACHE=1 run holds "second engine, today, under the assumption" "$SAFE" "" "" "$WORLD" true 1 "A B" 1 11
+  APALACHE=1 run holds "second engine, old code, under the assumption" "$SAFE" "" "" "$WORLD" true 1 "A B" 1 11
   APALACHE=1 run holds "second engine, fixed, anything happens" "$SAFE" "$ALL" "" "$ANY" false 1 "A B" 1 11
 fi
 

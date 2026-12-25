@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shows on a real senpai where the approval rule has a gap.
+# Shows on a real senpai if one of the 15 gaps of the old code (6e77fad) is open.
 # usage: proofs/gaps.sh path/to/senpai
 # Exit 1 while at least one gap is open, 0 when all are closed.
 set -u
@@ -23,6 +23,8 @@ mkdir -p "$HOME" "$ROOT/bin"
 cat > "$ROOT/bin/git" <<'WRAPPER'
 #!/bin/bash
 sub=${3:-}
+# senpai gives its hooks to `git commit` by the environment, and another program does not have them.
+other() { env -u GIT_CONFIG_COUNT -u SENPAI_COMMIT_PLAN WHEN= PATH="${PATH#*:}" bash "$1" >> "$ROOT/log" 2>&1; }
 if [ -n "${WHEN:-}" ] && [ ! -e "$ROOT/fired" ]; then
   case "$WHEN" in
     page) ps -o args= -p $PPID | grep -q html-review && hit=1 ;;
@@ -32,10 +34,10 @@ if [ -n "${WHEN:-}" ] && [ ! -e "$ROOT/fired" ]; then
 fi
 if [ -n "${hit:-}" ]; then
   : > "$ROOT/fired"
-  [ -e "$ROOT/before" ] && WHEN= PATH="${PATH#*:}" bash "$ROOT/before" >> "$ROOT/log" 2>&1
+  [ -e "$ROOT/before" ] && other "$ROOT/before"
 fi
 "$REAL_GIT" "$@"; code=$?
-[ -n "${hit:-}" ] && [ -e "$ROOT/after" ] && WHEN= PATH="${PATH#*:}" bash "$ROOT/after" >> "$ROOT/log" 2>&1
+[ -n "${hit:-}" ] && [ -e "$ROOT/after" ] && other "$ROOT/after"
 [ -n "${hit:-}" ] && [ -n "${FAIL:-}" ] && exit 1
 exit $code
 WRAPPER

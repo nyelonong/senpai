@@ -5,8 +5,8 @@
 /// true, `any { }` picks one line, and `nondet x = oneOf(S)` picks any x of S.
 /// The checker tries each choice in each order.
 ///
-/// The model is the code of today plus switches. FIXES names the fixes that are
-/// on, and none of them is in the code yet. REMOVED names guards of today that
+/// The model is the old code, commit 6e77fad, plus switches. FIXES names the fixes that
+/// are on. The steps name the functions of the old code. REMOVED names its guards that
 /// are taken out, to see what they protect.
 module approval {
   const FIXES: Set[str]
@@ -65,8 +65,8 @@ module approval {
     id: int, tree: Tree, parent: int, isMerge: bool,
     command: int, review: int, usedEnded: bool,
   }
-  /// The ledger of today does not name the review. The model does, so that the
-  /// properties can follow an approval. No step of today decides with it.
+  /// The ledger does not name the review. The model does, so that the
+  /// properties can follow an approval. No step of the old code decides with it.
   type Entry = { state: str, content: Content, review: int }
   type Review = {
     at: str, snapshot: Content, shown: Content,
@@ -350,7 +350,7 @@ module approval {
     }
   }
 
-  /// Fix for C8, nothing today. Take the lock, look at the ledger once more, and
+  /// Fix for C8, nothing in the old code. Take the lock, look at the ledger once more, and
   /// write "consumed" before the commit.
   action C6_consumeFirst(c) = {
     val command = s.commands.get(c)
@@ -395,7 +395,7 @@ module approval {
   }
 
   /// C7. Compare the commit with the tree of C5. A difference is an error that
-  /// names the commit. Today this reads what HEAD is now. With "reportParent" it
+  /// names the commit. The old code reads what HEAD is now. With "reportParent" it
   /// looks at the commit that C6 made, also at its parent. Prepared::commit, src/commit.rs
   action C7_compareCommit(c) = {
     val command = s.commands.get(c)
@@ -477,7 +477,7 @@ module approval {
     can("error"), not(Set("new", "ended").contains(s.reviews.get(r).at)), mayAct(r), failReview(r),
   }
 
-  /// An error after the commit skips C8, and today the approval stays.
+  /// An error after the commit skips C8, and in the old code the approval stays.
   /// Prepared::commit and command_commit, src/commit.rs
   action commandFails(c) = {
     val command = s.commands.get(c)
