@@ -560,8 +560,8 @@ of a small screen:
   [takes your answer](#wait-for-the-answer-to-a-task) there.
 - The agents that run are one folded row below the list. An agent that needs you stays at the top.
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
-- **Documents** lists [your Markdown files](#documents), when the config names their folders. On a
-  phone it opens from **Jump to**.
+- **Documents** lists [your Markdown files](#documents), from the folders that you choose there. On a
+  phone it opens from **Jump to**, once there is a folder.
 - **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
   fixed address, and only when phones are set up. On a phone, open it with **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, a task also by the words in
@@ -614,7 +614,8 @@ review with `SENPAI_INBOX=0` is never confirmed, because it ends with the decisi
 
 ### Documents
 
-The page can also show the Markdown files that you keep in folders of your own:
+The page can also show the Markdown files that you keep in folders of your own. Press **Folders**
+beside the title **Documents** to see, add and stop them, or write them in the config:
 
 ```yaml
 # ~/.config/senpai/config.yaml
@@ -623,6 +624,25 @@ folders:
   - ~/code/**/docs       # each folder `docs`, however deep it is under ~/code
 ```
 
+- **Add a folder** shows the folders in your home folder. Choose one, then **Everything inside** or, when
+  it has more than one folder `docs`, **Only `docs` folders**. You see the number of documents before you
+  add. The count stops after 5,000 documents or 4 seconds: such a list opens slowly.
+- **Stop listing** changes only the list. No file is touched, and **Undo** puts the folder back. A folder
+  of the config stays in the table on this computer, with **List again**; a phone does not show it. When another listed folder has the same
+  documents, the row names it, because the page and your phones still show them.
+- The page keeps its changes in `folders.json` in the senpai folder: the folders that you added, and
+  those of the config that you stopped. A path in your home folder starts with `~` there. The page never writes `config.yaml`, so a stopped folder is still in
+  there. When one of the two files is damaged, the page says so and lists what it can still read. A
+  damaged `folders.json` hides the folders of the config too, because senpai does not know which ones
+  you stopped. Repair it, or delete it to start again from the config.
+- Only a browser at the [fixed address](#an-address-that-stays-the-same) on this computer can look for
+  folders and change the list. A phone and an address with a token only show it.
+- The page offers no link, no name that starts with a dot, and nothing outside your home folder. The
+  config accepts them: `/`, another disk, a folder such as `~/.notes`, and a link, which then lists the
+  folder that it leads to. The home folder itself can be listed, but it is usually too large.
+- A folder inside a listed one says so, and its documents show once. A folder that is gone or cannot be
+  read stays in the table with the reason, and its documents come back when it does. The same is
+  true for a folder that you added on the page and that is a link now.
 - The list has the last changed document first. What did not change this week is in folded groups. A
   document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
   senpai never changes a document.

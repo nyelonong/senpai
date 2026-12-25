@@ -2,54 +2,60 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Error, ErrorKind, Read};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, DocumentFolder};
+use crate::config::{parse_folder, DocumentFolder};
 use crate::html::{self, Visitor};
 use crate::json::{Object, Value};
-use crate::work::{failed, Outcome};
+use crate::work::failed;
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
+mod changes;
+mod folders;
+mod picker;
 mod search;
+pub(crate) use changes::{serve_change, serve_look};
+use folders::{Folders, Listed as ListedFolder, Unread};
 pub(crate) use search::search;
 
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
+const NONE_FOUND_ALIVE: Duration = Duration::from_secs(60);
 const TITLE_BYTES: u64 = 4096;
-const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or the config does not list its folder.";
+const MAX_ASKED: usize = 100;
+const NOT_HERE: &str = "There is no document at this address. It was moved or deleted, or its folder is not in the list.";
 
 static FOUND: Mutex<Vec<(DocumentFolder, Instant, Vec<PathBuf>)>> = Mutex::new(Vec::new());
 
-fn folders() -> Outcome<Vec<DocumentFolder>> {
-    Config::folders().map_err(|e| e.message())
-}
-
-pub(crate) fn has_page() -> bool {
-    folders().map_or(true, |folders| !folders.is_empty())
+pub(crate) fn has_folders() -> bool {
+    let folders = folders::read();
+    !folders.listed.is_empty() || !folders.unread.is_empty()
 }
 
 fn is_skipped(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b".") || SKIPPED.iter().any(|skipped| name == *skipped)
 }
 
-fn home_of(folders: &[DocumentFolder], path: &Path) -> Option<PathBuf> {
+fn home_of(folders: &[ListedFolder], path: &Path) -> Option<PathBuf> {
     if is_skipped(path.file_name()?) {
         return None;
     }
-    folders.iter().find_map(|folder| {
-        let base = real_base(folder).ok()?;
-        let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
-        let below: Vec<&OsStr> = folder.below.iter().collect();
-        let is_clear = |dirs: &[&OsStr]| !dirs.iter().any(|name| is_skipped(name));
-        let above = (0..=dirs.len().checked_sub(below.len())?)
-            .find(|&at| dirs[at..].starts_with(&below) && is_clear(&dirs[..at]) && is_clear(&dirs[at + below.len()..]))?;
-        Some(dirs[..above].iter().fold(base, |home, name| home.join(name)))
-    })
+    folders.iter().filter(|listed| listed.refuse_way_out_of_home().is_ok()).find_map(|listed| home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path))
+}
+
+fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
+    let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
+    let below: Vec<&OsStr> = below.iter().collect();
+    let is_clear = |dirs: &[&OsStr]| !dirs.iter().any(|name| is_skipped(name));
+    let above = (0..=dirs.len().checked_sub(below.len())?)
+        .find(|&at| dirs[at..].starts_with(&below) && is_clear(&dirs[..at]) && is_clear(&dirs[at + below.len()..]))?;
+    Some(dirs[..above].iter().fold(base, |home, name| home.join(name)))
 }
 
 #[cfg(target_os = "macos")]
@@ -96,13 +102,13 @@ fn open_real(path: &Path) -> Option<(fs::File, fs::Metadata)> {
 }
 
 pub(crate) fn read(parts: &[&str], visitor: Visitor) -> Result<Object, Refusal> {
-    let folders = folders().map_err(|error| (500, error))?;
+    let folders = folders::read();
     let asked: String = parts.iter().map(|part| format!("/{}", html::percent_decode(part))).collect();
     let found = fs::canonicalize(asked).ok().filter(|path| path.to_str().is_some_and(is_markdown)).and_then(|path| {
-        let home = home_of(&folders, &path)?;
+        let home = home_of(&folders.listed, &path)?;
         Some((open_real(&path)?.0, home, path))
     });
-    let (file, home, path) = found.ok_or((404, NOT_HERE.to_string()))?;
+    let (file, home, path) = found.ok_or_else(|| folders.unread.first().map_or((404, NOT_HERE.to_string()), |unread| (500, unread.text())))?;
     let name = path.strip_prefix(&home).unwrap_or(&path).to_string_lossy();
     Ok(read_text(file, &path, visitor)?.with("folder", last_names(&home, 1)).with("name", &*name))
 }
@@ -114,14 +120,21 @@ struct Seen {
     is_worktree: bool,
 }
 
-fn look_in(folder: &Path) -> std::io::Result<Seen> {
+fn is_linked_worktree(git: &Path) -> bool {
+    fs::read_to_string(git).is_ok_and(|link| link.contains("/worktrees/"))
+}
+
+fn look_in(folder: &Path, until: Option<Instant>) -> std::io::Result<Seen> {
     let mut seen = Seen::default();
     for entry in fs::read_dir(folder)?.flatten() {
+        if until.is_some_and(|until| Instant::now() > until) {
+            return Err(ErrorKind::TimedOut.into());
+        }
         let (name, Ok(kind)) = (entry.file_name(), entry.file_type()) else { continue };
         if kind.is_dir() {
             seen.folders.push(name);
         } else if kind.is_file() && name == ".git" {
-            seen.is_worktree = fs::read_to_string(entry.path()).is_ok_and(|link| link.contains("/worktrees/"));
+            seen.is_worktree = is_linked_worktree(&entry.path());
         } else if kind.is_file() && !is_skipped(&name) && name.to_str().is_some_and(is_markdown) {
             seen.documents.push(name);
         }
@@ -129,41 +142,104 @@ fn look_in(folder: &Path) -> std::io::Result<Seen> {
     Ok(seen)
 }
 
-fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> {
+fn walk(base: &Path, until: Option<Instant>, mut each: impl FnMut(&Path, &Seen) -> ControlFlow<()>) -> std::io::Result<()> {
     let mut next = vec![base.to_path_buf()];
     while let Some(folder) = next.pop() {
-        let seen = match look_in(&folder) {
-            Err(error) if folder == base => return Err(error),
+        let seen = match look_in(&folder, until) {
+            Err(error) if folder == base || error.kind() == ErrorKind::TimedOut => return Err(error),
             Err(_) => continue,
             Ok(seen) if seen.is_worktree && folder != base => continue,
             Ok(seen) => seen,
         };
-        each(&folder, &seen);
+        if each(&folder, &seen).is_break() {
+            break;
+        }
         next.extend(seen.folders.iter().filter(|name| !is_skipped(name)).map(|name| folder.join(name)));
     }
     Ok(())
 }
 
-fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
-    let base = real_base(folder).map_err(|e| failed("read", &folder.base, &e))?;
-    let Some(first) = folder.below.iter().next() else { return Ok(vec![base]) };
-    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
-    if let Some((_, _, homes)) = found.iter().find(|(known, _, _)| known == folder) {
+struct Problem {
+    short: String,
+    text: String,
+}
+
+impl Problem {
+    fn new(path: &Path, error: &Error) -> Self {
+        let short = match error.kind() {
+            ErrorKind::NotFound => "Not found",
+            ErrorKind::PermissionDenied => "No permission to read it",
+            ErrorKind::NotADirectory => "Not a folder",
+            _ => "Cannot be read",
+        };
+        Self { short: short.into(), text: failed("read", path, error) }
+    }
+
+    fn none_inside(folder: &DocumentFolder) -> Self {
+        let short = format!("No {} folder inside", folder.below.display());
+        let text = format!("there is no {} folder in {}; linked worktrees of Git are left out", folder.below.display(), folder.base.display());
+        Self { short, text }
+    }
+}
+
+fn is_home_of(below: &Path, home: &Path, seen: &Seen) -> bool {
+    let is_real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| real == path);
+    below.iter().next().is_some_and(|first| seen.folders.iter().any(|name| name == first)) && is_real(&home.join(below))
+}
+
+struct Place {
+    home: PathBuf,
+    top: PathBuf,
+    is_in_another: bool,
+}
+
+impl Place {
+    fn documents(&self, until: Option<Instant>) -> (Vec<PathBuf>, Option<Error>) {
+        let mut documents = Vec::new();
+        let walked = walk(&self.top, until, |folder, seen| {
+            documents.extend(seen.documents.iter().map(|name| folder.join(name)));
+            ControlFlow::Continue(())
+        });
+        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && self.home != self.top;
+        (documents, walked.err().filter(|error| !is_forgotten(error)))
+    }
+}
+
+fn places_in(homes: Vec<PathBuf>, below: &Path) -> Vec<Place> {
+    let mut places: Vec<Place> = homes.into_iter().map(|home| Place { top: home.iter().chain(below).collect(), home, is_in_another: false }).collect();
+    places.sort_by(|a, b| a.top.cmp(&b.top));
+    let mut outer = 0;
+    for at in 1..places.len() {
+        places[at].is_in_another = places[at].top.starts_with(&places[outer].top);
+        if !places[at].is_in_another {
+            outer = at;
+        }
+    }
+    places
+}
+
+fn homes_of(folder: &DocumentFolder, until: Option<Instant>) -> std::io::Result<Vec<PathBuf>> {
+    let base = real_base(folder)?;
+    if folder.is_whole() {
+        return Ok(vec![base]);
+    }
+    let found = || {
+        let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        found.retain(|(_, at, homes)| at.elapsed() < if homes.is_empty() { NONE_FOUND_ALIVE } else { FOUND_ALIVE });
+        found
+    };
+    if let Some((_, _, homes)) = found().iter().find(|(known, _, _)| known == folder) {
         return Ok(homes.clone());
     }
     let mut homes = Vec::new();
-    let is_real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| real == path);
-    let searched = walk(&base, |home, seen| {
-        if seen.folders.iter().any(|name| name == first) && is_real(&home.join(&folder.below)) {
+    walk(&base, until, |home, seen| {
+        if is_home_of(&folder.below, home, seen) {
             homes.push(home.to_path_buf());
         }
-    });
-    searched.map_err(|e| failed("read", &base, &e))?;
-    if homes.is_empty() {
-        return Err(format!("no folder matches {}/**/{}; linked worktrees of Git are left out", folder.base.display(), folder.below.display()));
-    }
-    homes.sort();
+        ControlFlow::Continue(())
+    })?;
+    let mut found = found();
+    found.retain(|(known, _, _)| known != folder);
     found.push((folder.clone(), Instant::now(), homes.clone()));
     Ok(homes)
 }
@@ -208,37 +284,157 @@ fn last_names(path: &Path, count: usize) -> String {
 struct Listed {
     path: PathBuf,
     home: PathBuf,
+    source: usize,
+}
+
+struct Source {
+    listed: ListedFolder,
+    documents: usize,
+    places: usize,
+    problem: Option<Problem>,
+}
+
+impl Source {
+    fn into_value(self, inside: Option<String>) -> Value {
+        let Self { listed: ListedFolder { folder, is_from_config }, documents, places, problem } = self;
+        Value::Object(
+            Object::new()
+                .with("folder", folder.to_text())
+                .with("path", from_home(&folder.base))
+                .with("only", only_text(&folder))
+                .with("from", from_text(is_from_config))
+                .with("documents", documents)
+                .with("places", places)
+                .with("inside", inside)
+                .with("problem", problem.map(|problem| problem.short)),
+        )
+    }
+}
+
+fn only_text(folder: &DocumentFolder) -> Option<String> {
+    (!folder.is_whole()).then(|| folder.below.to_string_lossy().into_owned())
+}
+
+fn from_text(is_from_config: bool) -> &'static str {
+    if is_from_config { "config" } else { "page" }
+}
+
+fn from_home(path: &Path) -> String {
+    match folders::home_folder().and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(below) if below.as_os_str().is_empty() => "~".into(),
+        Some(below) => format!("~/{}", below.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn covers(base: &Path, folder: &Path) -> bool {
+    let Ok(below) = folder.strip_prefix(base) else { return false };
+    if below.iter().any(is_skipped) || !fs::canonicalize(base).is_ok_and(|base| fs::canonicalize(folder).is_ok_and(|real| real == base.join(below))) {
+        return false;
+    }
+    !folder.ancestors().take(below.iter().count()).any(|dir| is_linked_worktree(&dir.join(".git")))
+}
+
+fn covers_all_of(base: &Path, folder: &DocumentFolder, until: Option<Instant>) -> bool {
+    if !covers(base, &folder.base) || folder.below.iter().any(is_skipped) {
+        return false;
+    }
+    match (real_base(folder), homes_of(folder, until)) {
+        (Ok(inner), Ok(homes)) => homes.iter().all(|home| covers(&inner, &home.join(&folder.below))),
+        (_, Err(error)) => error.kind() != ErrorKind::TimedOut,
+        (Err(_), _) => true,
+    }
 }
 
 struct Found {
     files: Vec<Listed>,
-    problems: Vec<Value>,
+    sources: Vec<Source>,
+    stopped: Vec<DocumentFolder>,
+    unread: Vec<Unread>,
 }
 
-fn find() -> Result<Found, Refusal> {
-    let folders = folders().map_err(|error| (500, error))?;
-    if folders.is_empty() {
-        return Err((404, "The config lists no `folders` with documents.".into()));
+impl Found {
+    fn problems(&self) -> Vec<Value> {
+        let of_sources = self.sources.iter().filter_map(|source| Some(source.problem.as_ref()?.text.clone()));
+        self.unread.iter().map(Unread::text).chain(of_sources).map(Value::from).collect()
     }
-    let (mut all, mut problems, mut known) = (Vec::new(), Vec::new(), HashSet::new());
-    for folder in &folders {
-        let homes = homes_of(folder).unwrap_or_else(|problem| {
-            problems.push(Value::from(problem));
-            Vec::new()
+
+    fn cover_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
+        let readable = self.sources.iter().filter(|source| source.problem.is_none()).map(|source| &source.listed.folder);
+        readable.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers_all_of(&outer.base, folder, None))
+    }
+
+    fn part_of(&self, folder: &DocumentFolder) -> Option<&DocumentFolder> {
+        let base = real_base(folder).ok()?;
+        let file = self.files.iter().find(|file| home_in(base.clone(), &folder.below, &file.path).is_some())?;
+        Some(&self.sources[file.source].listed.folder)
+    }
+
+    fn stopped_value(&self, folder: &DocumentFolder, is_from_config: bool) -> Value {
+        let cover = self.cover_of(folder);
+        let still = cover.or_else(|| self.part_of(folder)).map(|outer| Object::new().with("path", from_home(&outer.base)).with("only", only_text(outer)).with("isAll", cover.is_some()));
+        let is_gone = fs::metadata(&folder.base).is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        Value::Object(
+            Object::new()
+                .with("folder", folder.to_text())
+                .with("path", from_home(&folder.base))
+                .with("only", only_text(folder))
+                .with("from", from_text(is_from_config))
+                .with("isGone", is_gone)
+                .with("still", still),
+        )
+    }
+
+    fn stopped_values(&self, asked: &[DocumentFolder]) -> Vec<Value> {
+        let is_replaced = |folder: &DocumentFolder| !asked.contains(folder) && self.cover_of(folder).is_some_and(|outer| outer.base == folder.base);
+        let is_listed = |folder: &DocumentFolder| self.sources.iter().any(|source| source.listed.folder == *folder);
+        let of_config = self.stopped.iter().filter(|folder| !is_replaced(folder)).map(|folder| self.stopped_value(folder, true));
+        let is_of_page = |folder: &DocumentFolder| !self.stopped.contains(folder) && !is_listed(folder) && folders::refuse_way_out_of_home(&folder.base).is_ok();
+        let of_page = asked.iter().filter(|folder| is_of_page(folder)).map(|folder| self.stopped_value(folder, false));
+        of_config.chain(of_page).collect()
+    }
+
+    fn sources_value(self) -> Vec<Value> {
+        let covers: Vec<Option<String>> = self.sources.iter().map(|source| Some(from_home(&self.cover_of(&source.listed.folder)?.base))).collect();
+        let shown = self.sources.into_iter().zip(covers).map(|(source, outer)| {
+            let outer = outer.filter(|_| source.problem.is_none());
+            source.into_value(outer)
         });
-        for home in homes {
-            let top: PathBuf = home.iter().chain(folder.below.iter()).collect();
-            let mut paths = Vec::new();
-            let walked = walk(&top, |folder, seen| paths.extend(seen.documents.iter().map(|name| folder.join(name))));
-            let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
-            if let Some(error) = walked.err().filter(|error| !is_forgotten(error)) {
-                problems.push(Value::from(failed("read", &top, &error)));
-            }
-            paths.retain(|path| known.insert(path.clone()));
-            all.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
-        }
+        shown.collect()
     }
-    Ok(Found { files: all, problems })
+}
+
+fn read_source(at: usize, listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
+    let mut source = Source { listed, documents: 0, places: 0, problem: None };
+    if let Err(text) = source.listed.refuse_way_out_of_home() {
+        return Source { problem: Some(Problem { short: "Leads to another folder".into(), text }), ..source };
+    }
+    let folder = &source.listed.folder;
+    let homes = match homes_of(folder, None) {
+        Ok(homes) if homes.is_empty() => return Source { problem: Some(Problem::none_inside(folder)), ..source },
+        Ok(homes) => homes,
+        Err(error) => return Source { problem: Some(Problem::new(&folder.base, &error)), ..source },
+    };
+    for place in places_in(homes, &folder.below) {
+        let (mut paths, error) = place.documents(None);
+        if let Some(error) = error {
+            source.problem = Some(Problem::new(&place.top, &error));
+        }
+        if !place.is_in_another && !paths.is_empty() {
+            source.documents += paths.len();
+            source.places += 1;
+        }
+        paths.retain(|path| known.insert(path.clone()));
+        files.extend(paths.into_iter().map(|path| Listed { path, home: place.home.clone(), source: at }));
+    }
+    source
+}
+
+fn find() -> Found {
+    let Folders { listed, stopped, unread } = folders::read();
+    let (mut files, mut known) = (Vec::new(), HashSet::new());
+    let sources = listed.into_iter().enumerate().map(|(at, folder)| read_source(at, folder, &mut files, &mut known)).collect();
+    Found { files, sources, stopped, unread }
 }
 
 fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
@@ -250,8 +446,16 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
     homes.iter().map(|home| (*home, name_of(home))).collect()
 }
 
-pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
-    let Found { files, problems } = find()?;
+/// `stopped_on_page` is `None` for a visitor who may not learn which folders
+/// a person stopped.
+pub(crate) fn list(visitor: Visitor, stopped_on_page: Option<Vec<String>>) -> Object {
+    let mut found = find();
+    let stopped = stopped_on_page.map(|texts| {
+        let asked: Vec<DocumentFolder> = texts.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok()).collect();
+        found.stopped_values(&asked)
+    });
+    let problems = found.problems();
+    let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
     documents.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
     let homes: BTreeSet<&Path> = documents.iter().map(|document| document.home.as_path()).collect();
@@ -268,7 +472,11 @@ pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("problems", problems))
+    let list = Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>());
+    match stopped {
+        Some(stopped) => list.with("stopped", stopped),
+        None => list,
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +496,30 @@ mod tests {
         for name in ["link.md", "notes/a.md", "outside", "missing.md"] {
             assert!(open_real(&top.join(name)).is_none(), "{name}");
         }
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn many_places_are_compared_in_a_moment_and_a_nested_one_is_found() {
+        let homes = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let nested = places_in(homes(&["/gone/a", "/gone/a/b", "/gone/a/docs/x"]), Path::new("docs"));
+        let nested: Vec<(PathBuf, bool)> = nested.into_iter().map(|place| (place.home, place.is_in_another)).collect();
+        assert_eq!(nested, [("/gone/a/b".into(), false), ("/gone/a".into(), false), ("/gone/a/docs/x".into(), true)]);
+        let start = Instant::now();
+        let many = (0..12_000).map(|at| format!("/gone/a/long/way/down/to/the/shop/{at}").into()).collect();
+        assert_eq!(places_in(many, Path::new("docs")).iter().filter(|place| !place.is_in_another).count(), 12_000);
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_is_remembered_and_one_without_time_is_not() {
+        let top = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("senpai-homes-{}", os::uuid4_hex()));
+        fs::create_dir_all(top.join("shop")).unwrap();
+        let folder = DocumentFolder { base: top.clone(), below: "plans".into() };
+        let late = Instant::now().checked_sub(Duration::from_secs(1));
+        assert!(!covers_all_of(&top, &folder, late), "it does not know yet");
+        assert!(covers_all_of(&top, &folder, None));
+        assert!(covers_all_of(&top, &folder, late), "it knows without a new search");
         fs::remove_dir_all(top).unwrap();
     }
 
