@@ -70,6 +70,18 @@ textarea::placeholder,#jump input::placeholder{color:var(--faint)}
 #jump .all{background:none;color:var(--accent);padding:6px 12px}
 :root{--warn-bg:#fff4d6;--warn-fg:#7a5600}
 @media (prefers-color-scheme: dark){:root{--warn-bg:#3a2f12;--warn-fg:#f1cf7c}}
+#list .head.finds{position:sticky;top:-20px;z-index:1;margin:-20px -8px 0;padding:20px 20px 8px;background:var(--bg)}
+#list:has(.finds){scroll-padding-top:124px}
+.seek{display:flex;align-items:center;gap:10px;min-height:38px;margin:10px 0 8px;padding:0 4px 0 12px;border-radius:12px;background:var(--raised);color:var(--muted)}
+.seek:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+.seek .icon{width:18px;height:18px}
+.seek input{flex:1;min-width:0;padding:0;border:0;outline:0;background:none;color:var(--fg);font:15px/1.4 var(--font)}
+.seek input::placeholder{color:var(--muted);opacity:1}
+.seek button{display:grid;place-items:center;width:32px;min-height:32px;padding:0;background:none;color:var(--fg)}
+.seek button:hover{background:var(--line)}
+.status{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px}
+#list .head .status p{margin:0}
+#list .it.piece p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal}
 mark{background:var(--warn-bg);color:var(--warn-fg);border-radius:4px}
 #toast{position:fixed;z-index:9;bottom:calc(86px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:11px 18px;border-radius:20px;font-weight:600;width:max-content;max-width:90vw}
 .tabs{display:none}
@@ -256,6 +268,10 @@ iframe.file{height:calc(100dvh - 190px);min-height:300px}
   .ask .answers button{min-height:48px;border-radius:24px}
   #app .head.after{padding:0 14px}
   #jump{top:0;max-height:100dvh;margin-top:calc(8px + env(safe-area-inset-top))}
+  #list .head.finds{top:calc(-14px - env(safe-area-inset-top));margin:calc(-14px - env(safe-area-inset-top)) -6px 0;padding:calc(14px + env(safe-area-inset-top)) 18px 8px}
+  .seek{min-height:46px;border-radius:14px}
+  .seek input{font-size:16px}
+  .seek button{width:44px;min-height:44px}
   .tabs{display:flex;flex:none;border-top:1px solid var(--line-soft);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
   .shows-detail:not([data-place=running],[data-place=phones]) .tabs{display:none}
   .tabs a{flex:1;display:grid;justify-items:center;align-content:center;gap:1px;min-height:50px;position:relative;color:var(--muted);font-size:12.5px;font-weight:600;border-radius:14px;text-decoration:none}
@@ -554,13 +570,20 @@ function documentsList() {
   if (!documents) return [el("div", "head", heading("Documents"), el("p", "", "Reading your folders…"))];
   const {list, error} = documents;
   if (error) return [el("div", "head", heading("Documents"), el("p", "red", error))];
-  const all = list.documents;
+  if (list.documents.length) {
+    finder ||= newFinder();
+    finder.show();
+    return finder.parts;
+  }
+  return [el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
+    el("p", "", list.sources.length ? "Your folders have no Markdown file yet." : list.stopped?.length ? "No folder is listed" : PHONE ? "No folder yet. Add one on your computer." : "No folder yet"),
+    ...folderNotes(list))];
+}
+
+function documentDays(all) {
   const groups = documentGroups(all, Date.now() / 1000);
   const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
   return [
-    el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
-      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : list.sources.length ? "Your folders have no Markdown file yet." : list.stopped?.length ? "No folder is listed" : PHONE ? "No folder yet. Add one on your computer." : "No folder yet"),
-      ...folderNotes(list)),
     ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
     folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),
   ];
@@ -1579,7 +1602,8 @@ const pickOf = here => here.document ? "#/" + documentAddress(here.document) : h
 function opened(here, moved) {
   if (isPicked(here) || !isWide.matches || !["you", "work", "documents"].includes(here.place)) return here;
   const rows = [...list.querySelectorAll("[data-pick]")].filter(node => isPicked(pageRoute(node.dataset.pick)));
-  const isKept = !moved && (rows.some(node => node.dataset.pick === shown.pick) || hasDraft(shown.pick));
+  const isReadDuringSearch = here.place === "documents" && finder?.isSearching() && shown.pick?.startsWith("#/documents/");
+  const isKept = !moved && (isReadDuringSearch || rows.some(node => node.dataset.pick === shown.pick) || hasDraft(shown.pick));
   const pick = isKept ? shown.pick : (rows.find(node => node.checkVisibility()) || rows[0])?.dataset.pick;
   return pick ? pageRoute(pick) : here;
 }
@@ -1693,6 +1717,7 @@ async function readDocuments(hasChanged = false) {
   wantsDocuments = false;
   documents = {at: Date.now(), list: data, error: answer.status === 200 ? "" : data.error};
   if (!documents.error) tellMenu(data);
+  if (!documents.error && hasChanged) finder?.searchAgain();
   await refresh();
   if (isFirstList && route().document) reveal(list.querySelector("[aria-current]"));
 }
@@ -1814,14 +1839,16 @@ function finish(moved, isNew = moved) {
 function draw(host, parts, isNew = false) {
   const open = new Set(isNew ? [] : [...host.querySelectorAll("details[open]")].map(node => node.dataset.key));
   const focused = isNew ? null : host.contains(document.activeElement) && document.activeElement.closest("[data-key]")?.dataset.key;
-  host.replaceChildren(...parts.filter(Boolean));
+  const next = parts.filter(Boolean);
+  // A field that leaves the page loses the cursor and a letter that is half typed.
+  if (next.length !== host.childNodes.length || next.some((node, i) => node !== host.childNodes[i])) host.replaceChildren(...next);
   for (const node of host.querySelectorAll("details")) node.open = open.has(node.dataset.key);
   const again = focused && [...host.querySelectorAll("[data-key]")].find(node => node.dataset.key === focused);
   if (again) (again.querySelector("summary") || again).focus({preventScroll: true});
 }
 
 let searched = null;
-const search = searcher(text => ask("search?q=" + encodeURIComponent(text)), (text, answer) => searched?.(text, answer));
+const search = searcher(askWords, (text, answer) => searched?.(text, answer));
 
 function openJump() {
   if (document.getElementById("jump")) return;
@@ -1856,8 +1883,7 @@ function openJump() {
       ...(docs ? [docs.title, ...docs.rows, ...docs.after] : rows.length ? [] : [el("p", "none", "Nothing has these words.")]));
   };
   searched = (text, answer) => {
-    const data = answer ? JSON.parse(answer.body) : {error: "The senpai service did not answer."};
-    result = {words: text, data};
+    result = {words: text, data: searchData(answer)};
     show();
   };
   words.addEventListener("input", () => {

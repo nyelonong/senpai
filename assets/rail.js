@@ -108,7 +108,7 @@ const readData = url => readFrom(url, {headers: keyHeader()});
 
 const ICONS = {folder: "M4 6h6l2 2h8v11H4z", you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
   documents: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5",
-  jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500",
+  jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500", clear: "M7 7l10 10M17 7L7 17",
   phones: "M8 3h8a1.500 1.500 0 011.500 1.500v15A1.500 1.500 0 0116 21H8a1.500 1.500 0 01-1.500-1.500v-15A1.500 1.500 0 018 3zM11 17.500h2"};
 
 function icon(name) {
