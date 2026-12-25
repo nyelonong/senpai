@@ -132,7 +132,7 @@ fn addresses_in(source: &str, names: &dyn Fn(&str) -> Vec<String>) -> Vec<String
     let mut addresses = Vec::new();
     for arm in source.split('[').skip(1).filter_map(|rest| rest.split(']').next()) {
         let parts: Vec<&str> = arm.split(',').map(str::trim).collect();
-        let is_address = arm.contains('"') && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || " \"|_-@.".contains(c)));
+        let is_address = arm.contains('"') && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || " \"|_-@.()".contains(c)));
         if !is_address {
             continue;
         }
@@ -153,7 +153,7 @@ fn is_open_to_all(method: &str, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let is_page = matches!(parts[..], [] | [_] | ["inbox", "work"] | ["phone", "again"]);
     let is_part_of_a_page = matches!(parts[..], ["phone", "manifest.json" | "icon.png"] | ["senpai-diagram", "mermaid.js"] | ["vendor" | "font", _] | [_, "vendor" | "font", _]);
-    let is_question = matches!(parts[..], ["phone", "code" | "challenge" | "passkey" | "unlock"]);
+    let is_question = matches!(parts[..], ["phone", "code" | "challenge" | "passkey" | "unlock" | "ask"] | ["phone", "ask", "start" | "wait" | "stop"]);
     if method == "GET" { is_page || is_part_of_a_page } else { method == "POST" && is_question }
 }
 
@@ -189,7 +189,7 @@ fn a_locked_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/task-answer", "/inbox/api/task-answer"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/phones", "/api/phones/open", "/api/phones/cancel", "/api/phones/allow", "/api/phones/refuse", "/phone/ask", "/phone/ask/start", "/phone/ask/wait", "/phone/ask/stop", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/api/search", "/api/task-answer", "/inbox/api/task-answer"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();

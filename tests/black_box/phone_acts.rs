@@ -1,7 +1,8 @@
 use std::process::Child;
 
 use p256::ecdsa::signature::Signer;
-use p256::ecdsa::{Signature, SigningKey};
+use p256::ecdsa::Signature;
+pub use p256::ecdsa::SigningKey;
 use sha2::{Digest, Sha256};
 
 use crate::phone::{NEEDS_FACE_ID, waiting_review, Phones, HOST};
@@ -80,17 +81,17 @@ pub struct FaceId {
     pub key: SigningKey,
 }
 
-fn new_key(seed: u8) -> SigningKey {
+pub fn new_key(seed: u8) -> SigningKey {
     SigningKey::from_slice(&[seed; 32]).unwrap()
 }
 
 fn new_passkey(key: &SigningKey, nonce: &str, code: &str) -> String {
-    new_passkey_from(Answer::good(), key, nonce, code)
+    new_passkey_from(Answer::good(), key, nonce, "/phone/passkey", code)
 }
 
-fn new_passkey_from(answer: Answer, key: &SigningKey, nonce: &str, code: &str) -> String {
+pub fn new_passkey_from(answer: Answer, key: &SigningKey, nonce: &str, path: &str, code: &str) -> String {
     let point = key.verifying_key().to_encoded_point(false);
-    let client = Answer { kind: "webauthn.create", ..answer }.client(nonce, "/phone/passkey", "");
+    let client = Answer { kind: "webauthn.create", ..answer }.client(nonce, path, "");
     json!({"id": "c0ffee", "key": format!("{SPKI_P256}{}", hex(point.as_bytes())), "client": hex(&client), "code": code}).to_string()
 }
 
@@ -98,7 +99,7 @@ impl FaceId {
     pub fn add(phones: &Phones, name: &str, seed: u8) -> Self {
         let (cookie, code) = phones.add_with_code(name);
         let phone = Self { cookie, key: new_key(seed) };
-        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), &code));
+        let answer = phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(Answer::from(phones), &phone.key, &phone.nonce(phones), "/phone/passkey", &code));
         assert_eq!(answer.status, 204, "{}", answer.text());
         phones.keep_unlocked(&phone);
         phone
@@ -333,7 +334,7 @@ fn face_id_works_only_from_its_own_port() {
     let phones = Phones::at_port(8443);
     let (cookie, code) = phones.add_with_code("pocket");
     let phone = FaceId { cookie, key: new_key(7) };
-    let add = |answer| phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(answer, &phone.key, &phone.nonce(&phones), &code)).status;
+    let add = |answer| phones.call(&phone.cookie, "POST", "/phone/passkey", &new_passkey_from(answer, &phone.key, &phone.nonce(&phones), "/phone/passkey", &code)).status;
     let wrong = ["", ":443", ":8444", ":08443", ":8443/"].map(|port| Answer { origin: format!("https://{HOST}{port}"), ..Answer::good() });
     for answer in &wrong {
         assert_eq!(add(answer.clone()), 403, "{}", answer.origin);

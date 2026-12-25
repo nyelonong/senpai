@@ -30,6 +30,7 @@ use crate::os;
 use crate::outcome::{self, Outcomes};
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
+use crate::phone_ask::{self, Asks};
 use crate::phone_lock::{LiveKeys, Moment};
 use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
@@ -949,6 +950,7 @@ struct Service {
     fixed: Option<FixedAddress>,
     phone_port: Option<u16>,
     visits: Arc<Visits>,
+    asks: Asks,
     build: String,
     socket: PathBuf,
     socket_id: Option<(u64, u64)>,
@@ -1260,6 +1262,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         "phone-door" | "phone-end" => {
             if op == "phone-end" {
                 service.lock().phone_code = None;
+                service.asks.close();
             }
             let door = service.phone_port.map(|port| Object::new().with("port", Value::Int(port.into())));
             let _ = reply(&mut writer, door.unwrap_or_default());
@@ -1518,6 +1521,10 @@ fn serve_phone(service: &Arc<Service>, request: tiny_http::Request) {
     let is_post = request.method() == &tiny_http::Method::Post;
     match parts[..] {
         ["phone", "code"] if is_post => return add_phone(service, request),
+        ["phone", "ask"] if is_post => return phone_ask::serve_ask(&service.asks, request),
+        ["phone", "ask", "start"] if is_post => return phone_ask::serve_start(&service.asks, request),
+        ["phone", "ask", "wait"] if is_post => return phone_ask::serve_wait(&service.asks, request, &phones),
+        ["phone", "ask", "stop"] if is_post => return phone_ask::serve_stop(&service.asks, request),
         ["phone", name @ ("manifest.json" | "icon.png")] if is_get => return phone::serve_asset(request, name),
         _ => {}
     }
@@ -1764,9 +1771,15 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
     }
     let parts = below_address(parts);
     match (request.method(), parts) {
-        (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list(request, None),
-        (tiny_http::Method::Post, ["api", "phones", "remove"]) => match read_answer(&mut request) {
-            Ok(body) => phone_page::serve_remove(request, &body),
+        (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list_with_card(request, &service.asks),
+        (tiny_http::Method::Post, ["api", "phones", action @ ("remove" | "open" | "cancel" | "allow" | "refuse")]) => match read_answer(&mut request) {
+            Ok(body) => match *action {
+                "remove" => phone_page::serve_remove(request, &body),
+                "open" => phone_ask::serve_open(&service.asks, request, service.phone_port),
+                "cancel" => phone_ask::serve_cancel(&service.asks, request),
+                "allow" => phone_ask::serve_allow(&service.asks, request, &body),
+                _ => phone_ask::serve_refuse(&service.asks, request, &body),
+            },
             Err((status, message)) => html::fail(request, status, message),
         },
         _ => serve_pages(service, request, parts, "/", Visitor::Computer),
@@ -1868,8 +1881,12 @@ fn settle_answer(service: &Service, request: tiny_http::Request, body: &[u8], vi
 }
 
 fn read_answer(request: &mut tiny_http::Request) -> std::result::Result<Vec<u8>, (u16, &'static str)> {
+    read_body(request, MAX_ANSWER_BYTES)
+}
+
+pub(crate) fn read_body(request: &mut tiny_http::Request, limit: usize) -> std::result::Result<Vec<u8>, (u16, &'static str)> {
     let size = request.body_length().ok_or((411, "an answer needs a Content-Length"))?;
-    if size > MAX_ANSWER_BYTES {
+    if size > limit {
         return Err((413, "the answer is too large"));
     }
     let mut body = Vec::with_capacity(size);
@@ -1962,6 +1979,7 @@ fn run_service(activated: bool) -> Result<()> {
         fixed,
         phone_port: phone_listener.as_ref().and_then(|listener| listener.local_addr().ok()).map(|address| address.port()),
         visits: Visits::load(&dir),
+        asks: Asks::default(),
         build: build_id(),
         socket_id: file_id(&socket),
         socket,

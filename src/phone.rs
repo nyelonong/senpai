@@ -21,7 +21,7 @@ const HTTPS_PORT: u16 = 443;
 /// only to that one name, but to each of its ports.
 const COOKIE: &str = "__Host-senpai";
 const COOKIE_SECONDS: u32 = 400 * 24 * 60 * 60;
-const USER_HEADER: &str = "Tailscale-User-Login";
+pub(crate) const USER_HEADER: &str = "Tailscale-User-Login";
 const CODE_LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LENGTH: usize = 6;
 pub(crate) const CODE_MINUTES: u64 = 5;
@@ -113,6 +113,11 @@ fn hash(key: &str) -> String {
     Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(crate) fn key_of(request: &tiny_http::Request) -> Option<String> {
+    let cookies = address::header(request, "Cookie")?;
+    cookies.split(';').find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('=')).map(hash)
+}
+
 fn list_path(home: &Path) -> PathBuf {
     home.join(LIST_FILE)
 }
@@ -181,8 +186,7 @@ impl Phones {
     }
 
     pub(crate) fn signed_in(&self, request: &tiny_http::Request) -> Option<&Phone> {
-        let cookies = address::header(request, "Cookie")?;
-        let key = hash(cookies.split(';').find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))?);
+        let key = key_of(request)?;
         self.phones.iter().find(|phone| html::constant_time_eq(&phone.key, &key))
     }
 
@@ -307,17 +311,37 @@ pub(crate) fn serve_add_page(request: tiny_http::Request, kind: AddPage) {
     html::respond_with_policy(request, 200, page.into_bytes(), "text/html; charset=utf-8", &format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
 }
 
-pub(crate) fn add(name: &str) -> Result<NewPhone> {
-    let home = inbox::home()?;
+/// The key opens nothing until a phone with its `id` is in the list.
+pub(crate) fn new_key() -> NewPhone {
     let key = os::token_urlsafe(32);
-    let id = hash(&key);
+    NewPhone { id: hash(&key), cookie: format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict") }
+}
+
+fn add_to_list(name: &str, id: &str, passkey: Option<Passkey>) -> Result<()> {
+    let home = inbox::home()?;
     change(&home, |list| {
         let mut list = list.ok_or_else(|| other("the phones were removed"))?;
         refuse_used_name(&list, name)?;
-        list.phones.push(Phone { name: name.to_string(), key: id.clone(), added: os::utc_timestamp(), passkey: None });
+        list.phones.push(Phone { name: name.to_string(), key: id.to_string(), added: os::utc_timestamp(), passkey });
         list.write(&home)
-    })?;
-    Ok(NewPhone { id, cookie: format!("{COOKIE}={key}; Max-Age={COOKIE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict") })
+    })
+}
+
+pub(crate) fn add(name: &str) -> Result<NewPhone> {
+    let new = new_key();
+    add_to_list(name, &new.id, None)?;
+    Ok(new)
+}
+
+pub(crate) fn allow(name: &str, id: &str, passkey: &Passkey) -> std::result::Result<(), (u16, String)> {
+    if !is_name(name) {
+        return Err((400, "Give the phone a name of 1 to 60 letters.".into()));
+    }
+    let list = inbox::home().and_then(|home| Phones::read(&home)).map_err(|error| (500, error.message()))?;
+    if list.is_some_and(|list| list.phones.iter().any(|phone| phone.name == name)) {
+        return Err((409, "Another phone has this name.".into()));
+    }
+    add_to_list(name, id, Some(passkey.clone())).map_err(|error| (500, error.message()))
 }
 
 pub(crate) fn add_passkey(id: &str, passkey: Passkey) -> Result<()> {

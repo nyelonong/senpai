@@ -15,6 +15,7 @@ const SHORTEST_DATA: usize = 37;
 const IS_PRESENT: u8 = 0x01;
 const IS_VERIFIED: u8 = 0x04;
 
+#[derive(Clone)]
 pub(crate) struct Passkey {
     id: String,
     spki: String,
@@ -60,6 +61,10 @@ impl Passkey {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn has_same_key(&self, other: &Self) -> bool {
+        self.spki == other.spki
     }
 
     pub(crate) fn to_value(&self) -> Value {

@@ -22,6 +22,11 @@ impl Moment {
         Self { clock: os::unix_seconds(), awake: Instant::now() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new(clock: u64, awake: Instant) -> Self {
+        Self { clock, awake }
+    }
+
     pub(crate) fn is_within(self, alive: Duration, start: Self) -> bool {
         self.clock.abs_diff(start.clock) < alive.as_secs() && self.awake.duration_since(start.awake) < alive
     }
@@ -70,7 +75,7 @@ mod tests {
 
     fn moments() -> impl Fn(u64, u64) -> Moment {
         let start = Instant::now();
-        move |clock, awake| Moment { clock: 1_800_000_000 + clock, awake: start + Duration::from_secs(awake) }
+        move |clock, awake| Moment::new(1_800_000_000 + clock, start + Duration::from_secs(awake))
     }
 
     #[test]

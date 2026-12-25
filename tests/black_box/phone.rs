@@ -185,7 +185,7 @@ impl Phones {
         self.tailscale.phone(&self.service.desk, args)
     }
 
-    fn new_code(&self, name: &str) -> String {
+    pub fn new_code(&self, name: &str) -> String {
         let mut args = vec!["add", name];
         if let Some((_, port)) = self.host.split_once(':').filter(|_| !self.list().exists()) {
             args.extend(["--port", port]);
@@ -196,7 +196,7 @@ impl Phones {
         done.json()["code"].as_str().expect("a code").to_string()
     }
 
-    fn send_code(&self, code: &str) -> Response {
+    pub fn send_code(&self, code: &str) -> Response {
         self.call("", "POST", "/phone/code", &json!({"code": code}).to_string())
     }
 

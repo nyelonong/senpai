@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use crate::error::Result;
 use crate::json::{self, Object, Value};
 use crate::phone::{self, other, Phone, Phones};
+use crate::phone_ask::Asks;
+use crate::phone_lock::Moment;
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os};
 
@@ -35,11 +37,34 @@ struct Visit {
     agent: String,
 }
 
+/// What Tailscale says about a request, and what its browser says.
+pub(crate) struct Caller {
+    pub(crate) ip: Option<IpAddr>,
+    agent: String,
+    login: String,
+}
+
+impl Caller {
+    /// Tailscale sets `X-Forwarded-For` to the address of the device, and
+    /// drops the one that the sender wrote.
+    pub(crate) fn of(request: &tiny_http::Request) -> Self {
+        let short = |name| address::header(request, name).unwrap_or_default().chars().take(MAX_AGENT_CHARS).collect();
+        let ip = address::header(request, "X-Forwarded-For").and_then(|ip| ip.parse().ok());
+        Self { ip, agent: short("User-Agent"), login: short(phone::USER_HEADER) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(ip: IpAddr) -> Self {
+        Self { ip: Some(ip), agent: String::new(), login: String::new() }
+    }
+}
+
 struct Device {
     ips: Vec<IpAddr>,
     name: String,
     system: String,
     login: Option<String>,
+    is_online: bool,
 }
 
 enum Network {
@@ -125,12 +150,9 @@ impl Visits {
         self.look.lock().expect("the look at Tailscale")
     }
 
-    /// Tailscale sets `X-Forwarded-For` to the address of the device, and
-    /// drops the one that the sender wrote.
     pub(crate) fn note(&self, request: &tiny_http::Request, phone: &Phone) {
         let now = os::unix_seconds();
-        let ip = address::header(request, "X-Forwarded-For").and_then(|ip| ip.parse().ok());
-        let agent = address::header(request, "User-Agent").unwrap_or_default().chars().take(MAX_AGENT_CHARS).collect();
+        let Caller { ip, agent, .. } = Caller::of(request);
         let mut visits = self.visits.lock().expect("the visits");
         let before = visits.iter().position(|visit| visit.phone == phone.id()).map(|at| visits.swap_remove(at));
         let tried_to_save = before.map_or(0, |visit| visit.tried_to_save);
@@ -166,18 +188,32 @@ impl Visits {
 
     pub(crate) fn serve_list(self: &Arc<Self>, request: tiny_http::Request, here: Option<&str>) {
         match inbox::home().and_then(|home| Phones::read(&home)) {
-            Ok(list) => html::respond_json(request, self.list_value(list.as_ref(), here)),
+            Ok(list) => html::respond_json(request, self.list_value(list.as_ref(), here, false)),
             Err(error) => html::fail(request, 500, &error.message()),
         }
     }
 
-    fn list_value(self: &Arc<Self>, list: Option<&Phones>, here: Option<&str>) -> Object {
+    pub(crate) fn serve_list_with_card(self: &Arc<Self>, request: tiny_http::Request, asks: &Asks) {
+        match inbox::home().and_then(|home| Phones::read(&home)) {
+            Ok(list) => {
+                let answer = self.list_value(list.as_ref(), None, asks.is_open());
+                let look = self.look();
+                let card = asks.value(Moment::now(), |caller| caller.value(&look.network));
+                let card = card.map(|card| Value::Object(card.with("online", look.network.phones_online())));
+                let address = list.map(|list| format!("{}/", list.host().origin()));
+                html::respond_json(request, answer.with("address", address).with("card", card));
+            }
+            Err(error) => html::fail(request, 500, &error.message()),
+        }
+    }
+
+    fn list_value(self: &Arc<Self>, list: Option<&Phones>, here: Option<&str>, waits_for_phone: bool) -> Object {
         let phones = list.map(Phones::all).unwrap_or_default();
         let has_address = {
             let visits = self.visits.lock().expect("the visits");
             visits.iter().any(|visit| visit.ip.is_some() && phones.iter().any(|phone| phone.id() == visit.phone))
         };
-        if has_address {
+        if has_address || waits_for_phone {
             self.look_at_network();
         }
         let look = self.look();
@@ -205,19 +241,45 @@ impl Visit {
     }
 
     fn device_value(&self, network: &Network) -> Value {
-        let (device, own_login) = match network {
-            Network::Known { own_login, devices } => (devices.iter().find(|device| self.ip.is_some_and(|ip| device.ips.contains(&ip))), own_login.as_ref()),
-            _ => (None, None),
-        };
-        let account = device.and_then(|device| device.login.as_ref()).filter(|login| own_login.is_some_and(|own| own != *login));
-        Value::Object(
-            Object::new()
-                .with("kind", kind(&self.agent, device.map(|device| device.system.as_str())))
-                .with("model", device.and_then(|device| model(&device.name, &device.system)))
-                .with("name", device.map(|device| device.name.clone()))
-                .with("browser", browser(&self.agent))
-                .with("account", account.cloned()),
-        )
+        let account = network.device(self.ip).and_then(|device| device.login.as_ref()).filter(|login| network.is_own(login) == Some(false));
+        Value::Object(device_object(self.ip, &self.agent, network).with("account", account.cloned()))
+    }
+}
+
+fn device_object(ip: Option<IpAddr>, agent: &str, network: &Network) -> Object {
+    let device = network.device(ip);
+    Object::new()
+        .with("kind", kind(agent, device.map(|device| device.system.as_str())))
+        .with("model", device.and_then(|device| model(&device.name, &device.system)))
+        .with("name", device.map(|device| device.name.clone()))
+        .with("browser", browser(agent))
+}
+
+impl Caller {
+    fn value(&self, network: &Network) -> Object {
+        let is_own = network.is_own(&self.login).map(Value::Bool);
+        Object::new().with("device", Value::Object(device_object(self.ip, &self.agent, network))).with("login", self.login.as_str()).with("own", is_own)
+    }
+}
+
+impl Network {
+    fn device(&self, ip: Option<IpAddr>) -> Option<&Device> {
+        match self {
+            Network::Known { devices, .. } => devices.iter().find(|device| ip.is_some_and(|ip| device.ips.contains(&ip))),
+            _ => None,
+        }
+    }
+
+    fn is_own(&self, login: &str) -> Option<bool> {
+        match self {
+            Network::Known { own_login: Some(own), .. } => Some(own == login),
+            _ => None,
+        }
+    }
+
+    fn phones_online(&self) -> Option<Vec<Value>> {
+        let Network::Known { devices, .. } = self else { return None };
+        Some(devices.iter().filter(|device| device.is_online && matches!(device.system.as_str(), "iOS" | "android")).map(|device| device.name.as_str().into()).collect())
     }
 }
 
@@ -249,7 +311,7 @@ fn known_network(status: &Value) -> Network {
     let device = |device: &Value| {
         let ips = device.get("TailscaleIPs")?.as_array()?.iter().filter_map(|ip| ip.as_pystr()?.display().parse().ok()).collect();
         let name = text(device, "DNSName")?.split('.').next()?.to_string();
-        Some(Device { ips, name, system: text(device, "OS")?, login: login(device) })
+        Some(Device { ips, name, system: text(device, "OS")?, login: login(device), is_online: matches!(device.get("Online"), Some(Value::Bool(true))) })
     };
     let peers = status.get("Peer").and_then(Value::as_object);
     Network::Known { own_login: status.get("Self").and_then(login), devices: peers.into_iter().flat_map(Object::iter).filter_map(|(_, peer)| device(peer)).collect() }
