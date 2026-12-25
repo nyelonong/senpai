@@ -134,8 +134,7 @@ const VENDOR: [(&str, &[u8]); 5] = [
 // requests
 // ---------------------------------------------------------------------------
 
-/// Validates a request the way RDG's `ReviewRequest::validate` does: the
-/// client's rules plus non-blank review id and criterion.
+/// Checks the client's rules, and that review id and criterion are not blank.
 pub fn parse_request(text: &PyStr) -> Result<ReviewRequest> {
     let request = parse_request_json(text, true)?;
     if request.review_id.is_blank() {

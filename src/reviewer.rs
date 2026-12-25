@@ -17,27 +17,16 @@ use crate::os;
 use crate::pystr::{py_strip, PyStr};
 
 pub const REVIEWER_ENV: &str = "TASK_REVIEW_REVIEWER";
-pub const LAUNCHER_ENV: &str = "RDG_CONTROL_COMMAND";
 pub const TIMEOUT_ENV: &str = "TASK_REVIEW_TIMEOUT";
 pub const HTML_REVIEWER: &str = "html";
-pub const RDG_REVIEWER: &str = "rdg";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
 pub const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
 pub const ANSWER_KEY_FILE_ENV: &str = "SENPAI_ANSWER_KEY_FILE";
 const CLIENT_ENV: &str = "SENPAI_CLIENT_PID";
 
-/// Reviewer precedence: TASK_REVIEW_REVIEWER, RDG_CONTROL_COMMAND, then the
-/// built-in HTML reviewer.
 pub fn resolve_reviewer() -> String {
-    for name in [REVIEWER_ENV, LAUNCHER_ENV] {
-        if let Some(value) = std::env::var_os(name) {
-            let value = PyStr::from_os(&value).strip();
-            if !value.is_empty() {
-                return value.display();
-            }
-        }
-    }
-    HTML_REVIEWER.into()
+    let named = std::env::var_os(REVIEWER_ENV).map(|value| PyStr::from_os(&value).strip());
+    named.filter(|name| !name.is_empty()).map_or(HTML_REVIEWER.into(), |name| name.display())
 }
 
 /// Python's `int()` on ASCII input: an optional sign, then digits that may be
@@ -81,9 +70,6 @@ pub fn resolve_launcher_command(launcher: &str) -> Result<Vec<String>> {
     if launcher == HTML_REVIEWER {
         let exe = std::env::current_exe().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
         return Ok(vec![exe.to_string_lossy().into_owned(), "html-review".into()]);
-    }
-    if launcher == RDG_REVIEWER {
-        return Ok(vec!["rdg".into()]);
     }
     if std::fs::metadata(launcher).map(|m| m.is_file()).unwrap_or(false) {
         return Ok(vec![launcher.into()]);

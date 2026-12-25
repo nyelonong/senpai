@@ -34,7 +34,6 @@ pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub const MAX_GUIDE_BYTES: usize = 48 * 1024;
 
 pub const REVIEWER_ENV: &str = "TASK_REVIEW_REVIEWER";
-pub const LAUNCHER_ENV: &str = "RDG_CONTROL_COMMAND";
 pub const TIMEOUT_ENV: &str = "TASK_REVIEW_TIMEOUT";
 pub const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
 pub const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
@@ -72,7 +71,7 @@ pub fn binary() -> PathBuf {
 
 /// The environment every started process gets on top of this one.
 pub fn isolate(command: &mut Command) -> &mut Command {
-    for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV, &LAUNCHER_ENV]) {
+    for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV]) {
         command.env_remove(name);
     }
     command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(NO_BROWSER_ENV, "1").env(CONFIG_ENV, "/dev/null");

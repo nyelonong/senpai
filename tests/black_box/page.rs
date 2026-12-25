@@ -36,7 +36,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("without_a_config_the_page_has_no_agent_checks", without_a_config_the_page_has_no_agent_checks),
     ("a_wrong_agent_check_is_refused", a_wrong_agent_check_is_refused),
     // RequestValidationTests
-    ("rejects_what_rdg_rejects", rejects_what_rdg_rejects),
+    ("a_request_that_breaks_a_rule_is_rejected", a_request_that_breaks_a_rule_is_rejected),
     ("rejects_a_request_that_is_not_json", rejects_a_request_that_is_not_json),
     ("requires_a_request", requires_a_request),
     ("reads_the_request_from_stdin_when_the_value_is_absent", reads_the_request_from_stdin_when_the_value_is_absent),
@@ -823,10 +823,10 @@ fn a_wrong_agent_check_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// RequestValidationTests: the request, exactly as RDG validates it
+// RequestValidationTests
 // ---------------------------------------------------------------------------
 
-fn rejects_what_rdg_rejects() {
+fn a_request_that_breaks_a_rule_is_rejected() {
     let case = Case::new();
     let root = case.root_str();
     let cases: Vec<(&str, Value)> = vec![
@@ -1408,11 +1408,11 @@ fn an_opener_that_fails_keeps_the_review_alive() {
 // ---------------------------------------------------------------------------
 
 fn gate_env(case: &Case, command: &mut Command) {
-    for name in [LAUNCHER_ENV, TIMEOUT_ENV, NO_BROWSER_ENV, URL_FILE_ENV] {
+    for name in [TIMEOUT_ENV, NO_BROWSER_ENV, URL_FILE_ENV] {
         command.env_remove(name);
     }
     command
-        .env(LAUNCHER_ENV, reviewer_launcher())
+        .env(REVIEWER_ENV, reviewer_launcher())
         .env(TIMEOUT_ENV, "60")
         .env(NO_BROWSER_ENV, "1")
         .env(URL_FILE_ENV, case.base.join("review-url"));

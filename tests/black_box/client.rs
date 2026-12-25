@@ -181,20 +181,12 @@ pub const TESTS: &[(&str, fn())] = &[
         reviewer_named_html_runs_the_bundled_page,
     ),
     (
-        "rdg_reviewer_resolves_to_the_binary_on_the_path",
-        rdg_reviewer_resolves_to_the_binary_on_the_path,
+        "a_reviewer_named_by_a_command_is_found_on_the_path",
+        a_reviewer_named_by_a_command_is_found_on_the_path,
     ),
     (
-        "reviewer_environment_wins_over_the_legacy_variable",
-        reviewer_environment_wins_over_the_legacy_variable,
-    ),
-    (
-        "legacy_reviewer_variable_is_still_honored",
-        legacy_reviewer_variable_is_still_honored,
-    ),
-    (
-        "blank_reviewer_values_fall_through",
-        blank_reviewer_values_fall_through,
+        "a_blank_reviewer_means_the_bundled_page",
+        a_blank_reviewer_means_the_bundled_page,
     ),
     (
         "an_explicit_launcher_path_still_wins",
@@ -358,7 +350,7 @@ impl Case {
     fn new() -> Self {
         let tmp = TempDir::new();
         let base = tmp.path().to_path_buf();
-        let launcher = base.join("fake-rdg");
+        let launcher = base.join("fake-reviewer");
         install_stub(&launcher);
         let root = make_repo(&base, "repo");
         let case = Case {
@@ -388,11 +380,7 @@ impl Case {
     /// The client environment; an extra value of `None` removes that variable.
     fn env<'c>(&self, command: &'c mut Command, extra: Env) -> &'c mut Command {
         command
-            .env_remove(REVIEWER_ENV)
-            .env_remove(LAUNCHER_ENV)
-            .env_remove(TIMEOUT_ENV);
-        command
-            .env(LAUNCHER_ENV, &self.launcher)
+            .env(REVIEWER_ENV, &self.launcher)
             .env(TIMEOUT_ENV, "60")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
@@ -1275,7 +1263,7 @@ fn producer_mismatch_never_validates() {
     let case = Case::new();
     case.review(&[], &[]);
     let mut approved = case.entries().last().expect("entry").clone();
-    approved["producer"] = json!("pi-rdg-task-review");
+    approved["producer"] = json!("shop-task-review");
     append_raw(&case, &approved.to_string());
     let result = case.verify(&[]);
     assert_eq!(result.code, EXIT_NOT_APPROVED, "{}", result.stderr);
@@ -1567,7 +1555,7 @@ fn launcher_failure_on_a_missing_binary() {
     let case = Case::new();
     let result = case.run_client(
         &["review", "--criterion", "x", "--repo", &s(&case.root)],
-        &[(LAUNCHER_ENV, Some("/nonexistent/rdg"))],
+        &[(REVIEWER_ENV, Some("/nonexistent/reviewer"))],
     );
     case.assert_no_approval(&result);
     assert!(
@@ -1625,25 +1613,19 @@ fn assert_html_reviewer_runs(case: &Case, extra: Env) {
 
 fn html_is_the_default_reviewer() {
     let case = Case::new();
-    assert_html_reviewer_runs(&case, &[(REVIEWER_ENV, None), (LAUNCHER_ENV, None)]);
+    assert_html_reviewer_runs(&case, &[(REVIEWER_ENV, None)]);
 }
 
 fn reviewer_named_html_runs_the_bundled_page() {
     let case = Case::new();
-    assert_html_reviewer_runs(
-        &case,
-        &[
-            (REVIEWER_ENV, Some("html")),
-            (LAUNCHER_ENV, Some("/nonexistent/rdg")),
-        ],
-    );
+    assert_html_reviewer_runs(&case, &[(REVIEWER_ENV, Some("html"))]);
 }
 
-fn rdg_reviewer_resolves_to_the_binary_on_the_path() {
+fn a_reviewer_named_by_a_command_is_found_on_the_path() {
     let case = Case::new();
     let tools = case.base.join("tools");
     std::fs::create_dir(&tools).expect("mkdir");
-    install_stub(&tools.join("rdg"));
+    install_stub(&tools.join("shop-review"));
     let seen = case.base.join("seen.json");
     let seen_text = s(&seen);
     let path = format!(
@@ -1656,70 +1638,20 @@ fn rdg_reviewer_resolves_to_the_binary_on_the_path() {
         &[
             ("STUB_REQUEST", Some(&seen_text)),
             ("PATH", Some(&path)),
-            (REVIEWER_ENV, Some("rdg")),
+            (REVIEWER_ENV, Some("shop-review")),
         ],
     );
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
     let recorded: Value = serde_json::from_str(&read(&seen)).expect("JSON");
     let argv0 = recorded["argv"][0].as_str().expect("argv0");
-    assert_eq!(argv0.rsplit('/').next(), Some("rdg"), "{argv0}");
+    assert_eq!(argv0.rsplit('/').next(), Some("shop-review"), "{argv0}");
 }
 
-fn reviewer_environment_wins_over_the_legacy_variable() {
+fn a_blank_reviewer_means_the_bundled_page() {
     let case = Case::new();
-    let launcher = s(&case.launcher);
-    let result = case.review(
-        &[],
-        &[
-            (REVIEWER_ENV, Some(&launcher)),
-            (LAUNCHER_ENV, Some("/legacy/reviewer")),
-        ],
-    );
-    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
-    let result = case.review(
-        &[],
-        &[
-            (REVIEWER_ENV, Some("/nonexistent/reviewer")),
-            (LAUNCHER_ENV, Some(&launcher)),
-        ],
-    );
-    case.assert_no_approval(&result);
-    assert!(
-        result.stderr.contains("unable to run the reviewer"),
-        "{}",
-        result.stderr
-    );
-}
-
-fn legacy_reviewer_variable_is_still_honored() {
-    let case = Case::new();
-    let launcher = s(&case.launcher);
-    let result = case.review(
-        &[],
-        &[(REVIEWER_ENV, None), (LAUNCHER_ENV, Some(&launcher))],
-    );
-    assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
-    let result = case.review(
-        &[],
-        &[
-            (REVIEWER_ENV, None),
-            (LAUNCHER_ENV, Some("/legacy/reviewer")),
-        ],
-    );
-    case.assert_no_approval(&result);
-    assert!(
-        result.stderr.contains("unable to run the reviewer"),
-        "{}",
-        result.stderr
-    );
-}
-
-fn blank_reviewer_values_fall_through() {
-    let case = Case::new();
-    assert_html_reviewer_runs(
-        &case,
-        &[(REVIEWER_ENV, Some("   ")), (LAUNCHER_ENV, Some(""))],
-    );
+    for blank in ["", "   "] {
+        assert_html_reviewer_runs(&case, &[(REVIEWER_ENV, Some(blank))]);
+    }
 }
 
 fn an_explicit_launcher_path_still_wins() {
@@ -2981,7 +2913,7 @@ fn pr_review_approves_verifies_and_shows_the_pull_request() {
     assert_eq!(by_url.code, EXIT_OK, "{}", by_url.stderr);
     let other_reviewer = pr.run(
         &["review", "--criterion", "ship it", "--repo", &root, "--pr", "12"],
-        &[(REVIEWER_ENV, Some("rdg"))],
+        &[(REVIEWER_ENV, Some("shop-review"))],
     );
     assert_eq!(other_reviewer.code, EXIT_ERROR, "{}", other_reviewer.stderr);
     assert!(other_reviewer.stderr.contains("require TASK_REVIEW_REVIEWER=html"), "{}", other_reviewer.stderr);

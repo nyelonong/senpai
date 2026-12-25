@@ -61,7 +61,7 @@ fn s(path: &Path) -> String {
 impl Case {
     fn new() -> Self {
         let tmp = TempDir::new();
-        crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+        crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
         let root = make_repo(tmp.path(), "repo");
         write(&root.join("a.py"), "print('two')\n");
         write(&root.join("other/b.txt"), "changed\n");
@@ -71,7 +71,7 @@ impl Case {
 
     fn client(&self, args: &[&str], result: &str) -> Run {
         let mut command = senpai(args);
-        command.env(LAUNCHER_ENV, self.tmp.path().join("fake-rdg")).env(TIMEOUT_ENV, "60").env("STUB_RESULT", result);
+        command.env(REVIEWER_ENV, self.tmp.path().join("fake-reviewer")).env(TIMEOUT_ENV, "60").env("STUB_RESULT", result);
         run(&mut command)
     }
 
@@ -332,10 +332,10 @@ fn gate_allows_replays_and_message_changes() {
     assert_eq!(git(&case.root, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
 }
 
-fn client_with_config(args: &[&str], result: &str, fake_rdg: &Path, config: &Path) -> Run {
+fn client_with_config(args: &[&str], result: &str, fake_reviewer: &Path, config: &Path) -> Run {
     let mut command = senpai(args);
     command
-        .env(LAUNCHER_ENV, fake_rdg)
+        .env(REVIEWER_ENV, fake_reviewer)
         .env(TIMEOUT_ENV, "60")
         .env("STUB_RESULT", result)
         .env(CONFIG_ENV, config);
@@ -358,7 +358,7 @@ fn html_review_payload(base: &Path, request: &Value) -> Value {
 
 fn runs_project_commit_checks_with_repo_env_and_paths() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("ws");
     let repo = make_repo(&ws.join("worktrees/task"), "repo");
     write(&repo.join("a.py"), "print('two')\n");
@@ -384,7 +384,7 @@ fn runs_project_commit_checks_with_repo_env_and_paths() {
     let approve = client_with_config(
         &["review", "--criterion", "ship it", "--repo", &s(&repo), "--paths", "a.py,with space.txt"],
         APPROVE,
-        &fake_rdg,
+        &fake_reviewer,
         &global,
     );
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
@@ -393,7 +393,7 @@ fn runs_project_commit_checks_with_repo_env_and_paths() {
     let result = client_with_config(
         &["commit", "--repo", &s(&repo), "--message", "feat: checked"],
         APPROVE,
-        &fake_rdg,
+        &fake_reviewer,
         &global,
     );
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
@@ -418,7 +418,7 @@ fn runs_project_commit_checks_with_repo_env_and_paths() {
 
 fn failed_commit_check_commits_nothing_and_keeps_approval() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("ws");
     let repo1 = make_repo(&ws, "repo1");
     let repo2 = make_repo(&ws, "repo2");
@@ -431,25 +431,25 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
     let global = tmp.path().join("global.yaml");
     write(&global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
 
-    let approve1 = client_with_config(&["review", "--criterion", "one", "--repo", &s(&repo1)], APPROVE, &fake_rdg, &global);
+    let approve1 = client_with_config(&["review", "--criterion", "one", "--repo", &s(&repo1)], APPROVE, &fake_reviewer, &global);
     assert_eq!(approve1.code, EXIT_OK, "{}", approve1.stderr);
     script(&check, "#!/bin/bash\necho \"bad claim in $SENPAI_REPO\" >&2\nexit 1\n");
     let before1 = (head(&repo1), status(&repo1));
-    let failed1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_rdg, &global);
+    let failed1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_reviewer, &global);
     assert_eq!(failed1.code, EXIT_ERROR, "{}", failed1.stdout);
     assert!(failed1.stderr.contains("bad claim"), "{}", failed1.stderr);
     assert_eq!((head(&repo1), status(&repo1)), before1);
     assert_eq!(last_state(&repo1), json!("approved"));
 
     script(&check, "#!/bin/bash\nexit 0\n");
-    let ok1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_rdg, &global);
+    let ok1 = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "m"], APPROVE, &fake_reviewer, &global);
     assert_eq!(ok1.code, EXIT_OK, "{}", ok1.stderr);
 
     write(&repo1.join("a.py"), "print('multi-1')\n");
     let approve_both = client_with_config(
         &["review", "--criterion", "both", "--repo", &s(&repo1), "--repo", &s(&repo2)],
         APPROVE,
-        &fake_rdg,
+        &fake_reviewer,
         &global,
     );
     assert_eq!(approve_both.code, EXIT_OK, "{}", approve_both.stderr);
@@ -462,7 +462,7 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
     );
     let before1 = (head(&repo1), status(&repo1));
     let before2 = (head(&repo2), status(&repo2));
-    let failed_multi = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "both"], APPROVE, &fake_rdg, &global);
+    let failed_multi = client_with_config(&["commit", "--repo", &s(&repo1), "--message", "both"], APPROVE, &fake_reviewer, &global);
     assert_eq!(failed_multi.code, EXIT_ERROR, "{}", failed_multi.stdout);
     assert!(failed_multi.stderr.contains("second repo failed"), "{}", failed_multi.stderr);
     assert_eq!((head(&repo1), status(&repo1)), before1);
@@ -473,7 +473,7 @@ fn failed_commit_check_commits_nothing_and_keeps_approval() {
 
 fn refuses_untrusted_project_config() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("shop");
     let repo = make_repo(&ws, "svc");
     write(&repo.join("a.py"), "print('two')\n");
@@ -482,15 +482,15 @@ fn refuses_untrusted_project_config() {
 
     let empty_global = tmp.path().join("empty.yaml");
     write(&empty_global, "trusted_roots: []\n");
-    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
     write(&ws.join("senpai.yaml"), "commit:\n  checks:\n    - evil.sh\n");
-    let review = client_with_config(&["preflight", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    let review = client_with_config(&["preflight", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(review.code, EXIT_ERROR, "{}", review.stdout);
     assert!(review.stderr.contains("trusted_roots"), "{}", review.stderr);
 
     let before = (head(&repo), status(&repo));
-    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(res.code, EXIT_ERROR);
     assert!(res.stderr.contains("trusted_roots"), "{}", res.stderr);
     assert!(!marker.exists());
@@ -498,7 +498,7 @@ fn refuses_untrusted_project_config() {
 
     let prefix_global = tmp.path().join("prefix.yaml");
     write(&prefix_global, &format!("trusted_roots:\n  - {}\n", s(&tmp.path().join("shop-other"))));
-    let res2 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &prefix_global);
+    let res2 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &prefix_global);
     assert_eq!(res2.code, EXIT_ERROR);
     assert!(res2.stderr.contains("trusted_roots"), "{}", res2.stderr);
     assert!(!marker.exists());
@@ -506,14 +506,14 @@ fn refuses_untrusted_project_config() {
     let trusted_global = tmp.path().join("trusted.yaml");
     write(&trusted_global, &format!("trusted_roots:\n  - {}\n", s(&ws)));
     write(&ws.join("senpai.yaml"), "trusted_roots:\n  - /\n");
-    let res3 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+    let res3 = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &trusted_global);
     assert_eq!(res3.code, EXIT_ERROR);
     assert!(res3.stderr.contains("trusted_roots"), "{}", res3.stderr);
 }
 
 fn global_checks_run_before_project_checks_and_cannot_be_dropped() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("ws");
     let repo = make_repo(&ws, "repo");
     write(&repo.join("a.py"), "print('two')\n");
@@ -531,11 +531,11 @@ fn global_checks_run_before_project_checks_and_cannot_be_dropped() {
     );
     write(&ws.join("senpai.yaml"), "guard:\n  require_review: false\ncommit:\n  checks:\n    - project-check.sh\n");
 
-    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &global);
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_reviewer, &global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
     assert_eq!(read(&order_log), "global\nproject\n");
     std::fs::remove_file(&order_log).unwrap();
-    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &global);
+    let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &global);
     assert_eq!(res.code, EXIT_OK, "{}", res.stderr);
     assert_eq!(read(&order_log), "global\nproject\n");
 }
@@ -762,7 +762,7 @@ fn a_file_back_at_a_renamed_path_is_not_committed_unseen() {
 
 fn every_project_config_above_the_repository_applies() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("ws");
     let repo = make_repo(&ws.join("group"), "repo");
     let order_log = tmp.path().join("order.log");
@@ -779,19 +779,19 @@ fn every_project_config_above_the_repository_applies() {
     write(&repo.join("senpai.yaml"), "commit:\n  checks: [check.sh]\n");
 
     let repo_arg = s(&repo);
-    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &repo_arg], APPROVE, &fake_rdg, &config);
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &repo_arg], APPROVE, &fake_reviewer, &config);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
     std::fs::remove_file(&order_log).unwrap();
     let commit = ["commit", "--repo", &repo_arg, "--message", "m"];
 
     let inner_only = tmp.path().join("inner.yaml");
     write(&inner_only, &format!("trusted_roots: ['{repo_arg}']\n"));
-    let refused = client_with_config(&commit, APPROVE, &fake_rdg, &inner_only);
+    let refused = client_with_config(&commit, APPROVE, &fake_reviewer, &inner_only);
     assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
     assert!(refused.stderr.contains("trusted_roots"), "{}", refused.stderr);
     assert!(!order_log.exists());
 
-    let result = client_with_config(&commit, APPROVE, &fake_rdg, &config);
+    let result = client_with_config(&commit, APPROVE, &fake_reviewer, &config);
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
     assert_eq!(read(&order_log), "global\nworkspace\nrepository\n");
 }
@@ -862,7 +862,7 @@ fn refuses_to_skip_a_global_config_it_cannot_locate() {
 
 fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let ws = tmp.path().join("ws");
     let repo = make_repo(&ws.join("worktrees/task"), "repo");
     write(&repo.join("a.py"), "print('two')\n");
@@ -887,7 +887,7 @@ fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
     let approve = client_with_config(
         &["review", "--criterion", "ship it", "--repo", &s(&repo), "--paths", "a.py"],
         APPROVE,
-        &fake_rdg,
+        &fake_reviewer,
         &global,
     );
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
@@ -896,7 +896,7 @@ fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
     let result = client_with_config(
         &["commit", "--repo", &s(&repo), "--message", "feat: workbench"],
         APPROVE,
-        &fake_rdg,
+        &fake_reviewer,
         &global,
     );
     assert_eq!(result.code, EXIT_OK, "{}", result.stderr);
@@ -916,7 +916,7 @@ fn runs_checks_from_workbench_yaml_and_ignores_other_tool_sections() {
 
 fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
     let tmp = TempDir::new();
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
 
     let ws = tmp.path().join("ws");
     let repo = make_repo(&ws, "svc");
@@ -926,18 +926,18 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
 
     let empty_global = tmp.path().join("empty.yaml");
     write(&empty_global, "trusted_roots: []\n");
-    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+    let approve = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(approve.code, EXIT_OK, "{}", approve.stderr);
     write(&ws.join(".workbench.yaml"), "senpai:\n  checks: [evil.sh]\n");
     let before = (head(&repo), status(&repo));
-    let refused = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+    let refused = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(refused.code, EXIT_ERROR, "{}", refused.stdout);
     assert!(refused.stderr.contains("trusted_roots"), "{}", refused.stderr);
     assert!(!marker.exists());
     assert_eq!((head(&repo), status(&repo)), before);
 
     write(&ws.join(".workbench.yaml"), "linter:\n  strict: true\nrunner:\n  port: 0\n");
-    let allowed = client_with_config(&["commit", "--repo", &s(&repo), "--message", "no senpai section"], APPROVE, &fake_rdg, &empty_global);
+    let allowed = client_with_config(&["commit", "--repo", &s(&repo), "--message", "no senpai section"], APPROVE, &fake_reviewer, &empty_global);
     assert_eq!(allowed.code, EXIT_OK, "{}", allowed.stderr);
 
     let trusted_global = tmp.path().join("trusted.yaml");
@@ -950,21 +950,21 @@ fn workbench_yaml_enforces_trust_refuses_corrupt_and_both_files() {
     ] {
         write(&repo.join("a.py"), "print('bad-cfg')\n");
         write(&ws.join(".workbench.yaml"), "linter:\n  strict: true\n");
-        let app = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_rdg, &empty_global);
+        let app = client_with_config(&["review", "--criterion", "c", "--repo", &s(&repo)], APPROVE, &fake_reviewer, &empty_global);
         assert_eq!(app.code, EXIT_OK, "{}", app.stderr);
         write(&ws.join(".workbench.yaml"), bad);
         let before = (head(&repo), status(&repo));
-        let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &empty_global);
+        let res = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &empty_global);
         assert_eq!(res.code, EXIT_ERROR, "{bad:?}: {}", res.stdout);
         assert_eq!((head(&repo), status(&repo)), before);
-        let res_trusted = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+        let res_trusted = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &trusted_global);
         assert_eq!(res_trusted.code, EXIT_ERROR, "{bad:?}: {}", res_trusted.stdout);
     }
 
     write(&ws.join(".workbench.yaml"), "senpai:\n  require_review: true\n");
     write(&ws.join("senpai.yaml"), "commit:\n  checks: []\n");
     let before = (head(&repo), status(&repo));
-    let both = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_rdg, &trusted_global);
+    let both = client_with_config(&["commit", "--repo", &s(&repo), "--message", "m"], APPROVE, &fake_reviewer, &trusted_global);
     assert_eq!(both.code, EXIT_ERROR, "{}", both.stdout);
     assert!(both.stderr.contains(".workbench.yaml") && both.stderr.contains("senpai.yaml"), "{}", both.stderr);
     assert_eq!((head(&repo), status(&repo)), before);
@@ -997,7 +997,7 @@ impl Checked {
         args.extend(extra);
         let mut command = senpai(args);
         command
-            .env(LAUNCHER_ENV, self.case.tmp.path().join("fake-rdg"))
+            .env(REVIEWER_ENV, self.case.tmp.path().join("fake-reviewer"))
             .env(TIMEOUT_ENV, "60")
             .env("STUB_RESULT", APPROVE)
             .env(CONFIG_ENV, &self.config);
@@ -1105,7 +1105,7 @@ fn ending_the_client_ends_its_commit_checks() {
             "review", "--criterion", "c", "--repo", &s(&checked.case.root), "--recovery-dir", &s(&recovery),
         ]);
         command
-            .env(LAUNCHER_ENV, checked.case.tmp.path().join("fake-rdg"))
+            .env(REVIEWER_ENV, checked.case.tmp.path().join("fake-reviewer"))
             .env("STUB_RESULT", APPROVE)
             .env(CONFIG_ENV, &checked.config);
         let child = spawn(&mut command);

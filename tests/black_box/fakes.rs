@@ -111,11 +111,11 @@ fn reviewer(argv: &[String]) -> i32 {
             let _ = file.write_all(b"\nappended while the human was deciding\n");
         }
         "garbage" => {
-            println!("rdg: this is not json");
+            println!("this is not json");
             return 0;
         }
         "fail" => {
-            eprintln!("rdg: repository is not open or is not a Git worktree");
+            eprintln!("repository is not open or is not a Git worktree");
             return 1;
         }
         _ => {}

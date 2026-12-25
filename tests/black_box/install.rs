@@ -138,9 +138,9 @@ fn install_sets_up_git_hooks_and_skills_from_workbench_and_senpai_yaml() {
         assert!(plain.stderr.contains("senpai commit"), "{}", plain.stderr);
     }
 
-    let fake_rdg = crate::fakes::install(tmp.path(), "fake-rdg", "reviewer", &[]);
+    let fake_reviewer = crate::fakes::install(tmp.path(), "fake-reviewer", "reviewer", &[]);
     let mut rev = senpai(["review", "--criterion", "ship it", "--repo", &s(&repo_wb)]);
-    rev.env(CONFIG_ENV, &global).env(LAUNCHER_ENV, &fake_rdg).env(TIMEOUT_ENV, "60").env("STUB_RESULT", r#"{"version":"1","review_id":"__REVIEW_ID__","decision":"approve","annotations":[]}"#);
+    rev.env(CONFIG_ENV, &global).env(REVIEWER_ENV, &fake_reviewer).env(TIMEOUT_ENV, "60").env("STUB_RESULT", r#"{"version":"1","review_id":"__REVIEW_ID__","decision":"approve","annotations":[]}"#);
     assert_eq!(run(&mut rev).code, EXIT_OK);
 
     let mut commit = senpai(["commit", "--repo", &s(&repo_wb), "--message", "feat: gated"]);
