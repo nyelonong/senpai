@@ -2987,7 +2987,7 @@ test('the page asks where each target of a document leads, once and never for an
 
 test('only a listed document and an address outside are links', async () => {
   const files = {paths: {'b.md': {path: '/home/ada/#b?.md'}, 'p.png': {path: '/home/ada/p.png', isImage: true}, 'a%20b.md': {path: '/home/ada/a b.md'}}, notes: {Mugs: {path: '/home/ada/mugs.md'}}};
-  const {context, read} = linksPage('# Cups\n\n## Big cups\n\n[](b.md) [](a%20b.md) [](gone.md) [](p.png) [](till.rs) [](plans/) [[Mugs]] [[Pots]] [[constructor]] [[__proto__]]', files);
+  const {context, read} = linksPage('# Cups\n\n## Big cups\n\n[](b.md) [](a%20b.md) [](gone.md) [](p.png) [](till.rs) [](plans/) [[Mugs]] [[Pots]] [[map.svg]] [[constructor]] [[__proto__]]', files);
   const {env} = await read();
   const place = (address, kind = 'path') => {
     const {tag, href, target, rel, dataset} = context.placeLink(kind === 'path' ? context.targetOf(address) : {path: address, heading: ''}, kind, env, ['text']);
@@ -2997,7 +2997,7 @@ test('only a listed document and an address outside are links', async () => {
   assert.deepEqual(place('Mugs', 'note'), ['#/documents/home/ada/mugs.md']);
   assert.deepEqual(place('#big-cups'), ['#/documents/home/ada/a%20b.md#big-cups']);
   assert.deepEqual([place('#none'), place('a%20b.md#none'), place('gone.md'), place('Pots', 'note'), place('constructor', 'note'), place('__proto__', 'note')], Array(6).fill('not found'));
-  assert.deepEqual([place('p.png'), place('till.rs'), place('plans/')], Array(3).fill('not a document'));
+  assert.deepEqual([place('p.png'), place('till.rs'), place('plans/'), place('map.svg', 'note')], Array(4).fill('not a document'));
   for (const address of ['https://shop.example/a', 'HTTPS://shop.example/a', '//shop.example/a', '/\\shop.example/a', '\\\\shop.example/a', '\\/shop.example/a', 'https:shop.example/a']) {
     assert.deepEqual(place(address), ['https://shop.example/a', '_blank', 'noopener noreferrer'], address);
   }

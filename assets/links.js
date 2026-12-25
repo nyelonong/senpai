@@ -6,6 +6,7 @@ const NOT_A_DOCUMENT = "not a document";
 const TOO_LARGE = "larger than 10 MB";
 const TOO_MANY = "too many links";
 const NOT_SHOWN = "drawing, not shown";
+const isDrawing = path => /\.svg$/i.test(path);
 
 const WIKILINK = /(!?)\[\[([^[\]\n]+)\]\]/y;
 
@@ -206,7 +207,7 @@ function linkTo(path, heading, kind, env, children) {
   if (!path) return el("span", "", ...children);
   if (!file) return maybeLink(...children);
   if (file.path && !file.isImage) return link("", documentLink(file.path, heading), ...children);
-  const isOther = file.isImage || file.isMissing && kind === "path" && !isMarkdown(path);
+  const isOther = file.isImage || file.isMissing && (kind === "path" ? !isMarkdown(path) : isDrawing(path));
   return lost(isOther ? NOT_A_DOCUMENT : file.why, ...children);
 }
 
@@ -218,7 +219,7 @@ function placeImage({outside: address, path}, kind, env, name, width = 0) {
 function imageAt(path, kind, env, name, width) {
   const file = path ? env.found[kind].get(path) : {why: "not shown"};
   const shownName = name || folder(decoded(path || "Image")), fileName = path ? folder(decoded(path)) : shownName;
-  if (/\.svg$/i.test(fileName)) return lostPicture(NOT_SHOWN, shownName);
+  if (isDrawing(fileName)) return lostPicture(NOT_SHOWN, shownName);
   if (!file) return el("span", "picture", fileName);
   if (file.isImage && !file.isLarge) return pictureBox(file, shownName, width);
   return lostPicture(file.isLarge ? TOO_LARGE : file.why || NOT_FOUND, fileName);

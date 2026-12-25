@@ -684,7 +684,7 @@ folders:
   notes have the name, it takes one below the folder of the document that you read, then any other,
   each time the one with the shortest path.
 - `![text](cup.png)` and `![[cup.png]]` show an image from a listed folder: PNG, JPEG, GIF or WebP, up to
-  10 MB. A drawing (SVG) shows its name with **(drawing, not shown)**. `![[cup.png|300]]` makes an image
+  10 MB. A drawing (SVG) shows its text or file name with **(drawing, not shown)**. `![[cup.png|300]]` makes an image
   300 pixels wide. An image loads when you scroll near it. One from the
   internet is not loaded: you see its address as a link. When the connection fails, the
   image says **(not loaded)** and has a **Try again** button.
