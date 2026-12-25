@@ -17,8 +17,8 @@ test for each one.
 **With seven fixes, the model keeps the rule**, for any number of steps with 2 reviews and 2 commits.
 The code does the same in another way, see [What the code does](#what-the-code-does).
 
-This is a proof about the model, not about the code. The browser, Git, the file system and the Rust
-code itself are not proven.
+This is a proof about the model, not about the code. The browser, Git and the file system are not
+proven. Of the Rust code, only the small part in [What is proven about the code](#what-is-proven-about-the-code) is.
 
 ```sh
 proofs/check.sh                     # the model, 18 minutes, 4 threads
@@ -26,6 +26,7 @@ proofs/check.sh --long              # also the second checker for all properties
 proofs/check.sh gap                 # only the runs with this word in the name
 cargo build --profile fast
 proofs/gaps.sh target/fast/senpai   # the real program, 15 seconds; exit 1 when a gap is open
+proofs/kani.sh                      # a part of the Rust code, 1 minute; exit 1 when a proof fails
 ```
 
 `check.sh` needs Node, Python 3, and Java or Nix. quint puts the checkers into `~/.quint`, about 200 MB.
@@ -159,6 +160,38 @@ would store what the last commit has already. Then the approval is used up and s
 
 No checker looked at these differences. The tests and `gaps.sh` cover them, and the model does not.
 
+## What is proven about the code
+
+[Kani](https://model-checking.github.io/kani/) checks the real functions of `src/` for every input within a
+bound. The proofs are in `src/rule.rs` and `src/ledger.rs`, behind `cfg(kani)`, so a
+normal build does not contain them.
+
+| Function | What holds | Bound |
+| --- | --- | --- |
+| `rule::decide` | It allows only when there is an approval, the page showed the approved content, the content is still the same, and the commit has the planned tree and parents. The page and the commit count only when the question names them | Each commit has at most 3 parents |
+| `rule::decide` | When exactly one of these is missing, it refuses and names that one. When none is missing, it allows | Each commit has at most 3 parents |
+| `ledger::word_of` | An entry is an approval only with exactly the producer, the state and the decision of one. A missing field or a field without text is none | Texts of at most 15 bytes. The longest right text has 14 |
+| `ledger::word_of` | A used approval lets only the run go on that used it | Producer of 14 bytes, state of 8, run of 1 ASCII character |
+| `ledger::newest_place` | The newest entry that names the repository is taken, never an older one | 3 entries, each with one repository. A name has 1 byte |
+
+The last three together say: after `consumed`, `revoked` or any other newer entry for the repository, an
+older approval does not count, within these bounds.
+
+`decide` is proven with numbers in the place of the ids. It only asks if two ids are equal, so the kind of
+id does not matter.
+
+Not proven:
+
+- Text to entry. A half-written line and the JSON of a reviewer (`parse_review_result`) are left to the
+  tests. With 2 bytes of input, Kani already needed more than 4 GB.
+- That the callers ask the right question: the fingerprints, the tree of a commit, the lock, the files.
+- `newest_entry`, which takes the last line of the ledger without a look at the repository.
+- `PyStr::display`, which the proof of the used approval replaces by a simple copy of the text.
+
+To run it: `cargo install --locked kani-verifier`, then `cargo kani setup`. This downloads 120 MB and a
+Rust toolchain, and takes about 1.7 GB of disk. `kani.sh` runs one proof at a time, and stops
+it after 5 minutes or above 4 GB of memory. The largest one used 2 GB.
+
 ## Take one guard away
 
 `check.sh` takes one guard away and expects a counterexample. It starts from the fixed code. Where a
@@ -186,7 +219,8 @@ only without `exactCommit`.
 ## What this does not cover
 
 - The browser and what the person really reads. Git, the file system, SHA-256.
-- That the model says the same as the code. Two readers compared them, no tool did.
+- That the model says the same as the code. Two readers compared them, no tool did. Kani looks only at the
+  functions in the table above, and not at the model.
 - More changes, reviews or commits than the bounds.
 - Two worktrees that share one ledger, more than one repository in one review, reviews of a range or a
   pull request, custom reviewers, and a commit with plain `git commit`.

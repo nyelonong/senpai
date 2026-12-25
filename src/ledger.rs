@@ -283,7 +283,12 @@ fn names(entry: &Object, root: &PyStr) -> bool {
 /// Worktrees of one repository share a ledger, so the newest line can be about
 /// another one.
 pub fn newest_for(path: &[u8], root: &PyStr) -> Result<Option<Object>> {
-    Ok(read_entries(path)?.into_iter().rev().find(|entry| names(entry, root)))
+    let mut entries = read_entries(path)?;
+    Ok(newest_place(&entries, root).map(|place| entries.swap_remove(place)))
+}
+
+fn newest_place(entries: &[Object], root: &PyStr) -> Option<usize> {
+    entries.iter().rposition(|entry| names(entry, root))
 }
 
 pub fn commit_of_run(path: &[u8], root: &PyStr, run: &str) -> Result<Option<String>> {
@@ -411,5 +416,103 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].get("b"), Some(&Value::Int(2)));
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use std::mem::ManuallyDrop;
+
+    use super::*;
+
+    const LONGEST: usize = 15;
+    const MOST_ENTRIES: usize = 3;
+
+    #[derive(kani::Arbitrary)]
+    struct Field {
+        is_there: bool,
+        is_text: bool,
+        bytes: [u8; LONGEST],
+        length: usize,
+    }
+
+    impl Field {
+        fn pair(&self, key: &str) -> (PyStr, Value) {
+            kani::assume(self.length <= LONGEST);
+            let text = PyStr::from_wtf8_unchecked(self.bytes[..self.length].to_vec());
+            let value = if self.is_text { Value::Str(text) } else { Value::Null };
+            (PyStr::from(if self.is_there { key } else { "other" }), value)
+        }
+
+        fn holds(&self, text: &str) -> bool {
+            self.is_there && self.is_text && &self.bytes[..self.length] == text.as_bytes()
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn only_the_exact_words_are_an_approval() {
+        let (producer, state, decision): (Field, Field, Field) = kani::any();
+        let pairs = vec![producer.pair("producer"), state.pair("state"), decision.pair("decision")];
+        let entry = ManuallyDrop::new(Object::from_distinct_pairs(pairs));
+        let word = word_of(Some(&entry), None);
+        let is_approval = producer.holds("task_review.py") && state.holds("approved") && decision.holds("approve");
+        assert!((word == Word::Approved) == is_approval);
+        assert!(word != Word::UsedByThisCommand);
+        kani::cover!(is_approval, "an approval");
+        kani::cover!(word == Word::Ended, "an entry that ended");
+    }
+
+    /// `PyStr::display` for ASCII text. Its branch for other text formats, which Kani cannot finish.
+    fn display_ascii(text: &PyStr) -> String {
+        assert!(text.as_wtf8().iter().all(u8::is_ascii));
+        unsafe { String::from_utf8_unchecked(text.as_wtf8().to_vec()) }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::solver(minisat)]
+    #[kani::stub(PyStr::display, display_ascii)]
+    fn only_the_run_that_used_it_goes_on() {
+        let producer: [u8; 14] = kani::any();
+        let state: [u8; 8] = kani::any();
+        let (run, used_by): (u8, u8) = kani::any();
+        kani::assume(run.is_ascii() && used_by.is_ascii());
+        let text = |bytes: &[u8]| PyStr::from_wtf8_unchecked(bytes.to_vec());
+        let commit = Object::from_distinct_pairs(vec![(PyStr::from("root"), Value::str("a")), (PyStr::from("id"), Value::str("c"))]);
+        let entry = ManuallyDrop::new(Object::from_distinct_pairs(vec![
+            (PyStr::from("producer"), Value::Str(text(&producer))),
+            (PyStr::from("state"), Value::Str(text(&state))),
+            (PyStr::from("decision"), Value::str("approve")),
+            (PyStr::from("run"), Value::Str(text(&[used_by]))),
+            (PyStr::from("commit"), Value::Object(commit)),
+        ]));
+        let word = word_of(Some(&entry), Some(&display_ascii(&text(&[run]))));
+        let (is_ours, is_consumed) = (producer == *b"task_review.py", state == *b"consumed");
+        assert!((word == Word::UsedByThisCommand) == (is_ours && is_consumed && run == used_by));
+        assert!((word == Word::Approved) == (is_ours && state == *b"approved"));
+        kani::cover!(word == Word::UsedByThisCommand, "this run used the approval");
+        kani::cover!(is_ours && is_consumed && word == Word::Ended, "another run used the approval");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn the_newest_entry_that_names_the_repository_is_taken() {
+        let roots: [u8; MOST_ENTRIES] = kani::any();
+        let entry = |place: usize| {
+            let root = PyStr::from_wtf8_unchecked(vec![roots[place]]);
+            let repository = Value::Object(Object::from_distinct_pairs(vec![(PyStr::from("root"), Value::Str(root))]));
+            Object::from_distinct_pairs(vec![(PyStr::from("repositories"), Value::Array(vec![repository]))])
+        };
+        let entries = ManuallyDrop::new([entry(0), entry(1), entry(2)]);
+        let found = newest_place(&entries[..], &PyStr::from("a"));
+        let is_named = |place: usize| roots[place] == b'a';
+        for place in 0..MOST_ENTRIES {
+            assert!(!is_named(place) || found.is_some_and(|found| found >= place));
+        }
+        assert!(found.is_none_or(is_named));
+        kani::cover!(found == Some(0), "newer entries are about another repository");
+        kani::cover!(found.is_none(), "no entry is about this repository");
     }
 }
