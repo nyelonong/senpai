@@ -42,21 +42,31 @@ const HISTORIES: &[&str] = &[
     "fork 'echo other >> d/a; git rm -q d/b'; echo ours >> d/a; echo ours >> d/b; git commit -qam ours; git merge -q --no-commit other",
     "fork 'echo other >> d/a'; echo ours >> d/a; git commit -qam ours; git merge -q --no-commit other; lines solved > d/a; git add d/a",
     "fork 'echo other >> d/a'; git merge -q -s ours --no-commit other",
+    LINUX,
+    LINUX,
+    LINUX,
 ];
+
+/// A repository from Linux, where `e` and its accent stay two letters in the names that Git tracks.
+const LINUX: &str = "mkdir de\u{301}; lines in > de\u{301}/in; lines cafe > cafe\u{301}; git -c core.precomposeunicode=false add .; git commit -qm accents";
 
 const SPARSE: &[&str] = &["", "", "", "git sparse-checkout set --cone d", "git sparse-checkout set --no-cone /a /d/", "git sparse-checkout set --no-cone '/*' '!/d/'"];
 
-const FOUND: &[&str] = &[
-    "fork 'echo other >> d/a'; git update-index --skip-worktree d/a; git merge -q --no-ff --no-commit other",
-    "echo more >> d/a; git commit -qam more; git update-index --skip-worktree d/a; echo hidden >> d/a; git reset -q --soft HEAD~1",
-    "git config sparse.expectFilesOutsideOfPatterns true; fork 'echo other >> d/a; lines new > d/new'; git sparse-checkout set --no-cone /a; mkdir -p d; lines d/a > d/a; git merge -q --no-ff --no-commit other",
-    "git config diff.renames copies; git config status.renames copies; fork 'cp d/a d/copy; echo other >> d/a'; git sparse-checkout set --no-cone /a; git merge -q --no-ff --no-commit other",
-    "git config diff.renames copies; cp d/a d/copy; echo edit >> d/a; git add .; rm d/a; git update-index --skip-worktree d/a",
-    "git rm -q --cached d/a; echo /d/a > .gitignore",
-    "git rm -q -r d; git submodule --quiet add \"$PART\" d; lines new > d/a",
-    "rm a; git clone -q \"$PART\" a",
-    "rm a; mkdir a; echo '* text' > a/.gitattributes",
-    "echo '* text=auto' > .gitattributes; echo '* text=auto' > rules; git add .; git commit -qm rules; ln -sf rules .gitattributes; printf '1\\r\\n' > +page",
+const FOUND: &[(&str, Option<&str>, &str)] = &[
+    ("fork 'echo other >> d/a'; git update-index --skip-worktree d/a; git merge -q --no-ff --no-commit other", None, "committed"),
+    ("echo more >> d/a; git commit -qam more; git update-index --skip-worktree d/a; echo hidden >> d/a; git reset -q --soft HEAD~1", None, "committed"),
+    ("git config sparse.expectFilesOutsideOfPatterns true; fork 'echo other >> d/a; lines new > d/new'; git sparse-checkout set --no-cone /a; mkdir -p d; lines d/a > d/a; git merge -q --no-ff --no-commit other", None, "committed"),
+    ("git config diff.renames copies; git config status.renames copies; fork 'cp d/a d/copy; echo other >> d/a'; git sparse-checkout set --no-cone /a; git merge -q --no-ff --no-commit other", None, "committed"),
+    ("git config diff.renames copies; cp d/a d/copy; echo edit >> d/a; git add .; rm d/a; git update-index --skip-worktree d/a", None, "committed"),
+    ("git rm -q --cached d/a; echo /d/a > .gitignore", None, "committed"),
+    ("git rm -q -r d; git submodule --quiet add \"$PART\" d; lines new > d/a", None, "committed"),
+    ("rm a; git clone -q \"$PART\" a", None, "committed"),
+    ("rm a; mkdir a; echo '* text' > a/.gitattributes", None, "committed"),
+    ("echo '* text=auto' > .gitattributes; echo '* text=auto' > rules; git add .; git commit -qm rules; ln -sf rules .gitattributes; printf '1\\r\\n' > +page", None, "committed"),
+    ("mv e away; ln -s away e", Some("e/f"), "committed"),
+    ("lines new > new; git add new; mv new moved; git add -N moved", None, "committed"),
+    ("git mv a moved; rm moved", None, "committed"),
+    ("lines new > new; git add -N new; rm new; git clone -q \"$PART\" new", None, "committed"),
 ];
 
 const STEPS: &[&str] = &[
@@ -133,11 +143,12 @@ const STEPS: &[&str] = &[
     "git add -A; rm -r $D",
     "mkdir -p e/f; lines back > e/f/g",
     "git sparse-checkout set --cone e",
+    "lines new > the\u{301}; mkdir -p d\u{e9}; lines new > d\u{e9}/new",
     "git config core.ignoreCase false; git mv $F $F.X; git mv $F.X $F.x",
 ];
 
-const FILES: &[&str] = &["a", "b.txt", "d/a", "d/b", "e/f/g", "d/new", "e/new"];
-const FOLDERS: &[&str] = &["d", "e", "e/f"];
+const FILES: &[&str] = &["a", "b.txt", "d/a", "d/b", "e/f/g", "d/new", "e/new", "cafe\u{301}", "caf\u{e9}", "de\u{301}/in"];
+const FOLDERS: &[&str] = &["d", "e", "e/f", "de\u{301}", "d\u{e9}"];
 
 const PRELUDE: &str = r#"
 lines() { for i in 1 2 3 4 5 6 7 8 9; do echo "$1 $i"; done; }
@@ -196,20 +207,33 @@ fn bash(folder: &Path, part: &Path, script: &str) -> Run {
 /// Where senpai differs from `git add -A` on purpose:
 /// - A repository inside this one that Git does not track is on the page and not in the commit.
 /// - A new file outside a sparse checkout is on the page and in the commit.
-/// - A new file in the place of a folder with hidden files is refused, because the page cannot show that they go.
+/// - A new file in the place of a folder with hidden files, or a new folder in the place of a hidden file,
+///   is refused, because the page cannot show that the hidden files go.
 /// - What `git status` hides is not on the page and stays as it is in the index: a file with the
 ///   skip-worktree or assume-unchanged flag that is a repository now, and a submodule under `diff.ignoreSubmodules all`.
 ///
-/// `git add` fails for a scope that is ignored or empty, and there is nothing to add then.
+/// `git add` fails for a scope that is ignored, empty or behind a link, and only the last can have something to commit.
 fn plain_commit(scope: Option<&str>) -> String {
+    let scopes = scope.map_or(".".into(), |scope| spellings(scope).join(" "));
     format!(
         r#"skip=(); while IFS= read -r -d '' line; do case "$line" in '?? '*/) line=${{line#\?\? }}; skip+=(":(exclude,literal,top)${{line%/}}") ;; esac; done < <(git status --porcelain -z -uall)
 while IFS= read -r -d '' line; do line=${{line#? }}; if [ -e "$line/.git" ]; then skip+=(":(exclude,literal,top)$line"); fi; done < <(git ls-files -v -z | grep -z '^[Sa-z] ')
 if [ "$(git config diff.ignoreSubmodules)" = all ] && git ls-files -s sub | grep -q ^160000; then skip+=(':(exclude,top)sub'); fi
-git add --sparse -A -- {} "${{skip[@]}}" {} git commit -qm change"#,
-        scope.unwrap_or("."),
-        if scope.is_some() { ";" } else { "&&" }
+for scope in {scopes}; do
+  if said=$(printf '%s\0' "$scope" "${{skip[@]}}" | git add --sparse -A --pathspec-from-file=- --pathspec-file-nul 2>&1); then continue; fi
+  echo "$said"
+  case "$said" in *'beyond a symbolic link'*) git diff-files -z --name-only --diff-filter=D -- "$scope" | git update-index -z --force-remove --stdin ;; esac
+  {}
+done
+git commit -qm change"#,
+        if scope.is_some() { "" } else { "exit 1" }
     )
+}
+
+/// On macOS, both name the same folder.
+fn spellings(scope: &str) -> Vec<String> {
+    let (one, two) = (scope.replace("e\u{301}", "\u{e9}"), scope.replace('\u{e9}', "e\u{301}"));
+    if one == two { vec![one] } else if cfg!(target_os = "macos") { vec![one, two] } else { vec![scope.into()] }
 }
 
 fn state(folder: &Path, part: &Path) -> String {
@@ -229,10 +253,18 @@ fn check_rows(page: &serde_json::Value, folder: &Path, part: &Path) -> String {
     for path in stored.iter().filter(|path| named(path) == ["deleted"]) {
         found += &format!("{path} is deleted on the page and still in the commit\n");
     }
+    for row in rows.iter().filter(|row| row["status"] != "deleted") {
+        let path = row["path"].as_str().unwrap_or_default();
+        if !path.ends_with('/') && !stored.iter().any(|name| name == path) {
+            found += &format!("{path} is {} on the page and not in the commit\n", row["status"]);
+        }
+    }
     found
 }
 
-fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Mutex<BTreeMap<&'static str, u32>>) -> Option<String> {
+type Ends = Mutex<BTreeMap<&'static str, u32>>;
+
+fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Ends) -> Option<String> {
     let end = |name| *ends.lock().expect("a list").entry(name).or_default() += 1;
     let tmp = TempDir::new();
     let part = tmp.path().join("part");
@@ -255,7 +287,7 @@ fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Mutex<BTree
         return differs(&format!("the two repositories are not the same\n{before}\n{twin}"));
     }
     let is_unmerged = !bash(&ours, &part, "git ls-files -u").stdout.is_empty();
-    let staged_outside = scope.is_some_and(|scope| !bash(&ours, &part, &format!("git diff --cached --name-only --no-renames -- . ':(exclude){scope}'")).stdout.is_empty());
+    let staged_outside = scope.is_some_and(|scope| !bash(&ours, &part, &format!("git -c core.precomposeunicode=false diff --cached --name-only --no-renames -- . {}", spellings(scope).iter().map(|name| format!("':(exclude){name}' ")).collect::<String>())).stdout.is_empty());
 
     let root = ours.to_str().expect("a name");
     let url_file = tmp.path().join("url");
@@ -278,15 +310,22 @@ fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Mutex<BTree
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let committed = run(senpai(["commit", "--repo", root, "--message", "change"]).env("GIT_AUTHOR_NAME", "Shop"));
+    let has_rows = page["repositories"][0]["files"].as_array().is_some_and(|rows| !rows.is_empty());
+    let is_nothing = committed.code != EXIT_OK || (!has_rows && committed.stdout.contains("\"commits\": []"));
     let said = format!("review {} {}commit {} {}", reviewed.code, reviewed.stderr, committed.code, committed.stderr);
     if is_unmerged || staged_outside {
         end("stopped");
-        let is_refused = if scope.is_none() { reviewed.code == EXIT_ERROR } else { committed.code != EXIT_OK || committed.stdout.contains("\"commits\": []") };
+        let is_refused = is_nothing && (!is_unmerged || (reviewed.code == EXIT_ERROR && reviewed.stderr.contains("has merge conflicts")));
         return if is_refused && state(&ours, &part) == before { None } else { differs(&format!("a conflict or a file outside the review must stop it (unmerged {is_unmerged})\n{said}")) };
     }
 
-    let hidden = bash(&ours, &part, "git ls-files -v | sed -n 's/^[Sa-z] //p'").stdout;
-    let is_hidden = |path: &str| reviewed.stderr.contains(&format!("the commit would also change {path}, which is not part of the review"));
+    let hidden = bash(&ours, &part, "git -c core.quotePath=false ls-files -v | sed -n 's/^[Sa-z] //p'").stdout;
+    let status = bash(&ours, &part, "git status --porcelain -z -uall").stdout;
+    let untracked: Vec<&str> = status.split('\0').filter_map(|line| line.strip_prefix("?? ")).collect();
+    let is_in = |path: &str, parent: &str| path.strip_prefix(parent.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'));
+    let is_replaced = |path: &str| untracked.iter().any(|new| is_in(path, new) || is_in(new, path));
+    let is_named = |path: &str| [format!("the commit would also change {path}, which"), format!("Git would not commit {path} as the page")].iter().any(|text| reviewed.stderr.contains(text));
+    let is_hidden = |path: &str| is_replaced(path) && is_named(path);
     if hidden.lines().any(is_hidden) && state(&ours, &part) == before {
         end("refused");
         return None;
@@ -295,8 +334,7 @@ fn compare(name: &str, steps: &[String], scope: Option<&str>, ends: &Mutex<BTree
     if added.code != EXIT_OK {
         end("nothing to commit");
         let is_same = state(&ours, &part) == before;
-        let is_empty = added.stdout.contains("nothing") || added.stdout.contains("no changes") || added.stderr.is_empty();
-        return if is_same && (committed.code != EXIT_OK || is_empty) { None } else { differs(&format!("plain Git made no commit: {}{}\n{said}", added.stdout, added.stderr)) };
+        return if is_same && is_nothing { None } else { differs(&format!("plain Git made no commit: {}{}\n{said}", added.stdout, added.stderr)) };
     }
     end("committed");
     let (expected, got) = (state(&plain, &part), state(&ours, &part));
@@ -312,7 +350,7 @@ fn senpai_commits_what_git_would_commit() {
     let range = std::env::var("SENPAI_TRIALS").unwrap_or_else(|_| "0-30".into());
     let (first, last) = range.split_once('-').expect("FIRST-LAST");
     let (next, last): (AtomicU64, u64) = (AtomicU64::new(first.parse().expect("a number")), last.parse().expect("a number"));
-    let (found, ends) = (Mutex::new(Vec::new()), Mutex::new(BTreeMap::new()));
+    let (found, ends) = (Mutex::new(Vec::new()), Ends::default());
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| loop {
@@ -329,8 +367,13 @@ fn senpai_commits_what_git_would_commit() {
     });
     println!("{:?}", ends.into_inner().expect("a list"));
     let mut found = found.into_inner().expect("a list");
-    for script in FOUND {
-        found.extend(compare("found before", &[START.into(), script.to_string()], None, &Mutex::default()));
+    for (script, scope, expected) in FOUND {
+        let ends = Ends::default();
+        found.extend(compare("found before", &[START.into(), script.to_string()], *scope, &ends));
+        let ends = ends.into_inner().expect("a list");
+        if !ends.contains_key(expected) {
+            found.push(format!("== found before: {ends:?}, not {expected}\n{script}\n"));
+        }
     }
     assert!(found.is_empty(), "{} differ\n{}", found.len(), found.join("\n"));
 }
