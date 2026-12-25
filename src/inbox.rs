@@ -23,7 +23,7 @@ use crate::address;
 use crate::diag;
 use crate::documents;
 use crate::error::{os_error, Error, Result};
-use crate::html::{self, Prepared, Session, Visitor};
+use crate::html::{self, Prepared, Session, TalkAction, Visitor};
 use crate::screenshots::Screenshots;
 use crate::json::{self, Object, Value};
 use crate::os;
@@ -33,6 +33,7 @@ use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
 use crate::reviewer::{self, Starter, Woken};
+use crate::talk::{self, Heard};
 use crate::work_page;
 
 pub(crate) const HOME_ENV: &str = "SENPAI_HOME";
@@ -122,7 +123,7 @@ fn build_id() -> String {
 // messages
 // ---------------------------------------------------------------------------
 
-fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<Value>> {
+pub(crate) fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<Value>> {
     let mut line = Vec::new();
     reader.take(MAX_MESSAGE_BYTES).read_until(b'\n', &mut line)?;
     if line.is_empty() {
@@ -136,7 +137,7 @@ fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<Value>> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.0))
 }
 
-fn write_message(stream: &mut impl Write, value: &Value) -> std::io::Result<()> {
+pub(crate) fn write_message(stream: &mut impl Write, value: &Value) -> std::io::Result<()> {
     let mut line = json::dumps(value, json::COMPACT);
     line.push('\n');
     stream.write_all(line.as_bytes())?;
@@ -355,6 +356,21 @@ pub fn request(message: Object) -> Result<Object> {
 
 pub(crate) fn request_in_time(message: Object) -> Result<Object> {
     exchange_within(message, Some(ANSWER_WAIT)).map(|(_, reply)| reply)
+}
+
+/// Starts no service, because an open review lives only in the one that runs.
+pub(crate) fn talk_to_running_service(message: Object) -> Result<Option<(BufReader<UnixStream>, Object)>> {
+    let Ok(mut stream) = connect(&socket_path()?) else { return Ok(None) };
+    let failure = |e: std::io::Error| Error::Launcher(format!("unable to reach the senpai service: {}", os_error(&e, None)));
+    write_message(&mut stream, &Value::Object(message.with("build", build_id()))).map_err(failure)?;
+    let mut reader = BufReader::new(stream);
+    match read_message(&mut reader).map_err(failure)? {
+        Some(Value::Object(reply)) => match reply.get("error").and_then(Value::as_pystr) {
+            Some(error) => Err(Error::Launcher(error.display())),
+            None => Ok(Some((reader, reply))),
+        },
+        _ => Err(Error::Launcher("the senpai service stopped".into())),
+    }
 }
 
 /// macOS refuses this only for a connection that the service closed, and a read
@@ -701,6 +717,11 @@ fn present(surface: Surface, browser: bool, id: &Value, page: &str, inbox: &str,
     }
 }
 
+fn answer_key() -> Option<PyStr> {
+    let written = std::fs::read_to_string(std::env::var_os(reviewer::ANSWER_KEY_FILE_ENV)?).ok()?;
+    json::loads_str(&written).ok()?.as_pystr().cloned()
+}
+
 fn url_file() -> Option<Vec<u8>> {
     std::env::var_os(URL_FILE_ENV).map(|v| os::path_bytes(std::path::Path::new(&v)))
 }
@@ -746,6 +767,7 @@ pub fn submit_review(prepared: &Prepared, browser: bool, lifetime: f64, idle: f6
         .with("places", Value::Array(prepared.places.iter().map(Value::from).collect()))
         .with("payload", prepared.payload.clone())
         .with("browser", matches!(surface, Surface::Browser))
+        .with("answer_key", answer_key())
         .with("lifetime", Value::Float(lifetime))
         .with("idle", Value::Float(idle));
     if let Some(screenshots) = &prepared.screenshots {
@@ -1286,7 +1308,8 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
                 mode,
                 screenshots,
             };
-            let session = Arc::new(Session::new(&prepared, os::token_urlsafe(24), None));
+            let answer_key = text_field(&message, "answer_key").map(|key| key.display());
+            let session = Arc::new(Session::new(&prepared, os::token_urlsafe(24), None).answered_with(answer_key, payload));
             let item_url = format!("{}{}/", service.base_url(), session.token());
             let limits = Limits { lifetime: seconds(&message, "lifetime"), idle: seconds(&message, "idle") };
             let id = service.add(title.clone(), places, Kind::Review { session: Arc::clone(&session), mode }, limits);
@@ -1299,13 +1322,18 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             }
             service.announce(browser, &title);
             let watched = Arc::clone(&session);
-            on_disconnect(reader, move || watched.stop());
+            on_disconnect(reader, move || {
+                watched.talk().end(&"stopped".into());
+                watched.stop();
+            });
             let limited = Arc::clone(&session);
             thread::spawn(move || limited.end_at_limits(limits.lifetime, limits.idle, None));
             let result = session.wait();
+            session.talk().end(&result.decision.as_str().into());
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
         }
+        talk::OP => serve_answers(service, &message, reader, writer),
         "ask" => {
             if title.strip().is_empty() {
                 let _ = reply(&mut writer, Object::new().with("error", "a question needs text"));
@@ -1397,6 +1425,56 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         _ => {
             let _ = reply(&mut writer, Object::new().with("error", "unknown request"));
         }
+    }
+}
+
+/// The key proves that this is the command that opened the review: it is only in
+/// the private recovery folder, and never on the page.
+fn serve_answers(service: &Service, message: &Object, reader: BufReader<UnixStream>, mut writer: UnixStream) {
+    let key = text_field(message, "key").map(|key| key.display()).unwrap_or_default();
+    let session = service.lock().items.iter().find_map(|item| match &item.kind {
+        Kind::Review { session, .. } if session.talk().is_answered_by(&key) => Some(Arc::clone(session)),
+        _ => None,
+    });
+    let mut say = |value: Object| write_message(&mut writer, &Value::Object(value)).is_ok();
+    let Some(session) = session.filter(|session| !session.talk().has_ended()) else {
+        say(Object::new().with("ended", true));
+        return;
+    };
+    let talk = session.talk();
+    talk.note_change(message.get("changed"));
+    let answered = message.get("question").and_then(Value::as_int).map(|number| talk.answer(number, text_field(message, "text"), text_field(message, "change")));
+    let shown = match answered.transpose() {
+        Ok(shown) => shown,
+        Err(error) => {
+            say(Object::new().with("error", error));
+            return;
+        }
+    };
+    let listener = talk.listen();
+    if !say(Object::new().with("shown", shown).with("listens", listener.is_some())) {
+        return listener.into_iter().for_each(|listener| talk.leave(listener));
+    }
+    let Some(listener) = listener else { return };
+    let heard_by = Arc::clone(&session);
+    thread::spawn(move || {
+        let mut reader = reader;
+        while let Ok(Some(message)) = read_message(&mut reader) {
+            heard_by.talk().note_change(message.get("changed"));
+            if let Some(number) = message.get("received").and_then(Value::as_int) {
+                heard_by.talk().received(listener, number);
+            }
+        }
+        heard_by.talk().leave(listener);
+    });
+    match talk.hear(listener) {
+        Heard::Question(question) => {
+            if say(Object::new().with("question", question)) {
+                talk.wait_until_received(listener);
+            }
+        }
+        Heard::Ended => drop(say(Object::new().with("ended", true))),
+        Heard::Nothing => {}
     }
 }
 
@@ -1551,6 +1629,7 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
 
 enum PhoneAction {
     Decide { session: Arc<Session>, is_document: bool },
+    Talk { session: Arc<Session>, action: TalkAction },
     Answer,
     AnswerTask,
     Keep,
@@ -1567,6 +1646,8 @@ impl PhoneAction {
             [token, "api", kind @ ("decision" | "doc-decision")] => {
                 Some(Self::Decide { session: service.session(token)?, is_document: kind == "doc-decision" })
             }
+            [token, "api", "ask"] => Some(Self::Talk { session: service.session(token)?, action: TalkAction::Ask }),
+            [token, "api", "take-back"] => Some(Self::Talk { session: service.session(token)?, action: TalkAction::TakeBack }),
             _ => None,
         }
     }
@@ -1600,6 +1681,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str
     }
     match action {
         PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
+        PhoneAction::Talk { session, action } => html::talk(&session, request, action, &body),
         PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone { acts: true }),
         PhoneAction::AnswerTask => work_page::serve_task_answer(request, &body),
         PhoneAction::Keep => work_page::serve_keep(request, &body),

@@ -7,6 +7,7 @@
 mod address;
 mod agent_checks;
 mod agents;
+mod answer;
 mod cli;
 mod commands;
 mod commit;
@@ -46,6 +47,7 @@ mod simulators;
 mod screenshots;
 mod session;
 mod snapshot;
+mod talk;
 mod tui;
 mod watch;
 mod work;
@@ -80,6 +82,7 @@ fn main() -> ExitCode {
         Some("address") => Some(address::main),
         Some("phone") => Some(phone::main),
         Some("ask") => Some(inbox::ask_main),
+        Some("answer") => Some(answer::main),
         Some("tui") => Some(tui::main),
         Some("skill") => Some(skill::main),
         Some("install") => Some(install::main),

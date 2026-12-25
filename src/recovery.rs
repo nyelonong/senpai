@@ -12,6 +12,8 @@ use crate::os;
 use crate::pystr::PyStr;
 use crate::result::ReviewResult;
 
+pub const ANSWER_KEY: &str = "answer-key.json";
+
 pub struct Recovery {
     pub directory: Vec<u8>,
     review_id: PyStr,
@@ -124,6 +126,13 @@ impl Recovery {
 
     pub fn url_file(&self) -> Vec<u8> {
         join(&self.directory, "browser-url.txt")
+    }
+
+    /// Who can read this file can answer the questions of the person. The page
+    /// never gets the key.
+    pub fn create_answer_key(&self) -> Result<Vec<u8>> {
+        self.write_json(ANSWER_KEY, &Value::from(os::token_urlsafe(24)), true)?;
+        Ok(join(&self.directory, ANSWER_KEY))
     }
 
     pub fn finish(&self, result: &ReviewResult, exit_code: i32) -> Result<()> {

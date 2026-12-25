@@ -27,6 +27,7 @@ use crate::request::{parse_request_json, DocumentRequest, Repository, ReviewRequ
 use crate::result::{is_annotation, is_document_annotation, validate_decision_semantics, ReviewResult};
 use crate::reviewer::Starter;
 use crate::screenshots::Screenshots;
+use crate::talk::Talk;
 use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
 
 pub const PRODUCER: &str = "html_review.py";
@@ -841,6 +842,7 @@ pub(crate) struct Session {
     close_generation: AtomicU64,
     stopped: AtomicBool,
     close_grace: Option<Duration>,
+    talk: Talk,
 }
 
 impl Session {
@@ -865,7 +867,24 @@ impl Session {
             close_generation: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             close_grace,
+            talk: Talk::new(None, &prepared.payload),
         }
+    }
+
+    pub(crate) fn answered_with(self, key: Option<String>, payload: &Value) -> Self {
+        Self { talk: Talk::new(key, payload), ..self }
+    }
+
+    pub(crate) fn talk(&self) -> &Talk {
+        &self.talk
+    }
+
+    /// The same check as for the target of a comment.
+    fn line_target(&self, target: &Value) -> std::result::Result<Value, String> {
+        let comment = Object::new().with("text", "a question").with("target", target.clone());
+        let decision = Object::new().with("decision", "request-changes").with("annotations", vec![Value::Object(comment)]);
+        let checked = parse_decision(&Value::Object(decision), &self.review_id, self.document.as_ref(), &self.index).map_err(|e| e.0)?;
+        Ok(checked.annotations.first().and_then(|comment| comment.get("target")).cloned().unwrap_or(Value::Null))
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -1127,6 +1146,9 @@ fn route(session: &Session, path: &str, visitor: Visitor) -> Option<String> {
         ["api", "doc"] => "doc".into(),
         ["api", "doc-decision"] => "doc-decision".into(),
         ["api", "closing"] => "closing".into(),
+        ["api", "questions"] => "questions".into(),
+        ["api", "ask"] => "ask".into(),
+        ["api", "take-back"] => "take-back".into(),
         ["api", "screenshots", _] => "screenshot".into(),
         ["font", name] if FONTS.iter().any(|(n, _)| n == name) => "font".into(),
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
@@ -1168,6 +1190,23 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TalkAction {
+    Ask,
+    TakeBack,
+}
+
+pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkAction, body: &[u8]) {
+    let done = match action {
+        TalkAction::Ask => session.talk.ask(body, |target| session.line_target(target)),
+        TalkAction::TakeBack => session.talk.take_back(body),
+    };
+    match done {
+        Ok(reply) => respond_json(request, reply),
+        Err((status, message)) => fail(request, status, &message),
+    }
+}
+
 pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_menu: bool, visitor: Visitor) {
     let (path, query) = split_target(request.url());
     let Some(mut request) = diagram_asset(request, &path) else { return };
@@ -1192,6 +1231,10 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
             Some("review" | "doc") => {
                 respond(request, 200, session.payload_json.clone(), "application/json; charset=utf-8");
             }
+            Some("questions") => {
+                let seen = query_value(&query, "seen").and_then(|seen| seen.parse().ok());
+                respond_json(request, session.talk.page_value(seen));
+            }
             Some("font") => {
                 let data = FONTS.iter().find(|(n, _)| *n == last).map(|(_, d)| d.to_vec()).unwrap_or_default();
                 respond(request, 200, data, "font/woff2");
@@ -1208,7 +1251,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         },
         tiny_http::Method::Post => match route.as_deref() {
             Some("screenshot") => fail(request, 405, "screenshot needs GET"),
-            Some(other @ ("page" | "review" | "doc" | "font" | "vendor")) => {
+            Some(other @ ("page" | "review" | "doc" | "font" | "vendor" | "questions")) => {
                 let message = format!("{other} needs POST");
                 fail(request, 405, &message)
             }
@@ -1227,6 +1270,13 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
                 let is_document = kind == "doc-decision";
                 match read_decision(&mut request) {
                     Ok(body) => decide(session, request, is_document, &body),
+                    Err((status, message)) => fail(request, status, message),
+                }
+            }
+            Some(kind @ ("ask" | "take-back")) => {
+                let action = if kind == "ask" { TalkAction::Ask } else { TalkAction::TakeBack };
+                match read_decision(&mut request) {
+                    Ok(body) => talk(session, request, action, &body),
                     Err((status, message)) => fail(request, status, message),
                 }
             }

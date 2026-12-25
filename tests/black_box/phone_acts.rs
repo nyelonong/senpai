@@ -24,6 +24,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_phone_answers_the_question_that_it_shows", a_phone_answers_the_question_that_it_shows),
     ("a_phone_answers_a_task_with_face_id", a_phone_answers_a_task_with_face_id),
     ("a_phone_asks_for_programs_with_face_id", a_phone_asks_for_programs_with_face_id),
+    ("a_phone_asks_about_a_review_with_face_id", a_phone_asks_about_a_review_with_face_id),
 ];
 
 const SPKI_P256: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
@@ -431,4 +432,41 @@ fn a_phone_asks_for_programs_with_face_id() {
         assert!(known.status != 403 && known.status != 204, "the request came through: {} {}", known.status, known.text());
         assert_eq!(phone.act(&phones, &path, "{}").status, 400, "{action}");
     }
+}
+
+fn a_phone_asks_about_a_review_with_face_id() {
+    let phones = Phones::new();
+    let phone = FaceId::add(&phones, "pocket", 7);
+    let only_looks = phones.add("tablet");
+    let desk = &phones.service.desk;
+    let plan = desk.tmp.path().join("plans/plan.md");
+    write(&plan, "# Plan\n\nSell cups.\n");
+    let folder = desk.tmp.path().join("recovery");
+    let started = |args: &[&str]| spawn(desk.command(args).env(INBOX_ENV, "1").env(NO_BROWSER_ENV, "1").env(REVIEWER_ENV, "html"));
+    let folder_text = folder.to_str().unwrap();
+    let review = started(&["review-doc", "--criterion", "clear", "--doc", plan.to_str().unwrap(), "--recovery-dir", folder_text]);
+    let waits = started(&["answer", "--recovery-dir", folder_text]);
+    let key = phones.service.sign_in();
+    let path = wait_for(10.0, "the review", || {
+        phones.service.get("/inbox/api/items", Some(&key)).json()["items"][0]["url"].as_str().map(str::to_string)
+    });
+    let state = || phones.get(&phone.cookie, &format!("{path}api/questions")).json();
+    wait_for(10.0, "the agent", || (state()["listens"] == json!(true)).then_some(()));
+
+    let ask = json!({"id": "a", "text": "Which cups?", "about": {"scope": "review"}}).to_string();
+    let address = format!("{path}api/ask");
+    for cookie in [&phone.cookie, &only_looks] {
+        assert_eq!(phones.call(cookie, "POST", &address, &ask).status, 403);
+    }
+    let proof = Answer::from(&phones).sign(&phone.key, &phone.nonce(&phones), &address, "{}");
+    assert_eq!(phone.send(&phones, &address, &ask, &proof).status, 403, "Face ID was for another text");
+    assert_eq!(state()["questions"], json!([]));
+    let sent = phone.act(&phones, &address, &ask);
+    assert_eq!(sent.status, 200, "{}", sent.text());
+    let heard = finish(waits, 15);
+    assert_eq!(heard.json()["question"]["text"], json!("Which cups?"), "{heard:?}");
+    assert_eq!(phones.call(&phone.cookie, "POST", &format!("{path}api/take-back"), r#"{"number":1}"#).status, 403);
+    assert_eq!(phone.act(&phones, &format!("{path}api/take-back"), r#"{"number":1}"#).status, 200);
+    assert_eq!(state()["questions"], json!([]));
+    stop(review);
 }

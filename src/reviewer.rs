@@ -23,6 +23,7 @@ pub const HTML_REVIEWER: &str = "html";
 pub const RDG_REVIEWER: &str = "rdg";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
 pub const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
+pub const ANSWER_KEY_FILE_ENV: &str = "SENPAI_ANSWER_KEY_FILE";
 const CLIENT_ENV: &str = "SENPAI_CLIENT_PID";
 
 /// Reviewer precedence: TASK_REVIEW_REVIEWER, RDG_CONTROL_COMMAND, then the
@@ -286,6 +287,7 @@ pub struct Launch<'a> {
     pub timeout: Option<u64>,
     pub timed_out: &'a str,
     pub url_file: Option<Vec<u8>>,
+    pub answer_key_file: Option<Vec<u8>>,
     pub screenshot_dir: Option<&'a str>,
     pub rex_block: Option<&'a str>,
 }
@@ -424,6 +426,10 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
     if let Some(path) = &launch.url_file {
         command.env(URL_FILE_ENV, os::os_path(path));
     }
+    match &launch.answer_key_file {
+        Some(path) => command.env(ANSWER_KEY_FILE_ENV, os::os_path(path)),
+        None => command.env_remove(ANSWER_KEY_FILE_ENV),
+    };
     let _guard = SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
     let interruption = "the review was interrupted; no approval was returned";
     if interrupted() {
