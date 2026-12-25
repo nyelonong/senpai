@@ -396,7 +396,7 @@ enum Screen {
     Sent(Sent),
 }
 
-/// What the screen says after a decision, until the client has recorded it.
+/// What the screen says from a decision on: sent, then recorded, refused or not confirmed.
 struct Words {
     sent: &'static str,
     until_then: &'static str,
