@@ -15,6 +15,9 @@ use crate::work::{failed, Outcome};
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
+mod search;
+pub(crate) use search::search;
+
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
 const FOUND_ALIVE: Duration = Duration::from_secs(600);
 const TITLE_BYTES: u64 = 4096;
@@ -202,12 +205,22 @@ fn last_names(path: &Path, count: usize) -> String {
     names[names.len().saturating_sub(count)..].join("/")
 }
 
-pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
+struct Listed {
+    path: PathBuf,
+    home: PathBuf,
+}
+
+struct Found {
+    files: Vec<Listed>,
+    problems: Vec<Value>,
+}
+
+fn find() -> Result<Found, Refusal> {
     let folders = folders().map_err(|error| (500, error))?;
     if folders.is_empty() {
         return Err((404, "The config lists no `folders` with documents.".into()));
     }
-    let (mut documents, mut problems, mut known) = (Vec::new(), Vec::new(), HashSet::new());
+    let (mut all, mut problems, mut known) = (Vec::new(), Vec::new(), HashSet::new());
     for folder in &folders {
         let homes = homes_of(folder).unwrap_or_else(|problem| {
             problems.push(Value::from(problem));
@@ -222,17 +235,28 @@ pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
                 problems.push(Value::from(failed("read", &top, &error)));
             }
             paths.retain(|path| known.insert(path.clone()));
-            documents.extend(paths.into_iter().filter_map(|path| look_at(path, &home, visitor)));
+            all.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
         }
     }
+    Ok(Found { files: all, problems })
+}
+
+fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
+    let mut shared: HashMap<String, usize> = HashMap::new();
+    for home in homes {
+        *shared.entry(last_names(home, 1)).or_default() += 1;
+    }
+    let name_of = |home: &Path| if shared[&last_names(home, 1)] > 1 { last_names(home, 2) } else { last_names(home, 1) };
+    homes.iter().map(|home| (*home, name_of(home))).collect()
+}
+
+pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
+    let Found { files, problems } = find()?;
+    let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
     documents.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
     let homes: BTreeSet<&Path> = documents.iter().map(|document| document.home.as_path()).collect();
-    let name_of = |home: &Path| {
-        let name = last_names(home, 1);
-        let is_shared = homes.iter().filter(|other| last_names(other, 1) == name).count() > 1;
-        if is_shared { last_names(home, 2) } else { name }
-    };
-    let homes_shown = homes.iter().map(|home| Value::Object(Object::new().with("name", name_of(home)).with("path", home.to_string_lossy().as_ref())));
+    let names = home_names(&homes);
+    let homes_shown = homes.iter().map(|home| Value::Object(Object::new().with("name", names[home].as_str()).with("path", home.to_string_lossy().as_ref())));
     let index: HashMap<&Path, usize> = homes.iter().enumerate().map(|(at, home)| (*home, at)).collect();
     let shown = documents.iter().map(|document| {
         let name = document.path.strip_prefix(&document.home).unwrap_or(&document.path);

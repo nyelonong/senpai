@@ -19,7 +19,7 @@ compared to archive members; the task-list wrapper and Allo are the stated excep
 | `vendor/markdown-it-task-lists.min.js` | [markdown-it-task-lists 2.1.0](https://registry.npmjs.org/markdown-it-task-lists/2.1.0) | `dist/markdown-it-task-lists.min.js`, existing wrapper modification | [ISC](vendor/LICENSE.markdown-it-task-lists.txt) |
 | `vendor/markdown-it-footnote.min.js` | [markdown-it-footnote 4.0.0](https://registry.npmjs.org/markdown-it-footnote/4.0.0) | `dist/markdown-it-footnote.min.js` | [MIT](vendor/LICENSE.markdown-it-footnote.txt) |
 | `vendor/highlight.min.js` | [@highlightjs/cdn-assets 11.10.0](https://registry.npmjs.org/%40highlightjs%2Fcdn-assets/11.10.0) | `highlight.min.js` | [BSD-3-Clause](vendor/LICENSE.highlight.js.txt) |
-| `vendor/mermaid.min.js` | [mermaid 11.4.1](https://registry.npmjs.org/mermaid/11.4.1) | `dist/mermaid.min.js` | [MIT](vendor/LICENSE.mermaid.txt), mixed bundled licenses in NOTICE |
+| `vendor/mermaid.min.js` | [mermaid 13.0.0](https://registry.npmjs.org/mermaid/13.0.0) | `dist/mermaid.min.js` | [MIT](vendor/LICENSE.mermaid.txt), ported code in NOTICE |
 | `fonts/inter-latin-var.woff2` | [@fontsource-variable/inter 5.0.20](https://registry.npmjs.org/%40fontsource-variable%2Finter/5.0.20) | `files/inter-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-inter.txt) |
 | `fonts/source-serif-4-latin-var.woff2` | [@fontsource-variable/source-serif-4 5.0.20](https://registry.npmjs.org/%40fontsource-variable%2Fsource-serif-4/5.0.20) | `files/source-serif-4-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-source-serif-4.txt), Reserved Font Name Source |
 | `fonts/jetbrains-mono-400.woff2` | [@fontsource/jetbrains-mono 5.0.20](https://registry.npmjs.org/%40fontsource%2Fjetbrains-mono/5.0.20) | `files/jetbrains-mono-latin-400-normal.woff2` | [OFL-1.1](fonts/OFL.txt) |
@@ -50,21 +50,12 @@ No other asset was upgraded or modified during public-readiness preparation.
 
 ## Bundled attribution and version limits
 
-Mermaid's byte-matching 11.4.1 package includes `dist/mermaid.min.js.map`. Its
-source paths identify 70 package/version pairs, including repeated versions of
-some dependencies. NOTICE maps those pairs to their complete published legal
-texts and textual third-party notices; identical texts are deduplicated without
-dropping any component mapping. Licenses include MIT, ISC, BSD-3-Clause and
-Apache-2.0; DOMPurify preserves its MPL-2.0 OR Apache-2.0 dual terms. Khroma's
-package license text supplies MIT even though its metadata field is absent.
-Top-level Mermaid MIT does not relabel these components. Original Lodash,
-Underscore and Cytoscape embedded credits remain present.
-
-Mermaid's Jison-generated parser/lexer glue and Cytoscape's embedded MIT credits
-have additional attribution in NOTICE. Jison and jQuery reference notice versions
-are labeled as references, not unsupported source-map or embedded-build pins.
-Jison-lex's published README/source declares MIT without a separate copyright
-notice; that absence and the provided standard terms are stated explicitly.
+Mermaid 13.0.0 lists only packages of its own project as dependencies, and the
+paths in the unminified `dist/mermaid.js` name no other source. Its package has no
+source map. The file opens with the notices of the code that was ported into it
+(BSD-3-Clause, ISC and MIT); NOTICE repeats them. The file holds more of them than
+the `THIRD_PARTY_NOTICES` of the package. The tarball has the integrity
+`sha512-0Uk8PJOpT+swi1Pl+tuja0rpeBFNpC8KXNQwFqyBvggxR3ywmM6fA4JJDSJCTjFvPHSjlly7dsuedjHZR4GGIQ==`.
 
 Markdown-it's release commit `0fe7ccb4b7f30236fb05f623be6924961d296d3d`
 has no dependency lock and its published browser build has no source map. Its
@@ -85,7 +76,7 @@ modification. They are content checks, not a security or vulnerability assessmen
 | `vendor/markdown-it-task-lists.min.js` | `4f3b23f41bb3787957da2602fbccc4df0d017928c1fce62583159e096b832a81` |
 | `vendor/markdown-it-footnote.min.js` | `d6fee58a3b56c5742fa18f3e01f1d317cc99975683ebd39c9195cb2aff0c2e42` |
 | `vendor/highlight.min.js` | `471ef9ae90c407af440fcdc48edfeeb562106b3267bd12d99071c162fb52ed32` |
-| `vendor/mermaid.min.js` | `a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e` |
+| `vendor/mermaid.min.js` | `bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5` |
 | `fonts/inter-latin-var.woff2` | `f052ee44c3728dfd23aba8a4567150bc314d23903026fbb6ad089422c2df56af` |
 | `fonts/source-serif-4-latin-var.woff2` | `42c9a2125f752f225d8aa7b1d95075c4c6a7f91e78d521a50ae318b9ab15bd04` |
 | `fonts/jetbrains-mono-400.woff2` | `7c53386f55c866c1b4c9309c4bcf74eda10896aab3a1780b0af5cc4976e27a27` |

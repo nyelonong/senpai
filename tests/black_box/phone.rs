@@ -379,6 +379,12 @@ fn a_phone_reads_the_documents_without_a_key() {
     let refused = phones.get(&cookie, &address("server.md"));
     assert!(refused.status == 403 && refused.text().contains("your computer") && !refused.text().contains("Sell cups."), "{}", refused.text());
     assert_eq!(phones.service.get(&address("server.md"), Some(&key)).status, 200);
+    let search = "/api/search?q=sell%20cups";
+    assert_eq!((phones.get("", search).status, phones.service.get(search, None).status), (401, 401));
+    assert_eq!(phones.call(&cookie, "POST", search, "{}").status, 403);
+    let found = phones.get(&cookie, search);
+    assert!(found.status == 200 && found.json()["total"] == 1 && !found.text().contains("server.md") && !found.text().contains(&token), "{}", found.text());
+    assert_eq!(phones.service.get(search, Some(&key)).json()["total"], 2);
 }
 
 pub fn waiting_review(phones: &Phones) -> (std::process::Child, String, String) {

@@ -124,7 +124,8 @@ A lint runs only when you call it, for example from a script in `checks`. See [R
 
 `senpai work` and `senpai task` keep the tasks of your agents. `senpai open` shows one page with
 what waits for you, your works and what runs. Press `⌘K` there to jump to anything.
-It also shows the Markdown files of the [folders that you list](REFERENCE.md#documents).
+It also shows the Markdown files of the [folders that you list](REFERENCE.md#documents), and
+**Jump to** searches their text.
 A work has a goal, and it ends as `done` or as `dropped`:
 
 ```sh
@@ -133,6 +134,19 @@ senpai work park shop-checkout --note "Waits for the bank"
 senpai work resume shop-checkout
 senpai work close shop-checkout --outcome done
 ```
+
+A task can ask you something. You answer it on the page of the task, and the agent that waits
+for it goes on:
+
+```sh
+senpai task set 4 --status waiting --waits me --note "The bank closes its old form on Monday" \
+  --choice "Back to the card" --choice "Shop credit" --why "No new screen" --due "2026-12-28 17:00"
+senpai task wait 4      # blocks until you answered, then prints the answer
+```
+
+The first choice is what the agent recommends. You can also answer in your own words. Tasks with a
+deadline come first in **For you**. senpai starts no agent: when none waits, the page shows the
+words to give to one. You can change an answer until an agent read it. It approves no review.
 
 Without a config nothing is limited. To keep fewer things open, add rules to the global config:
 
@@ -177,8 +191,8 @@ senpai open             # signs your browser in, once
 
 A phone can show your work, the waiting reviews and the running programs through
 [Tailscale](https://tailscale.com), your own private network. You can also decide a review, answer
-a question, and stop or keep a program there. The page opens only with Face ID, your fingerprint or
-the passcode of the phone.
+a question or a task, and stop or keep a program there. The page opens only with Face ID, your
+fingerprint or the passcode of the phone.
 
 ```sh
 senpai phone add        # prints an address and a code
@@ -201,7 +215,7 @@ senpai phone remove phone
 - The phone asks for your face or finger each time that you open the page, and again after 5 minutes
   away from it. While you read it stays open. Until you confirm, your computer sends the phone nothing
   of your work. An iPhone that ends the page in the background asks sooner.
-- The phone asks again for each action. That signature is for one review or
+- The phone asks again for each action. That signature is for one review, task or
   program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
   still compares the diff with the one that you saw, as it does for each approval.
 - Face ID can be turned on only right after the code. When a phone cannot open senpai, or lost its

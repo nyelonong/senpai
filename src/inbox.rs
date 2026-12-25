@@ -1602,6 +1602,7 @@ fn add_passkey(service: &Service, mut request: tiny_http::Request, path: &str) {
 enum PhoneAction {
     Decide { session: Arc<Session>, is_document: bool },
     Answer,
+    AnswerTask,
     Keep,
     Stop,
 }
@@ -1610,6 +1611,7 @@ impl PhoneAction {
     fn find(service: &Service, parts: &[&str]) -> Option<Self> {
         match *parts {
             ["inbox", "api", "answer"] | ["api", "answer"] => Some(Self::Answer),
+            ["inbox", "api", "task-answer"] | ["api", "task-answer"] => Some(Self::AnswerTask),
             ["api", "running", "keep"] => Some(Self::Keep),
             ["api", "running", "stop"] => Some(Self::Stop),
             [token, "api", kind @ ("decision" | "doc-decision")] => {
@@ -1649,6 +1651,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, path: &str
     match action {
         PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
         PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone),
+        PhoneAction::AnswerTask => work_page::serve_task_answer(request, &body),
         PhoneAction::Keep => work_page::serve_keep(request, &body),
         PhoneAction::Stop => work_page::serve_stop(request, &body),
     }
@@ -1733,6 +1736,10 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get, ["api", "works", work, task, name]) => work_page::serve_task_text(request, work, task, name, visitor),
         (tiny_http::Method::Get, ["api", "documents"]) => work_page::reply_text(request, documents::list(visitor)),
         (tiny_http::Method::Get, ["api", "documents", path @ ..]) => work_page::reply_text(request, documents::read(path, visitor)),
+        (tiny_http::Method::Get, ["api", "search"]) => {
+            let words = html::query_value(&html::split_target(request.url()).1, "q").unwrap_or_default();
+            work_page::reply_text(request, documents::search(&words, visitor));
+        }
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {
                 service.close_page();
@@ -1756,6 +1763,10 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         },
         (tiny_http::Method::Post, ["api", "running", "stop"]) => match read_answer(&mut request) {
             Ok(body) => work_page::serve_stop(request, &body),
+            Err((status, message)) => html::fail(request, status, message),
+        },
+        (tiny_http::Method::Post, ["api", "task-answer"]) => match read_answer(&mut request) {
+            Ok(body) => work_page::serve_task_answer(request, &body),
             Err((status, message)) => html::fail(request, status, message),
         },
         (tiny_http::Method::Post, ["api", "answer"]) => {

@@ -1099,7 +1099,7 @@ pub(crate) fn percent_decode(text: &str) -> String {
 }
 
 /// The first non-blank value of `key`, decoded as `urllib.parse.parse_qs` does.
-fn query_value(query: &str, key: &str) -> Option<String> {
+pub(crate) fn query_value(query: &str, key: &str) -> Option<String> {
     let decode = |part: &str| percent_decode(&part.replace('+', " "));
     query.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;

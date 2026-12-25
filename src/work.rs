@@ -3,12 +3,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::config::{Config, WorkRules};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
+use crate::question::{self, Answer, Question};
 use crate::{diag, inbox, os, yaml};
 
 pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
@@ -47,8 +49,8 @@ The global config can hold rules; without them nothing is limited or asked:
     close_questions:               close needs one --answer TEXT for each, in order
       - What still runs, and who owns it?
 ";
-const TASK_USAGE: &str = "usage: senpai task {add,set,sketch,attach,list} ...\n";
-const TASK_HELP: &str = "usage: senpai task {add,set,sketch,attach,list} ... [--work ID]
+pub(crate) const TASK_USAGE: &str = "usage: senpai task {add,set,sketch,attach,list,wait} ...\n";
+const TASK_HELP: &str = "usage: senpai task {add,set,sketch,attach,list,wait} ... [--work ID]
 
 Change or list the tasks of one piece of work. --work defaults to SENPAI_WORK.
 
@@ -57,14 +59,25 @@ Change or list the tasks of one piece of work. --work defaults to SENPAI_WORK.
   sketch ID FILE                   save its sketch, Markdown with mermaid; - reads stdin
   attach ID FILE...                copy mockups or proof into it
   list [--json]                    every task, its status and its next step
+  wait ID                          wait until the user answers the task on the page, and print
+                                   the answer; the task is doing after that
 
-fields: --status S, --waits W, --note TEXT, --next TEXT
+fields: --status S, --waits W, --note TEXT, --next TEXT, --due TIME
+        --choice TEXT, once for each, and --why TEXT
 
 statuses: todo, doing, waiting, blocked, later, done
   waiting needs --waits: a name, \"me\" for the person who reads the page, or \"task 2\"
   blocked needs --note, the reason
   a new status drops the old --waits and --note
 --next is what the next session does first; it stays until the task is done
+--due is a day and a time of this computer, such as \"2026-12-28 17:00\"; it stays until
+  the task is done, and --due none takes it away
+--choice is an answer that the user can pick, for a task that waits for \"me\". The first
+  one is what you recommend, and --why says why. One alone is an action, such as
+  \"I restarted it\". Without any, the user writes the answer. A new status drops both.
+wait exits 0 with {\"option\": TEXT or null, \"text\": TEXT, \"question\": {...}}, and 2 when it ends without an
+  answer: the question changed, or TASK_REVIEW_TIMEOUT seconds passed (3600). After that
+  time the question stays on the page
 ";
 
 pub(crate) type Outcome<T> = Result<T, String>;
@@ -99,7 +112,7 @@ impl Arguments {
                 return Err(format!("unknown option: {argument}"));
             };
             let values = parsed.options.entry(name.to_string()).or_default();
-            if !values.is_empty() && !["--repo", "--answer"].contains(&name) {
+            if !values.is_empty() && !["--repo", "--answer", "--choice"].contains(&name) {
                 return Err(format!("{name} is given twice"));
             }
             values.push(value);
@@ -109,6 +122,10 @@ impl Arguments {
 
     pub(crate) fn option(&self, name: &str) -> Option<&str> {
         self.options.get(name).and_then(|values| values.first()).map(String::as_str)
+    }
+
+    pub(crate) fn all(&self, name: &str) -> &[String] {
+        self.options.get(name).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn exactly<const N: usize>(&self, names: [&str; N]) -> Outcome<[&str; N]> {
@@ -123,7 +140,7 @@ impl Arguments {
         &self.positional
     }
 
-    fn work(&self) -> Outcome<String> {
+    pub(crate) fn work(&self) -> Outcome<String> {
         let id = match self.option("--work") {
             Some(id) => id.to_string(),
             None => std::env::var(WORK_ENV)
@@ -160,7 +177,7 @@ pub(crate) fn task_id(text: &str) -> Outcome<u32> {
         .ok_or_else(|| format!("{text:?} is not a task id"))
 }
 
-fn one_line(what: &str, text: &str) -> Outcome<String> {
+pub(crate) fn one_line(what: &str, text: &str) -> Outcome<String> {
     line_of(what, text, MAX_TEXT_CHARS)
 }
 
@@ -182,7 +199,7 @@ pub(crate) struct Task {
     pub(crate) name: String,
     pub(crate) status: String,
     pub(crate) waits: Option<String>,
-    note: Option<String>,
+    pub(crate) note: Option<String>,
     pub(crate) next: Option<String>,
     pub(crate) updated: Option<String>,
 }
@@ -201,6 +218,10 @@ impl Task {
             (status, Some(_), _) if status != "waiting" => Err("--waits needs the status waiting".into()),
             _ => Ok(()),
         }
+    }
+
+    pub(crate) fn waits_for_me(&self) -> bool {
+        self.status == "waiting" && self.waits.as_deref() == Some("me")
     }
 
     pub(crate) fn waits_for_task(&self) -> Outcome<Option<u32>> {
@@ -245,13 +266,13 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-struct Store {
+pub(crate) struct Store {
     root: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Store {
-    fn open_existing() -> Outcome<Option<Self>> {
+    pub(crate) fn open_existing() -> Outcome<Option<Self>> {
         let root = inbox::home().map_err(|e| e.message())?.join("work");
         if !root.is_dir() {
             return Ok(None);
@@ -259,7 +280,7 @@ impl Store {
         Self::open().map(Some)
     }
 
-    fn open() -> Outcome<Self> {
+    pub(crate) fn open() -> Outcome<Self> {
         let home = inbox::ensure_home().map_err(|e| e.message())?;
         let home = fs::canonicalize(&home).map_err(|e| failed("find", &home, &e))?;
         let lock_path = home.join("work.lock");
@@ -271,8 +292,7 @@ impl Store {
             .open(&lock_path)
             .map_err(|e| failed("open", &lock_path, &e))?;
         lock.lock().map_err(|e| failed("lock", &lock_path, &e))?;
-        inherit(&lock).map_err(|e| failed("share", &lock_path, &e))?;
-        let store = Self { root: home.join("work"), _lock: lock };
+        let store = Self { root: home.join("work"), lock };
         if store.root.join(".git").exists() {
             store.remove_stale_git_locks()?;
             remove_unfinished_writes(&store.root)?;
@@ -290,7 +310,7 @@ impl Store {
         make_dir(&self.root)?;
         let mut command = isolated_git();
         command.args(["init", "--quiet", "--template=", "--initial-branch=main"]).arg(staging);
-        run_git(&mut command, "init", &[0])?;
+        self.run_git(&mut command, "init", &[0])?;
         let history = self.root.join(".git");
         fs::rename(staging.join(".git"), &history).map_err(|e| failed("create", &history, &e))?;
         fs::remove_dir_all(staging).map_err(|e| failed("remove", staging, &e))
@@ -311,7 +331,25 @@ impl Store {
     fn git(&self, args: &[&str], allowed: &[i32]) -> Outcome<i32> {
         let mut command = isolated_git();
         command.arg("--git-dir").arg(self.root.join(".git")).arg("--work-tree").arg(&self.root).arg("-C").arg(&self.root);
-        run_git(command.args(args), args[0], allowed)
+        self.run_git(command.args(args), args[0], allowed)
+    }
+
+    /// Git holds the lock open too, so it stays locked until Git ends, also when senpai is
+    /// killed. No other child gets it: the service starts some that run for a long time.
+    fn run_git(&self, command: &mut Command, name: &str, allowed: &[i32]) -> Outcome<i32> {
+        let lock = self.lock.as_raw_fd();
+        let share = move || {
+            // SAFETY: fcntl is async-signal-safe, and `self` keeps this descriptor open.
+            if unsafe { libc::fcntl(lock, libc::F_SETFD, 0) } == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        };
+        // SAFETY: `share` touches no Rust state.
+        unsafe { command.pre_exec(share) };
+        let output = command.stdin(Stdio::null()).output().map_err(|e| format!("unable to run git: {e}"))?;
+        let code = output.status.code().unwrap_or(-1);
+        if allowed.contains(&code) {
+            return Ok(code);
+        }
+        Err(format!("git {name} failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
     }
 
     fn commit(&self, message: &str) -> Outcome<()> {
@@ -322,11 +360,11 @@ impl Store {
         Ok(())
     }
 
-    fn record(&self, saved: &str) -> Outcome<()> {
+    pub(crate) fn record(&self, saved: &str) -> Outcome<()> {
         self.commit(saved).map_err(|e| format!("{saved} is saved, but not in the history; the next change records it. Do not repeat this command. {e}"))
     }
 
-    fn work(&self, id: &str) -> Outcome<Work> {
+    pub(crate) fn work(&self, id: &str) -> Outcome<Work> {
         Work::read(&self.root, id)
     }
 
@@ -455,6 +493,10 @@ impl Work {
         self.dir.join(format!("tasks/{task}.yaml"))
     }
 
+    pub(crate) fn question_path(&self, task: u32) -> PathBuf {
+        self.dir.join(format!("tasks/{task}.question.json"))
+    }
+
     pub(crate) fn sketch(&self, task: u32) -> PathBuf {
         self.dir.join(format!("sketches/{task}.md"))
     }
@@ -485,7 +527,7 @@ impl Work {
         self.ids()?.into_iter().map(|id| Ok((id, self.task(id)?))).collect()
     }
 
-    fn save(&self, id: u32, task: &mut Task) -> Outcome<()> {
+    pub(crate) fn save(&self, id: u32, task: &mut Task) -> Outcome<()> {
         task.check()?;
         if let Some(other) = task.waits_for_task()? {
             if other == id {
@@ -497,7 +539,7 @@ impl Work {
         os::write_atomic(&self.path(id), task.to_yaml().as_bytes())
     }
 
-    pub(crate) fn task_value(&self, id: u32, task: &Task) -> Outcome<Object> {
+    pub(crate) fn task_value(&self, id: u32, task: &Task, question: &Question) -> Outcome<Object> {
         let files = visible_names(&self.files(id))?.into_iter().map(Value::from).collect::<Vec<_>>();
         Ok(Object::new()
             .with("id", id)
@@ -508,7 +550,11 @@ impl Work {
             .with("next", task.next.clone())
             .with("updated", task.updated.clone())
             .with("sketch", self.sketch(id).is_file())
-            .with("files", files))
+            .with("files", files)
+            .with("due", question.due.clone())
+            .with("choices", question.choices_value())
+            .with("why", question.why.clone())
+            .with("answer", question.answer.as_ref().map(Answer::listed_value)))
     }
 
     fn summary(&self, tasks: &[(u32, Task)]) -> Object {
@@ -566,24 +612,6 @@ fn isolated_git() -> Command {
         command.args(["-c", setting]);
     }
     command
-}
-
-fn run_git(command: &mut Command, name: &str, allowed: &[i32]) -> Outcome<i32> {
-    let output = command.stdin(Stdio::null()).output().map_err(|e| format!("unable to run git: {e}"))?;
-    let code = output.status.code().unwrap_or(-1);
-    if allowed.contains(&code) {
-        return Ok(code);
-    }
-    Err(format!("git {name} failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
-}
-
-/// Lets each child process hold `file` open, and with it the lock on it.
-fn inherit(file: &File) -> std::io::Result<()> {
-    // SAFETY: fcntl on a descriptor that `file` owns.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 pub(crate) fn failed(action: &str, path: &Path, error: &std::io::Error) -> String {
@@ -768,7 +796,7 @@ fn work_resume(argv: &[String]) -> Outcome<Reply> {
 }
 
 fn answers(args: &Arguments, questions: &[String]) -> Outcome<Vec<Value>> {
-    let given = args.options.get("--answer").map_or(&[][..], Vec::as_slice);
+    let given = args.all("--answer");
     if given.len() != questions.len() {
         let mut message = format!("--answer: expected {}, got {}", questions.len(), given.len());
         for (number, question) in (1..).zip(questions) {
@@ -805,6 +833,11 @@ fn work_close(argv: &[String]) -> Outcome<Reply> {
         let open: String = open.map(|(id, task)| format!("\n  task {id} {}", task.name)).collect();
         if !open.is_empty() {
             return Err(format!("the work still has open tasks:{open}\nFinish them, set them to later, or close it with --outcome dropped."));
+        }
+    }
+    for (task_id, task) in work.ids()?.into_iter().filter_map(|task_id| Some((task_id, work.task(task_id).ok()?))) {
+        if Question::read(&work, task_id, &task).is_ok_and(|question| question.has_unread_answer()) {
+            return Err(Question::unread_refusal(task_id, id));
         }
     }
     let answers = answers(&args, &rules.close_questions)?;
@@ -857,7 +890,8 @@ fn warn_long_name(name: &str) {
     }
 }
 
-const TASK_FIELDS: [&str; 6] = ["--work", "--name", "--status", "--waits", "--note", "--next"];
+const TASK_FIELDS: [&str; 9] = ["--work", "--name", "--status", "--waits", "--note", "--next", "--due", "--choice", "--why"];
+const ASKING_FIELDS: [&str; 6] = ["--name", "--status", "--waits", "--note", "--choice", "--why"];
 
 fn next_step(args: &Arguments) -> Outcome<Option<String>> {
     args.option("--next").map(|text| line_of("--next text", text, MAX_NEXT_CHARS)).transpose()
@@ -870,7 +904,7 @@ fn reason(args: &Arguments) -> Outcome<(Option<String>, Option<String>)> {
 }
 
 fn task_add(argv: &[String]) -> Outcome<Reply> {
-    let args = Arguments::parse(argv, &["--work", "--status", "--waits", "--note", "--next"], &[]).map_err(usage(TASK_USAGE))?;
+    let args = Arguments::parse(argv, &["--work", "--status", "--waits", "--note", "--next", "--due", "--choice", "--why"], &[]).map_err(usage(TASK_USAGE))?;
     let [name] = args.exactly(["NAME"]).map_err(usage(TASK_USAGE))?;
     let (waits, note) = reason(&args)?;
     let mut task = Task {
@@ -881,6 +915,9 @@ fn task_add(argv: &[String]) -> Outcome<Reply> {
         next: next_step(&args)?,
         updated: None,
     };
+    let mut question = Question::default();
+    question.ask(&args, &task)?;
+    question.set_due(&args, &task)?;
     let id = args.work()?;
     let store = Store::open()?;
     let work = store.work_to_change(&id)?;
@@ -889,6 +926,7 @@ fn task_add(argv: &[String]) -> Outcome<Reply> {
     }
     let task_id = work.ids()?.last().map_or(1, |last| last + 1);
     work.save(task_id, &mut task)?;
+    question.save(&work, task_id, &task)?;
     store.record(&format!("{id}: task {task_id}"))?;
     warn_long_name(&task.name);
     Ok(Reply::Json(work.changed(task_id)))
@@ -899,7 +937,7 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     let [task_text] = args.exactly(["ID"]).map_err(usage(TASK_USAGE))?;
     let task_id = task_id(task_text)?;
     if !TASK_FIELDS[1..].iter().any(|name| args.option(name).is_some()) {
-        return Err("there is nothing to change; give --name, --status, --waits, --note or --next".into());
+        return Err("there is nothing to change; give --name, --status, --waits, --note, --next, --due, --choice or --why".into());
     }
     let (waits, note) = reason(&args)?;
     let next = next_step(&args)?;
@@ -907,6 +945,11 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     let store = Store::open()?;
     let work = store.work_to_change(&id)?;
     let mut task = work.task(task_id)?;
+    let mut question = Question::read(&work, task_id, &task)?;
+    let asks_anew = ASKING_FIELDS.iter().any(|name| args.option(name).is_some());
+    if asks_anew && question.has_unread_answer() {
+        return Err(Question::unread_refusal(task_id, &id));
+    }
     if let Some(name) = args.option("--name") {
         task.name = one_line("name", name)?;
     }
@@ -924,7 +967,12 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
     task.waits = waits.or(task.waits);
     task.note = note.or(task.note);
     task.next = next.or(task.next);
+    if asks_anew {
+        question.ask(&args, &task)?;
+    }
+    question.set_due(&args, &task)?;
     work.save(task_id, &mut task)?;
+    question.save(&work, task_id, &task)?;
     store.record(&format!("{id}: task {task_id}"))?;
     if args.option("--name").is_some() {
         warn_long_name(&task.name);
@@ -1001,7 +1049,8 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
     let work = store.work(&id)?;
     let tasks = work.tasks()?;
     if args.option("--json").is_some() {
-        let values = tasks.iter().map(|(id, task)| work.task_value(*id, task).map(Value::Object)).collect::<Outcome<Vec<_>>>()?;
+        let value = |(id, task): &(u32, Task)| work.task_value(*id, task, &Question::read(&work, *id, task)?).map(Value::Object);
+        let values = tasks.iter().map(value).collect::<Outcome<Vec<_>>>()?;
         return Ok(Reply::Json(Value::Object(work.summary(&tasks).with("tasks", values))));
     }
     let mut text = work.headline(&tasks) + "\n";
@@ -1011,6 +1060,13 @@ fn task_list(argv: &[String]) -> Outcome<Reply> {
         text.push_str(&format!("{id:>4}  {}{waits}  {}{note}\n", task.status, task.name));
         if let Some(next) = &task.next {
             text.push_str(&format!("      next: {next}\n"));
+        }
+        let question = Question::read(&work, *id, task)?;
+        if let Some(due) = &question.due {
+            text.push_str(&format!("      due: {}\n", os::parse_utc(due).map_or(due.clone(), os::local_minute)));
+        }
+        if question.has_unread_answer() {
+            text.push_str(&format!("      answered: `senpai task wait {id}` prints it\n"));
         }
     }
     Ok(Reply::Text(text))
@@ -1076,7 +1132,7 @@ pub fn work_main(argv: &[PyStr]) -> i32 {
 }
 
 pub fn task_main(argv: &[PyStr]) -> i32 {
-    let actions: [(&str, Action); 5] =
-        [("add", task_add), ("set", task_set), ("sketch", task_sketch), ("attach", task_attach), ("list", task_list)];
+    let actions: [(&str, Action); 6] =
+        [("add", task_add), ("set", task_set), ("sketch", task_sketch), ("attach", task_attach), ("list", task_list), ("wait", question::wait)];
     run("task", TASK_HELP, TASK_USAGE, &actions, argv)
 }

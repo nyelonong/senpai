@@ -245,7 +245,7 @@ pub(crate) fn is_running(name: &str) -> Option<bool> {
     Some(process::find(pid).is_some_and(|found| found.started == started))
 }
 
-fn files(folder: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn files(folder: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
     entries.filter_map(|entry| entry.ok()).filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path()))).collect()
 }
