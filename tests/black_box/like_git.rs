@@ -219,6 +219,7 @@ fn plain_commit(scope: Option<&str>) -> String {
         r#"skip=(); while IFS= read -r -d '' line; do case "$line" in '?? '*/) line=${{line#\?\? }}; skip+=(":(exclude,literal,top)${{line%/}}") ;; esac; done < <(git status --porcelain -z -uall)
 while IFS= read -r -d '' line; do line=${{line#? }}; if [ -e "$line/.git" ]; then skip+=(":(exclude,literal,top)$line"); fi; done < <(git ls-files -v -z | grep -z '^[Sa-z] ')
 if [ "$(git config diff.ignoreSubmodules)" = all ] && git ls-files -s sub | grep -q ^160000; then skip+=(':(exclude,top)sub'); fi
+if [ "$(git config diff.ignoreSubmodules)" = all ]; then while IFS= read -r -d '' line; do line=${{line#*$'\t'}}; if [ -e "$line/.git" ]; then skip+=(":(exclude,literal,top)$line"); fi; done < <(git ls-files -s -z | grep -z ^160000); fi
 for scope in {scopes}; do
   if said=$(printf '%s\0' "$scope" "${{skip[@]}}" | git add --sparse -A --pathspec-from-file=- --pathspec-file-nul 2>&1); then continue; fi
   echo "$said"
