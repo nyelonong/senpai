@@ -293,7 +293,10 @@ impl Agent {
         let exe = std::env::current_exe().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
         let utf8 = |path: &Path| path.to_str().map(xml).ok_or_else(|| other(format!("the path is not UTF-8: {}", path.display())));
         let mut environment = String::new();
-        for name in [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV] {
+        // The service can set up the phones, and must then find this file again.
+        // launchd gives it the `HOME` of the account.
+        let person = std::env::var_os(inbox::HOME_ENV).filter(|v| !v.is_empty()).map(|_| "HOME");
+        for name in [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV].into_iter().chain(person) {
             if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
                 environment.push_str(&format!("<key>{name}</key><string>{}</string>", xml(&value)));
             }

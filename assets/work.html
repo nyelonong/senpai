@@ -1631,7 +1631,7 @@ async function refresh() {
     await load(hash, isOld);
   } catch (failure) {
     if (!(failure instanceof NoAnswer)) throw failure;
-    if (!isOld()) showNotice(stopped);
+    if (!isOld() && (PHONE || !isTurningOn())) showNotice(stopped);
   } finally {
     if (mine === turn) isLoading = false;
   }

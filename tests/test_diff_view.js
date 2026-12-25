@@ -1983,6 +1983,12 @@ test('a scan that comes too late is asked again', async () => {
 
 test('only a lost answer says that the service stopped', async () => {
   const page = fakeShopPage('#shop/1');
+  page.context.isTurningOn = () => true;
+  const restarted = page.context.refresh();
+  page.asked.splice(0)[0].lost();
+  await restarted;
+  assert.equal(page.context.offline.hidden, true, 'the setup for phones restarts it');
+  page.context.isTurningOn = () => false;
   const lost = page.context.refresh();
   page.asked.splice(0)[0].lost();
   await lost;
@@ -2380,6 +2386,35 @@ test('the card for a new phone follows the service, and says when it ended', () 
   assert.match(textOf(show(null)), /^senpai stopped waiting/);
   page.followCard(data(null), true);
   assert.equal(page.addPhoneCard(data(null)), null, 'gone after a visit to another page');
+});
+
+test('a card says what stops the address for phones, and what to do', () => {
+  const page = listPage({qrCode: () => [[true]], setTimeout: run => page.waiting.push(run)});
+  page.waiting = [];
+  const show = setup => {
+    vm.runInContext('Object.assign(adding, {stage: "setup", setup: ' + JSON.stringify(setup) + '})', page);
+    const card = page.addPhoneCard({phones: [], card: null});
+    return [textOf(card), plain(all([card], node => ['button', 'a'].includes(node.tag)).map(node => textOf(node)))];
+  };
+  assert.deepEqual(show({trouble: 'missing'})[1], ['Get Tailscale', 'Check again', 'Cancel']);
+  assert.deepEqual(show({trouble: 'off'})[1], ['Check again', 'Cancel']);
+  assert.deepEqual(show({trouble: 'port', port: 443, free: 8443}), ['Another page has the usual port, 443senpai leaves it alone and can use port 8443.Use port 8443Cancel', ['Use port 8443', 'Cancel']]);
+  assert.deepEqual(show({trouble: 'port', port: 8443, free: null})[1], ['Check again', 'Cancel']);
+  assert.match(show({trouble: 'busy', count: 1})[0], /^1 thing waits for you.*Decide this first/);
+  assert.match(show({trouble: 'busy', count: 2})[0], /^2 things wait for you.*Decide these first/);
+  const [text, buttons] = show({state: 'off', address: 'https://desk.example.ts.net:8443/'});
+  assert.match(text, /desk\.example\.ts\.net:8443Only devices.*public list/);
+  assert.deepEqual(buttons, ['Turn on', 'Cancel']);
+  const turning = setup => {
+    vm.runInContext('adding.stage = "turning"', page);
+    page.followCard({phones: [], card: null, setup}, false);
+    return textOf(page.addPhoneCard({phones: [], card: null}));
+  };
+  assert.match(turning(null), /^Turning on/);
+  assert.equal(page.waiting.length, 0);
+  assert.match(turning({done: false, error: 'the port is used'}), /cannot give.*the port is used/);
+  turning({done: true, error: null});
+  assert.equal(page.waiting.length, 1, 'it opens the card by itself');
 });
 
 test('for you is one line for each task, and agents that need nobody are folded', () => {

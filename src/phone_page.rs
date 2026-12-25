@@ -14,6 +14,7 @@ use crate::json::{self, Object, Value};
 use crate::phone::{self, other, Phone, Phones};
 use crate::phone_ask::Asks;
 use crate::phone_lock::Moment;
+use crate::phone_setup::Setup;
 use crate::pystr::PyStr;
 use crate::{address, diag, html, inbox, os};
 
@@ -195,7 +196,7 @@ impl Visits {
         }
     }
 
-    pub(crate) fn serve_list_with_card(self: &Arc<Self>, request: tiny_http::Request, asks: &Asks) {
+    pub(crate) fn serve_list_with_card(self: &Arc<Self>, request: tiny_http::Request, asks: &Asks, setup: &Setup) {
         match inbox::home().and_then(|home| Phones::read(&home)) {
             Ok(list) => {
                 let answer = self.list_value(list.as_ref(), None, asks.is_open());
@@ -203,7 +204,7 @@ impl Visits {
                 let card = asks.value(Moment::now(), |caller| caller.value(&look.network));
                 let card = card.map(|card| Value::Object(card.with("online", look.network.phones_online())));
                 let address = list.map(|list| format!("{}/", list.host().origin()));
-                html::respond_json(request, answer.with("address", address).with("card", card));
+                html::respond_json(request, answer.with("address", address).with("card", card).with("setup", setup.value()));
             }
             Err(error) => html::fail(request, 500, &error.message()),
         }

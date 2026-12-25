@@ -186,7 +186,7 @@ fn only_the_computer_opens_allows_and_refuses() {
     let (host, port) = (shop.phones.service.host(), shop.phones.service.port());
 
     let try_all = |shop: &Shop, id: &str| {
-        for (action, body) in [("open", json!({})), ("cancel", json!({})), ("allow", json!({"id": id, "name": "mine"})), ("refuse", json!({"id": id}))] {
+        for (action, body) in [("turn-on", json!({})), ("open", json!({})), ("cancel", json!({})), ("allow", json!({"id": id, "name": "mine"})), ("refuse", json!({"id": id}))] {
             let (path, body) = (format!("/api/phones/{action}"), body.to_string());
             let send = |method: &str, host: &str, path: &str, key: Option<&str>, more: &[(&str, &str)]| shop.phones.service.call(method, host, path, key, more, &body).status;
             assert_eq!(in_use.act(&shop.phones, &path, &body).status, 403, "{action}: a phone that can decide");

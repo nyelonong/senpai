@@ -8,6 +8,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_port_with_another_page_stays_as_it_is", a_port_with_another_page_stays_as_it_is),
     ("a_tailscale_that_hangs_does_not_hang_the_page", a_tailscale_that_hangs_does_not_hang_the_page),
     ("the_setup_waits_for_the_reviews", the_setup_waits_for_the_reviews),
+    ("turn_on_gives_an_address_and_opens_no_card", turn_on_gives_an_address_and_opens_no_card),
+    ("a_setup_that_fails_leaves_nothing_and_says_why", a_setup_that_fails_leaves_nothing_and_says_why),
+    ("a_report_of_a_setup_lets_nobody_in", a_report_of_a_setup_lets_nobody_in),
+    #[cfg(target_os = "macos")]
+    ("the_setup_survives_the_restart_that_it_makes", the_setup_survives_the_restart_that_it_makes),
 ];
 
 fn click(service: &ActivatedService, key: &str, action: &str, body: &Value) -> Response {
@@ -19,6 +24,13 @@ fn setup(phones: &Phones, key: &str, body: Value) -> Value {
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(phones.service.get("/api/phones", Some(key)).json()["card"], json!(null), "no phone can ask yet");
     answer.json()["setup"].clone()
+}
+
+fn report(phones: &Phones, key: &str) -> Value {
+    wait_for(20.0, "the report of the setup", || {
+        let report = phones.service.get("/api/phones", Some(key)).json()["setup"].clone();
+        (!report.is_null()).then_some(report)
+    })
 }
 
 fn status(state: &str, certified: &[&str]) -> Value {
@@ -40,7 +52,9 @@ fn add_a_phone_says_what_is_missing() {
     assert!(broken["trouble"] == json!("other") && broken["text"].as_str().unwrap().contains("tailscaled does not answer"), "{broken}");
     phones.tailscale.fails(None);
     for bad in [json!([]), json!({"port": 0}), json!({"port": "443"}), json!({"port": 70000}), json!({"port": -1})] {
-        assert_eq!(click(&phones.service, &key, "open", &bad).status, 400, "{bad}");
+        for action in ["open", "turn-on"] {
+            assert_eq!(click(&phones.service, &key, action, &bad).status, 400, "{action} {bad}");
+        }
     }
     let program = phones.tailscale.0.join("tailscale");
     let away = phones.tailscale.0.join("away");
@@ -56,6 +70,9 @@ fn add_a_phone_says_what_is_missing() {
     phones.tailscale.status(good);
     phones.tailscale.serves(json!({}));
     assert_eq!(setup(&phones, &key, json!({}))["state"], json!("off"), "Tailscale does not share the page any more");
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    assert_eq!(report(&phones, &key)["done"], json!(true));
+    assert_eq!(click(&phones.service, &key, "open", &json!({})).status, 204, "it is repaired");
 }
 
 fn a_port_with_another_page_stays_as_it_is() {
@@ -68,6 +85,9 @@ fn a_port_with_another_page_stays_as_it_is() {
     assert_eq!((&used["trouble"], &used["port"], &used["free"]), (&json!("port"), &json!(443), &json!(8444)));
     assert_eq!(setup(&phones, &key, json!({"port": 8443}))["free"], json!(8444));
     assert_eq!(setup(&phones, &key, json!({"port": 8444})), json!({"state": "off", "address": format!("https://{HOST}:8444/")}));
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    let refused = report(&phones, &key);
+    assert!(refused["error"].as_str().unwrap().contains("another page on port 443"), "{refused}");
     assert_eq!(serde_json::from_str::<Value>(&phones.tailscale.served()).unwrap(), other);
     assert!(!phones.list().exists());
 }
@@ -95,9 +115,92 @@ fn the_setup_waits_for_the_reviews() {
     wait_for(10.0, "the question", || service.get("/api/items", Some(&key)).json()["items"][0].is_object().then_some(()));
     let busy = click(&service, &key, "open", &json!({}));
     assert_eq!(busy.json()["setup"], json!({"trouble": "busy", "count": 1}), "{}", busy.text());
+    let refused = click(&service, &key, "turn-on", &json!({}));
+    assert!(refused.status == 409 && refused.text().contains("Decide that first"), "{}", refused.text());
     assert!(tailscale.served().trim() == "{}" && !service.desk.home().join("phones").exists());
     question.kill().unwrap();
     question.wait().unwrap();
     wait_for(5.0, "the end of the question", || service.get("/api/items", Some(&key)).json()["items"][0].is_null().then_some(()));
     assert_eq!(click(&service, &key, "open", &json!({})).json()["setup"]["state"], json!("off"));
+}
+
+fn turn_on_gives_an_address_and_opens_no_card() {
+    let phones = Phones::new();
+    let key = phones.service.sign_in();
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({"port": 8443})).status, 204);
+    assert_eq!(report(&phones, &key), json!({"done": true, "error": null}));
+    let list = phones.service.get("/api/phones", Some(&key)).json();
+    assert_eq!((&list["address"], &list["card"], &list["phones"]), (&json!(format!("https://{HOST}:8443/")), &json!(null), &json!([])));
+    let started = phones.call_as(&[("Host", &format!("{HOST}:8443")), ("Tailscale-User-Login", "ada@example.com")], "POST", "/phone/ask/start", "");
+    assert_eq!(started.status, 403, "the setup alone lets no phone ask");
+    assert_eq!(click(&phones.service, &key, "open", &json!({})).status, 204);
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    assert_eq!(report(&phones, &key)["done"], json!(true), "a second click changes nothing");
+    assert_eq!(phones.service.get("/api/phones", Some(&key)).json()["address"], list["address"]);
+}
+
+fn a_setup_that_fails_leaves_nothing_and_says_why() {
+    let phones = Phones::new();
+    let key = phones.service.sign_in();
+    phones.tailscale.fails(Some("serve*--bg*"));
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    let failed = report(&phones, &key);
+    assert!(failed["done"] == json!(false) && failed["error"].as_str().unwrap().contains("tailscaled does not answer"), "{failed}");
+    assert!(!phones.list().exists() && phones.tailscale.served().trim() == "{}");
+    phones.tailscale.fails(None);
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    assert_eq!(report(&phones, &key)["done"], json!(true), "the old report is gone");
+}
+
+fn a_report_of_a_setup_lets_nobody_in() {
+    let phones = Phones::new();
+    phones.new_code("pocket");
+    let key = phones.service.sign_in();
+    socket_call(&phones.service.desk.home(), json!({"op": "phone-setup", "done": true, "card": {"asks": []}}));
+    let list = phones.service.get("/api/phones", Some(&key)).json();
+    assert_eq!((&list["setup"], &list["card"]), (&json!({"done": true, "error": null}), &json!(null)));
+    assert_eq!(phones.call("", "POST", "/phone/ask/start", "").status, 403);
+}
+
+#[cfg(target_os = "macos")]
+fn the_setup_survives_the_restart_that_it_makes() {
+    use crate::address::{agent_file, free_port, launchd, Installed};
+    if !launchd() {
+        return;
+    }
+    let installed = Installed(Desk::new());
+    let desk = &installed.0;
+    let tailscale = Tailscale::new(desk);
+    let port = free_port();
+    let fake = tailscale.0.join("tailscale");
+    let done = run(desk.command(&["address", "--port", &port]).env("HOME", desk.tmp.path()).env(TAILSCALE_ENV, &fake));
+    assert_eq!(done.code, EXIT_OK, "{done:?}");
+    let agent = agent_file(desk).unwrap();
+    assert!(!read(&agent).contains("senpai-phone"));
+    let call = |method: &str, path: &str, key: &str, body: &str| {
+        let host = format!("senpai.localhost:{port}");
+        http_raw(&format!("127.0.0.1:{port}"), format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Senpai-Key: {key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+    };
+    let link = split_url(desk.ok(&["open"])["url"].as_str().unwrap()).1;
+    let key = call("POST", &link, "", "").json()["key"].as_str().unwrap().to_string();
+    let started = call("POST", "/api/phones/open", &key, "{}").json();
+    assert_eq!(started["setup"]["state"], json!("off"), "{started}");
+    let service = || desk.ok(&["inbox", "--json"])["inbox"].clone();
+    let before = service();
+    assert_eq!(call("POST", "/api/phones/turn-on", &key, "{}").status, 204);
+    let report = wait_for(30.0, "the report after the restart", || {
+        let socket = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).ok()?;
+        drop(socket);
+        let list = std::panic::catch_unwind(|| call("GET", "/api/phones", &key, "").json()).ok()?;
+        list.get("setup").filter(|setup| !setup.is_null()).cloned()
+    });
+    assert_eq!(report, json!({"done": true, "error": null}));
+    assert_ne!(service(), before, "the service is another one");
+    assert!(read(&agent).contains("senpai-phone"), "launchd holds the door for phones");
+    let door = port.parse::<u16>().unwrap() + 1;
+    assert!(tailscale.served().contains(&format!("http://127.0.0.1:{door}\"")), "{}", tailscale.served());
+    assert_eq!(call("POST", "/api/phones/open", &key, "{}").status, 204, "the browser is still signed in");
+    let page = http_raw(&format!("127.0.0.1:{door}"), format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: ada\r\nConnection: close\r\n\r\n").as_bytes());
+    assert!(page.text().contains("Add this phone"), "{}", page.text());
+    assert_eq!(tailscale.phone(desk, &["remove", "--all"]).code, EXIT_OK);
 }

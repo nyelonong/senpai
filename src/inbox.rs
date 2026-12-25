@@ -31,7 +31,7 @@ use crate::outcome::{self, Outcomes};
 use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
 use crate::phone_ask::{self, Asks};
-use crate::phone_setup;
+use crate::phone_setup::{self, Setup};
 use crate::phone_lock::{LiveKeys, Moment};
 use crate::phone_page::{self, Visits};
 use crate::pystr::{py_strip, PyStr};
@@ -158,6 +158,12 @@ fn text_field(object: &Object, key: &str) -> Option<PyStr> {
 // ---------------------------------------------------------------------------
 
 fn spawn_service(dir: &std::path::Path) -> Result<()> {
+    spawn_apart(dir, |command| {
+        command.arg("serve");
+    })
+}
+
+pub(crate) fn spawn_apart(dir: &std::path::Path, prepare: impl FnOnce(&mut Command)) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
     let log_path = dir.join(LOG_FILE);
     let log = std::fs::OpenOptions::new()
@@ -168,10 +174,11 @@ fn spawn_service(dir: &std::path::Path) -> Result<()> {
         .map_err(|e| Error::Launcher(format!("unable to open {}: {e}", log_path.display())))?;
     let log_err = log.try_clone().map_err(|e| Error::Launcher(e.to_string()))?;
     let mut command = Command::new(exe);
-    command.arg("serve").current_dir("/").stdin(Stdio::null()).stdout(log).stderr(log_err);
+    prepare(command.current_dir("/").stdin(Stdio::null()).stdout(log).stderr(log_err));
     // SAFETY: setsid is async-signal-safe and touches no Rust state. The new
     // session keeps the service out of the reviewer's process group, which the
-    // client kills when the review ends.
+    // client kills when the review ends, and a setup out of the group of the
+    // service, which launchd ends with it.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -180,7 +187,7 @@ fn spawn_service(dir: &std::path::Path) -> Result<()> {
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|e| Error::Launcher(format!("unable to start the senpai service: {e}")))?;
+    let mut child = command.spawn().map_err(|e| Error::Launcher(format!("unable to start senpai: {e}")))?;
     thread::spawn(move || child.wait());
     Ok(())
 }
@@ -952,6 +959,7 @@ struct Service {
     phone_port: Option<u16>,
     visits: Arc<Visits>,
     asks: Asks,
+    setup: Setup,
     build: String,
     socket: PathBuf,
     socket_id: Option<(u64, u64)>,
@@ -987,7 +995,7 @@ impl Service {
     }
 
     fn for_setup(&self) -> phone_setup::Computer<'_> {
-        phone_setup::Computer { asks: &self.asks, has_door: self.phone_port.is_some(), waiting: self.lock().items.len() }
+        phone_setup::Computer { asks: &self.asks, setup: &self.setup, has_door: self.phone_port.is_some(), waiting: self.lock().items.len() }
     }
 
     fn keep_running(&self) {
@@ -1275,6 +1283,10 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
         "phone-code" => {
             let name = text_field(&message, "name").unwrap_or_default().display();
             let _ = reply(&mut writer, Object::new().with("code", service.create_phone_code(name).as_str()));
+        }
+        phone_setup::REPORT_OP => {
+            service.setup.report(&message);
+            let _ = reply(&mut writer, Object::new());
         }
         "claim-page" => {
             let is_claimed = {
@@ -1776,10 +1788,11 @@ fn serve_fixed(service: &Service, fixed: &FixedAddress, mut request: tiny_http::
     }
     let parts = below_address(parts);
     match (request.method(), parts) {
-        (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list_with_card(request, &service.asks),
-        (tiny_http::Method::Post, ["api", "phones", action @ ("remove" | "open" | "cancel" | "allow" | "refuse")]) => match read_answer(&mut request) {
+        (tiny_http::Method::Get, ["api", "phones"]) => service.visits.serve_list_with_card(request, &service.asks, &service.setup),
+        (tiny_http::Method::Post, ["api", "phones", action @ ("remove" | "turn-on" | "open" | "cancel" | "allow" | "refuse")]) => match read_answer(&mut request) {
             Ok(body) => match *action {
                 "remove" => phone_page::serve_remove(request, &body),
+                "turn-on" => service.for_setup().turn_on(request, &body),
                 "open" => service.for_setup().open(request, &body),
                 "cancel" => phone_ask::serve_cancel(&service.asks, request),
                 "allow" => phone_ask::serve_allow(&service.asks, request, &body),
@@ -1985,6 +1998,7 @@ fn run_service(activated: bool) -> Result<()> {
         phone_port: phone_listener.as_ref().and_then(|listener| listener.local_addr().ok()).map(|address| address.port()),
         visits: Visits::load(&dir),
         asks: Asks::default(),
+        setup: Setup::default(),
         build: build_id(),
         socket_id: file_id(&socket),
         socket,

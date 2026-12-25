@@ -1,8 +1,10 @@
 const CARD_MINUTES = 10;
 const POWER = "It can read all your work, and decide with Face ID.";
 const adding = {stage: "", drawn: "", changed: 0, opened: 0, phones: 0, isSent: false, problem: "", names: {}, setup: {}, port: null};
+const TURN_ON_MS = 60000;
 
-const isAddingPhone = () => adding.stage === "wait";
+const isTurningOn = () => adding.stage === "turning";
+const isAddingPhone = () => adding.stage === "wait" || isTurningOn();
 
 const cardKey = card => (card?.asks || []).map(ask => ask.id).join(" ");
 
@@ -16,6 +18,8 @@ function followCard(data, moved) {
   } else if (adding.stage === "wait") {
     adding.stage = data.phones.length > adding.phones ? "" : "ended";
   }
+  if (isTurningOn() && data.setup?.done) setTimeout(openCard);
+  if (isTurningOn() && data.setup?.error) Object.assign(adding, {stage: "setup", setup: {trouble: "other", text: data.setup.error}});
   adding.phones = data.phones.length;
   const drawn = adding.stage + " " + cardKey(data.card);
   if (drawn !== adding.drawn) Object.assign(adding, {drawn, changed: Date.now(), problem: ""});
@@ -37,6 +41,7 @@ async function clickCard(action, body = {}) {
   const {problem, setup} = await send("phones/" + action, body);
   adding.isSent = false;
   if (setup) Object.assign(adding, {stage: "setup", setup, changed: Date.now()});
+  if (!problem && action === "turn-on") startTurningOn();
   if (!problem && ["allow", "cancel"].includes(action)) {
     adding.stage = "";
     phonesAnswer.body = JSON.stringify({...JSON.parse(phonesAnswer.body), card: null});
@@ -54,6 +59,19 @@ const openCard = (port = adding.port) => {
   adding.port = port;
   return clickCard("open", {port});
 };
+
+// While the service restarts, no answer comes that could end this.
+function startTurningOn() {
+  adding.stage = "turning";
+  const started = adding.started = Date.now();
+  setTimeout(() => {
+    if (!isTurningOn() || adding.started !== started) return;
+    adding.stage = "";
+    if (route().place !== "phones") return;
+    Object.assign(adding, {stage: "setup", setup: {trouble: "other", text: "The setup did not finish. Run senpai phone add in a terminal to see why."}});
+    drawPhones();
+  }, TURN_ON_MS);
+}
 
 async function allowPhone(ask, name) {
   if (await clickCard("allow", {id: ask.id, name})) toast(name + " can open senpai.");
@@ -176,13 +194,14 @@ function setupCard() {
     const host = setup.address.slice("https://".length, -1);
     return el("section", "card adding short", say("Give senpai an address for your phone", el("p", "", el("b", "", host)),
       el("p", "", "Only devices in your Tailscale network can open it. The name goes into a public list of certificates and stays there."),
-      el("p", "", "Run ", el("code", "", "senpai phone add"), " in a terminal once."),
-      [cardButton("again", "Check again", () => openCard(), "primary"), closeButton()]));
+      [cardButton("turn-on", "Turn on", () => clickCard("turn-on", {port: adding.port}), "primary"), closeButton()]));
   }
   const [title, text, action] = NOT_READY[setup.trouble](setup);
   const again = setup.trouble === "port" && setup.free ? null : cardButton("again", "Check again", () => openCard(), action ? "" : "primary");
   return el("section", "card adding short", say(title, el("p", "", text), [action || null, again, closeButton()]));
 }
+
+const turningCard = () => el("section", "card adding short", say("Turning on…", el("p", "", "This takes a few seconds."), []));
 
 function addPhoneButton() {
   if (adding.stage) return null;
@@ -196,7 +215,7 @@ function addPhoneCard(data) {
   if (data.card?.asks.length === 1) return askCard(data.card.asks[0], data.phones);
   if (data.card?.asks.length) return askersCard(data.card.asks, data.phones);
   if (data.card) return qrCard(data);
-  const card = {ended: endedCard, setup: setupCard}[adding.stage];
+  const card = {ended: endedCard, setup: setupCard, turning: turningCard}[adding.stage];
   if (card) return card();
   return adding.problem ? el("p", "notice offline", adding.problem) : null;
 }

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
 use crate::passkey::Passkey;
 use crate::pystr::PyStr;
-use crate::{address, diag, html, inbox, os, phone_page};
+use crate::{address, diag, html, inbox, os, phone_page, phone_setup};
 
 const LIST_FILE: &str = "phones";
 const LOCK_FILE: &str = "phones.lock";
@@ -612,6 +612,16 @@ fn set_up<T>(home: &Path, port: Option<u16>, then: impl FnOnce() -> Result<T>) -
     Ok((host, done))
 }
 
+/// The page starts this in a process of its own, because the setup restarts
+/// the service of the page.
+fn turn_on(port: Option<u16>) -> Result<()> {
+    let home = inbox::ensure_home()?;
+    let done = lock_setup(&home).and_then(|_no_other_setup| set_up(&home, port, || Ok(())));
+    let error = done.as_ref().err().map(Error::message);
+    inbox::request_in_time(Object::new().with("op", phone_setup::REPORT_OP).with("error", error))?;
+    done.map(drop)
+}
+
 fn free_port(shared: &Value) -> Option<u16> {
     (OTHER_HTTPS_PORT..OTHER_HTTPS_PORT + 100).find(|port| matches!(page_at(shared, *port, 0), Page::Free))
 }
@@ -753,6 +763,8 @@ pub fn main(argv: &[PyStr]) -> i32 {
         ["add", name] if is_name(name) => add_phone(name, None),
         ["add", "--port", port] => port_from(port).and_then(|port| add_phone("phone", Some(port))),
         ["add", name, "--port", port] if is_name(name) => port_from(port).and_then(|port| add_phone(name, Some(port))),
+        ["turn-on"] => turn_on(None),
+        ["turn-on", "--port", port] => port_from(port).and_then(|port| turn_on(Some(port))),
         ["turn-on", "--check"] => check_setup(None),
         ["turn-on", "--check", "--port", port] => port_from(port).and_then(|port| check_setup(Some(port))),
         ["list"] => list_phones(),

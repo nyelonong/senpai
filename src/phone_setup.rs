@@ -1,7 +1,9 @@
-//! What the page checks before a phone can have an address.
+//! The setup of the address for phones from the page. The setup restarts the
+//! service, so a process of its own runs it and reports to the service after it.
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::json::{self, Object, Value};
@@ -10,6 +12,28 @@ use crate::phone_ask::{self, Asks};
 use crate::{html, inbox, phone_page};
 
 const CHECK_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const REPORT_OP: &str = "phone-setup";
+
+/// The last report of a setup. It is only for the eye: the page checks again
+/// before it waits for a phone.
+#[derive(Default)]
+pub(crate) struct Setup(Mutex<Option<Object>>);
+
+impl Setup {
+    fn set(&self, report: Option<Object>) {
+        *self.0.lock().expect("the setup for phones") = report;
+    }
+
+    pub(crate) fn report(&self, message: &Object) {
+        let error = message.get("error").and_then(Value::as_pystr).map(|error| error.display());
+        self.set(Some(Object::new().with("done", error.is_none()).with("error", error)));
+    }
+
+    pub(crate) fn value(&self) -> Option<Value> {
+        self.0.lock().expect("the setup for phones").clone().map(Value::Object)
+    }
+}
+
 fn trouble(kind: &str, text: &str) -> Object {
     Object::new().with("trouble", kind).with("text", text)
 }
@@ -48,6 +72,7 @@ const BAD_PORT: &str = "the port must be a number from 1 to 65535";
 
 pub(crate) struct Computer<'a> {
     pub(crate) asks: &'a Asks,
+    pub(crate) setup: &'a Setup,
     pub(crate) has_door: bool,
     pub(crate) waiting: usize,
 }
@@ -74,5 +99,23 @@ impl Computer<'_> {
             false => answer,
         };
         html::respond_json(request, Object::new().with("setup", setup));
+    }
+
+    pub(crate) fn turn_on(&self, request: tiny_http::Request, body: &[u8]) {
+        let Ok(port) = wanted_port(body) else { return html::fail(request, 400, BAD_PORT) };
+        if self.is_busy() {
+            return html::fail(request, 409, "Something waits for you, and the setup restarts senpai. Decide that first.");
+        }
+        self.setup.set(None);
+        let started = inbox::home().and_then(|home| {
+            inbox::spawn_apart(&home, |command| {
+                command.args(["phone", "turn-on"]).args(port.iter().flat_map(|port| ["--port".to_string(), port.to_string()]));
+                phone_page::give_tailscale(command);
+            })
+        });
+        match started {
+            Ok(()) => html::respond(request, 204, Vec::new(), ""),
+            Err(error) => html::fail(request, 500, &error.message()),
+        }
     }
 }
