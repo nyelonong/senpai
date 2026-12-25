@@ -196,5 +196,14 @@ parents=$(git_ rev-list --parents -n 1 HEAD | wc -w)
 [ $code = 0 ] && [ $parents = 3 ] && hit=1 || hit=0
 report "14 a merge that is started after the approval gets into the commit" $hit "commit exit $code, parents: $((parents - 1)), the page showed no merge"
 
+new_shop; review
+cat > "$ROOT/before" <<'EOS'
+"$REAL_GIT" -C "$SHOP" update-index --cacheinfo "100644,$(echo 'price 9' | "$REAL_GIT" -C "$SHOP" hash-object -w --stdin),price"
+EOS
+WHEN=write-tree commit; code=$?
+committed=$(git_ show HEAD:price)
+[ $code = 0 ] && [ "$committed" = "price 9" ] && hit=1 || hit=0
+report "15 an index that changes between the last hash and the tree is committed, and senpai says nothing" $hit "commit exit $code, approved: price 2, committed: $committed"
+
 echo; echo "$gaps open"
 [ $gaps = 0 ]

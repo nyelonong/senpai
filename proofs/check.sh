@@ -3,7 +3,7 @@
 # Nix, and quint and its engines go to ~/.npm and ~/.quint.
 # One checker runs at a time, and limit.py stops it above 4 GB of memory.
 # usage: proofs/check.sh [--long] [WORD]
-#   --long  also the runs that take longer than 5 minutes
+#   --long  also the second checker for all properties, 17 minutes more
 #   WORD    only the runs with this word in the name
 # Exit 0 when each run ends as the table says.
 set -u
@@ -43,6 +43,9 @@ set_of() { local out= word; for word in $1; do out="$out${out:+, }\"$word\""; do
 
 without() { local out= word; for word in $ALL; do [[ " $1 " == *" $word "* ]] || out="$out $word"; done; echo "$out"; }
 
+# With APALACHE=1, run asks Apalache and stops after 18 steps, while TLC
+# has no limit on steps. A whole review and commit without
+# project checks are 18 steps.
 # run EXPECTED NAME PROPERTIES FIXES REMOVED HAPPENS QUIET CHANGES FILES REVIEWS COMMANDS
 run() {
   local expected=$1 name=$2 folder="$WORK/run" kind=--invariant found counts steps memory
@@ -58,7 +61,9 @@ module main {
 }
 MODULE
   [ "$3" = commitFollows ] && kind=--temporal
-  "$HERE/limit.py" $MEGABYTES $QUINT verify main.qnt --backend tlc --tlc-config tlc.json $kind "$(tr ' ' , <<< "$3")" > out 2>&1
+  local engine="--backend tlc --tlc-config tlc.json"
+  [ -n "${APALACHE:-}" ] && engine="--backend apalache --max-steps 18"
+  JVM_ARGS=-Xmx3g "$HERE/limit.py" $MEGABYTES $QUINT verify main.qnt $engine $kind "$(tr ' ' , <<< "$3")" > out 2>&1
   if grep -q "^\[ok\]" out; then found=holds
   elif grep -q "^\[violation\]" out; then found=fails
   else found=broken; fi
@@ -80,7 +85,7 @@ prove() {
   [[ "$name" == *"$only"* ]] || return 0
   rm -rf "$folder"; mkdir "$folder"; cp "$HERE"/*.qnt "$folder/"; cd "$folder" || exit 2
   if [ -n "$6" ]; then
-    sed "/FIXES = Set/s/\"$6\", //" "$HERE/unbounded.qnt" > unbounded.qnt
+    sed "/FIXES = Set/{s/\"$6\", //;s/, \"$6\")/)/;}" "$HERE/unbounded.qnt" > unbounded.qnt
     cmp -s "$HERE/unbounded.qnt" unbounded.qnt && { echo "cannot take out $6"; exit 2; }
   fi
   JVM_ARGS=-Xmx3g "$HERE/limit.py" $MEGABYTES $QUINT verify unbounded.qnt --backend apalache \
@@ -108,13 +113,13 @@ echo "== The code with the fixes"
 run holds "fixed, anything happens" "$SAFE" "$ALL" "" "$ANY" false 1 "A B" 1,2 11,12
 run holds "fixed, anything happens, more changes" "$SAFE" "$ALL" "" "$ANY" false 3 "A B A+x" 1 11
 run holds "fixed, nothing fails: a commit follows" commitFollows "$ALL" "" "" false 0 "A" 1 11
-run holds "fixed, but with git commit: never silent" "onlyOnce noFalseApproval endedStaysEnded neverSilent" "$(without exactCommit)" "" "$ANY" false 2 "A B" 1 11
+run holds "fixed, but with git commit: never silent" "onlyOnce noFalseApproval endedStaysEnded neverSilent" "$(without exactCommit)" "" "$ANY" false 1 "A B" 1,2 11,12
 
 echo "== The code with the fixes, any number of steps: A and C"
 prove holds "proof, the start" start 0 staysTrue ""
 prove holds "proof, one step from any state" anyState 2 staysTrue ""
 prove fails "proof, a commit is among the steps" anyState 2 nothingIsCommitted ""
-for fix in page tree exactCommit; do prove fails "proof, without $fix" anyState 2 staysTrue $fix; done
+for fix in page tree exactCommit reviewId; do prove fails "proof, without $fix" anyState 2 staysTrue $fix; done
 
 echo "== Remove one fix from the fixed code"
 run fails "gap 1, without page" onlyApproved "$(without page)" "" "edit" false 2 "A B" 1 11
@@ -129,6 +134,7 @@ run fails "gaps 8 9 13, without consumeFirst, an undo" onlyOnce "$(without consu
 run fails "gap 10, without consumeFirst, a revoke" endedStaysEnded "$(without consumeFirst)" "" "revoke" false 1 "A" 1 11
 run fails "gap 12, without reviewId" noFalseApproval "$(without reviewId)" "" "mixUp" false 0 "A" 1,2 11
 run fails "gap 14, without exactCommit, an open merge" onlyApproved "$(without exactCommit)" "" "merge" false 1 "A" 1 11
+run fails "gap 15, without tree, the index" onlyApproved "$(without tree)" "" "index" false 1 "A B" 1 11
 run fails "a hook that changes the index" onlyApproved "$(without exactCommit)" "" "hook" false 0 "A B" 1 11
 
 echo "== Remove one guard that exists today"
@@ -145,13 +151,13 @@ run fails "C3 checkAgain, a revoke" endedStaysEnded "" "checkAgain" "revoke" tru
 run holds "C4 with hashAgain, one change" onlyApproved "" "" "edit" false 1 "A B" 1 11
 run fails "C4 hashAgain" onlyApproved "" "hashAgain" "edit" false 1 "A B" 1 11
 run fails "C5 noExtraFile" onlyApproved "$ALL" "noExtraFile" "index" false 1 "A" 1 11
-run fails "C7 compareCommit" neverSilent "" "compareCommit" "index" false 1 "A B" 1 11
+run fails "C7 compareCommit" neverSilent "$(without exactCommit)" "compareCommit" "index" false 1 "A B" 1 11
 run fails "C8 consume" onlyOnce "" "consume" "undo" true 1 "A" 1 11,12
 
 if [ -n "$long" ]; then
-  echo "== Long runs"
-  run holds "today, under the assumption, long" "$SAFE" "" "" "$WORLD" true 2 "A B" 1,2 11,12
-  run holds "fixed, anything happens, long" "$SAFE" "$ALL" "" "$ANY" false 2 "A B" 1,2 11,12
+  echo "== The second checker"
+  APALACHE=1 run holds "second engine, today, under the assumption" "$SAFE" "" "" "$WORLD" true 1 "A B" 1 11
+  APALACHE=1 run holds "second engine, fixed, anything happens" "$SAFE" "$ALL" "" "$ANY" false 1 "A B" 1 11
 fi
 
 echo; echo "$bad unexpected"

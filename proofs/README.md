@@ -2,152 +2,174 @@
 
 No sequence of events ends in "approved" and then in a commit, unless the person approved exactly the content that is committed.
 
-**Nothing is proven yet.** This page prepares a formal model: the parts, the properties and the
-guards that the model must have. `gaps.sh` already shows 12 cases on a real senpai where the rule,
-or one of the properties below, does not hold. Three need no lucky moment: 4, 7 and 12.
+`approval.qnt` is a model of this rule in [Quint](https://quint-lang.org). A checker goes through every
+order of events that fits in the bounds below.
+
+**The code of today breaks the rule.** 15 trials on a real senpai show gaps. Eight of them end in a
+commit that nobody approved: 1 to 6, 14 and 15. Number 12 ends in an approval that nobody gave. The
+other six break a weaker promise, such as one commit for one approval. Many need another program that
+writes at an exact moment. Gaps 4 and 14 do not: a Git filter or a `git merge` at any time after the
+approval is enough.
+
+**With seven fixes, the model keeps the rule**, for any number of steps with 2 reviews and 2 commits.
+The fixes are not in the code yet.
+
+This is a proof about the model, not about the code. The browser, Git, the file system and the Rust
+code itself are not proven.
 
 ```sh
+proofs/check.sh                     # the model, 18 minutes, 4 threads
+proofs/check.sh --long              # also the second checker for all properties, 17 minutes more
+proofs/check.sh gap                 # only the runs with this word in the name
 cargo build --profile fast
-proofs/gaps.sh target/fast/senpai   # about 10 seconds; exit 1 while a gap is open
+proofs/gaps.sh target/fast/senpai   # the real program, 15 seconds; exit 1 while a gap is open
 ```
 
-The script uses a private home, a private `SENPAI_HOME` and no inbox. It needs `curl` and `python3`,
-and it ran on macOS only. To write at an exact moment, it puts a `git` first in `PATH` that stands for
-another program.
+`check.sh` needs Node, Python 3, and Java or Nix. quint puts the checkers into `~/.quint`, about 200 MB.
+One checker runs at a time, and `limit.py` stops it when it uses more than 4 GB of memory. `check.sh`
+exits with 0 when each run ends as expected, also when the expected end is a counterexample.
+`gaps.sh` uses a private home, a private `SENPAI_HOME` and no
+inbox. It needs `curl` and `python3`, and it ran on macOS only.
 
-## Who takes part
+## Read the model
 
-| Actor | What it holds | Where in the code |
+1. The properties are at the top of `approval.qnt`, after the switches.
+2. The steps follow in the order of the code: R1 to R10 for a review, C1 to C8 for a commit. Each one
+   names its function in `src/`.
+3. The last part holds what can go wrong: edits, other commits, kills, errors.
+
+| | Property | Name in the model |
 | --- | --- | --- |
-| Person | The page that they look at, and one decision for each review | `assets/`, `src/tui.rs` |
-| Client, `senpai review` | The snapshot, the answer, the entry to write | `command_review` in `src/commands.rs` |
-| Reviewer process | The content that the page shows | `build_payload` in `src/html.rs`, `submit_review` in `src/inbox.rs` |
-| Service, `senpai serve` | The open reviews and the first decision of each, only in memory | `Session` in `src/html.rs`, `serve_connection` in `src/inbox.rs` |
-| Phone | A key that can be removed at any time | `Phones::signed_in` in `src/phone.rs` |
-| Ledger | Lines of JSON. Readers use the newest line that is valid | `src/ledger.rs` |
-| Committer, `senpai commit` | The approval, the snapshot, the old index, the written tree | `command_commit` in `src/commit.rs` |
-| World | Files, index and `HEAD`. It can change them at any moment | no code: editors, agents, Git |
+| A | A commit holds exactly what the person saw and approved, on the commit that it was compared with | `onlyApproved` |
+| B | One approval gives at most one commit in a repository | `onlyOnce` |
+| C | A step that fails, stops or gets a damaged answer never creates an approval | `noFalseApproval` |
+| D | When nothing fails and the content stays the same, an approval leads to a commit | `commitFollows` |
+| E | An approval that somebody ended is not used again | `endedStaysEnded` |
+| F | A commit that breaks A is never reported as a success | `neverSilent` |
 
-"Content" means the reviewed files with their modes, plus the commit that they are compared with.
-The fingerprint in `collect_snapshot` (`src/snapshot.rs`) covers both.
+## What was checked
 
-States of a ledger entry: `approved`, `rejected` (changes or a new plan wanted), `cancelled`,
-`superseded` (a new review or `revoke`), `consumed` (committed or `consume`) and `error`.
-Only `approved` can lead to a commit.
+"Changes" is how often the world may change something: an edit, a commit, a revoke and so on. Kills,
+errors and time limits have no limit.
 
-## Steps
+| Code | What may happen | Bounds | States | Result |
+| --- | --- | --- | --- | --- |
+| today | anything | 1 or 2 changes | stops at the first case | A, B, C, E and F each break |
+| today | the assumption below | 1 change, 2 reviews, 2 commits | 692,439 | A, B, C, E and F hold |
+| today | the assumption below | 3 changes, 1 review, 1 commit | 136,672 | A, B, C, E and F hold |
+| fixed | anything | 1 change, 2 reviews, 2 commits | 7,221,114 | A, B, C, E and F hold |
+| fixed | anything | 3 changes, 1 review, 1 commit | 463,066 | A, B, C, E and F hold |
+| both | nothing fails | no change, 1 review, 1 commit | 39 | D holds |
 
-Anything in "World" can happen between two steps. Each process can stop or be killed between two steps.
+Two checkers looked at it:
 
-| # | Step | Where |
+| Checker | What it did | Result |
 | --- | --- | --- |
-| R1 | A review writes `superseded`, which ends the approval before it | `command_review` |
-| R2 | It takes the snapshot, runs the project checks and compares again | `review_snapshot`, `check_before_review` |
-| R3 | The reviewer process reads the files a second time and builds the page | `build_payload`, `build_document_payload` |
-| R4 | The service queues the review under a new random token | `serve_connection`, `"submit"` |
-| R5 | A decision arrives. From a phone, its access is read after the last byte | `decide`, `decide_value`, `act_from_phone` |
-| R6 | The first decision stays. Later ones get "not waiting" | `Session::decide` |
-| R7 | The service sends the result on the connection of that review | `serve_connection`, `submit_review` |
-| R8 | The client reads the result strictly | `run_reviewer`, `parse_review_result`, `validate_decision_semantics` |
-| R9 | For an approval, it takes the snapshot again and compares | `command_review` |
-| R10 | It writes `approved` with the fingerprint of R2, or `rejected`, `cancelled`, `error` | `append_ledger` |
-| R11 | It tells the page how it ended. This decides nothing | `outcome::tell` |
-| C1 | `commit` finds the newest entry of this checkout and takes a snapshot | `newest_for`, `command_commit` |
-| C2 | The entry must be `approved` for this fingerprint | `approval_state` |
-| C3 | If project checks ran, it repeats C1 and C2 | `run_checks`, `command_commit` |
-| C4 | It keeps the old index, stages the files and hashes them again | `Prepared::new`, `check_staged`, `stage` |
-| C5 | It writes the tree and looks for files outside the approval. It compares content only for `--staged` files | `check_tree` |
-| C6 | It writes the tree id to the pass file and runs `git commit`. The hook compares the two | `Prepared::commit`, `command_gate` |
-| C7 | It compares the tree of the commit with the tree of C5 | `Prepared::commit` |
-| C8 | It writes `consumed` | `command_commit` |
+| TLC | Every order of events within the bounds, and the runs with one guard or fix less | the table above, and the two lists below |
+| Apalache | A proof by induction for A and C of the fixed code, in `unbounded.qnt` | both hold |
+| Apalache | A, B, C, E and F again with 1 change, 1 review and 1 commit, for at most 18 steps. That is one whole review and commit without project checks | hold for the fixed code, and for the code of today under the assumption |
 
-What else can end a review: the page closes (only without the inbox, `begin_close`), a time limit
-(`end_at_limits`), the client goes away (`on_disconnect`), or the service stops. A new service starts
-empty (`run_service`), so an old page reaches nothing.
+The proof by induction has **no bound on the number of steps**. It still has bounds on the rest: 2
+reviews, 2 runs of `senpai commit`, 4 different contents and a million changes. It fails, as it
+should, without `page`, `tree`, `exactCommit` or `reviewId`. B, D, E and F have no such proof, only
+the bounds of the table. With one commit, B cannot fail, so for B only the rows with 2 commits count.
 
-- A plan or document has the same steps R1 to R11, with one file (`command_review_doc`). Its approval
-  leads to `verify-doc` and `consume-doc`, and to no commit.
-- Questions and "take back" (`src/talk.rs`) are about questions only. A decision cannot be taken back,
-  and no question or answer writes a decision or the ledger. The model can leave them out.
+### The assumption for the code of today
 
-## Properties
+Nobody else acts in two windows, and senpai is not killed and has no error in the second one:
 
-| | In one sentence | Today |
-| --- | --- | --- |
-| A | Each commit that `senpai commit` makes holds exactly the content that the person saw and approved, on the commit that it was compared with | broken by 1 to 6 |
-| B | One approval gives at most one commit | broken by 8 and 9 |
-| C | A step that fails, stops or gets a damaged answer never creates an approval | no gap found |
-| D | When nothing fails and the person approves content that stays the same, the commit becomes possible | to check |
-| E | An approval that a later entry ended cannot be used again | broken by 7, 10 and 11 |
-| F | A commit that breaks A is never reported as a success | broken by 1 to 5 |
+- from the snapshot of a review until its page is built;
+- from the snapshot of `senpai commit` (C1) until it wrote `consumed` (C8).
 
-E and F are not in the rule. They are here because the guards R1, C7 and C8 exist for them.
-
-## Guards to remove, one at a time
-
-The model must find a counterexample for each row. The last column is a guess until the model ran.
-
-| Guard | Step | Expected to break |
-| --- | --- | --- |
-| The new review ends the old approval | R1 | E |
-| A decision reaches only the review of its token | R4, R5 | A, after a restart gives the same number to another review |
-| The access of a phone is read when the decision arrives | R5 | C |
-| The first decision wins | R6 | A |
-| A damaged or missing result is an error | R8 | C |
-| The fingerprint is compared after the decision | R9 | maybe nothing in A: C2 compares again. It protects who trusts the exit code of `review` |
-| The entry must be `approved` | C2 | A, C |
-| The entry must have this fingerprint | C2 | A |
-| Snapshot and ledger again after the project checks | C3 | A, E |
-| Hash the files after staging | C4 | A, when content changes once and stays changed |
-| No file outside the approval | C4, C5 | A |
-| The hook compares the tree with the pass | C6 | A. Without the hook, F still holds through C7 |
-| The commit is compared with the tree | C7 | F |
-| The approval is consumed | C8 | B, but only when someone undoes the commit, because the fingerprint holds `HEAD` |
-
-The check of the review id in `parse_review_result` is only for custom reviewers. With the inbox,
-`submit_review` writes the id of its own review into the result, so that check can never fail (gap 12).
-
-## What a service that lies could do
-
-The model lets the service lose, delay and repeat messages, stop at any moment and restart empty.
-It does not let it lie. A program that takes the place of the service could:
-
-- say "approve" when nobody decided. The client has no proof that a person clicked;
-- give the decision of one review to another one;
-- show the person other content than the reviewer process sent.
-
-It could not make the client approve content that differs from its own snapshot, because the client
-compares and writes the ledger itself. The socket is in a folder with mode 0700, and both sides refuse
-another user. So the service must be trusted as much as any program of the same user, and such a
-program can also write the ledger or run `git commit` directly.
+It also leaves out Git filters, hooks that change the index, an open merge, a half-written ledger line
+and a service that mixes up two reviews. The gaps below are what happens without this assumption.
 
 ## Gaps in senpai today
 
 The numbers are those of `gaps.sh`. "Moment" means that another program must write at an exact time.
 
-| # | What happens | Needs | Smallest fix |
-| --- | --- | --- | --- |
-| 1 | The page shows B, the client took A. When A is back before the decision, A is approved and committed | moment | Give the reviewer the fingerprint of the client in a variable. It hashes the patches that it shows and refuses another result |
-| 2 | A new file mode between C2 and C4 is committed, because the hash in C4 leaves the mode out | moment | In `check_tree`, compare the patch of the written tree with the approved `patch_hash` of each file |
-| 3 | Content that is there only while Git stages it is committed | moment | same as 2 |
-| 4 | A Git filter that is set after the approval changes a new file | access to `.git` or the attributes | same as 2; a repository with a wanted filter, such as LFS, also needs the filtered content in the patch of a new file |
-| 5 | Another commit lands before `git commit`, and the approved tree undoes it | moment | After the commit, compare its parent with the approved baseline and report it, as C7 does for the tree |
-| 6 | The index changes before `git commit`. senpai exits with 2, but the commit exists. With the gate as pre-commit hook, nothing is committed | moment, no hook | Commit from a private copy of the index, or keep it and correct the message, which blames a Git hook |
-| 7 | A half-written ledger line swallows the next entry, so `revoke` says done and the approval stays | a full disk or a kill during a write | Start a new line when the file does not end with one |
-| 8 | senpai is killed after `git commit`, the commit is undone, and the approval works again | a kill and an undo | Write `consumed` before `git commit`, and put the approval back when the commit fails |
-| 9 | Two `senpai commit` run at once, the first commit is undone, and the second one commits too | moment and an undo | same as 8, with a file lock around the check and the write |
-| 10 | A `revoke` after C2 comes too late, and nobody says so | moment | same as 9 |
-| 11 | A killed `senpai commit` leaves its pass file, which opens the gate for the same tree after a `revoke` | a kill | Write the process id into the pass, and ignore the pass of a process that is gone |
-| 12 | The client takes a result that names another review | a wrong service | Compare the id in `submit_review` |
+| # | What happens | Needs | Breaks | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | The page shows B, the client took A. When A is back before the decision, A is approved and committed | moment | A, F | `page` |
+| 2 | A new file mode between C2 and C4 is committed, because the hash in C4 leaves the mode out | moment | A, F | `tree` |
+| 3 | Content that is there only while Git stages it is committed | moment | A, F | `tree` |
+| 4 | A Git filter that is set after the approval changes a new file | access to `.git` or the attributes | A, F | `tree` |
+| 5 | Another commit lands before `git commit`, and the approved tree undoes it | moment | A, F | `exactCommit` |
+| 6 | The index changes after C5 wrote the tree. senpai exits with 2, but the commit exists | moment | A | `exactCommit` |
+| 7 | A half-written ledger line swallows the next entry, so `revoke` says done and the approval stays | a full disk, or a kill during a write | E | `newLine` |
+| 8 | senpai is killed after `git commit`, the commit is undone, and the approval works again | a kill and an undo | B | `consumeFirst` |
+| 9 | Two `senpai commit` run at once, the first commit is undone, and the second one commits too | moment and an undo | B | `consumeFirst` |
+| 10 | A `revoke` after C2 comes too late, and nobody says so | moment | E | `consumeFirst` |
+| 11 | A killed `senpai commit` leaves its pass file, which opens the gate for the same tree after a `revoke` | a kill | not in the model | the gate ignores the pass of a process that is gone |
+| 12 | The client takes a result that names another review | a wrong service | A, C | `reviewId` |
+| 13 | `git commit` made the commit and then failed. senpai names no commit, and after an undo the approval works again | an error and an undo | B | `consumeFirst` |
+| 14 | A merge that starts after the approval gets into the commit as a second parent, and senpai reports success | a `git merge` in between | A, F | `exactCommit` |
+| 15 | The index changes between the last hash in C4 and the tree of C5. senpai commits it and reports success | moment | A, F | `tree` |
 
-Gap 1 also exists for documents by reading the code: `build_document_payload` reads the file again.
-This was not tried. For a document, `text_fingerprint` on the bytes that the page shows is enough.
+The gate as a pre-commit hook makes gap 6 smaller and does not close it: Git reads the index again
+after its hooks, so a later hook can still change what is committed. It also allows any tree while a
+cherry-pick or revert is open.
 
-A first trial of the fix for 2 and 3: for a changed, deleted, binary and renamed file and a new mode,
-`git diff` gave the same patch for the files and for the tree that was written from them.
+Two more came from reading the code. They have no trial and no place in the model:
+
+- the terminal UI does not show a new file mode, so a person approves it unseen there;
+- the hash of a file does not see that the commit of a submodule changed.
+
+## What each fix must do
+
+The results hold for these exact conditions. A weaker version needs its own check.
+
+| Fix | Condition |
+| --- | --- |
+| `page` | The person sees the same content that the client took a fingerprint of. The diff, the text view and the Markdown view come from the same bytes, or the reviewer hashes what it sends and refuses a difference. For a document, `text_fingerprint` of the shown bytes is enough. Pass the fingerprint of the client in a variable |
+| `tree` | After C5 wrote the tree, its patch of each approved file equals the approved `patch_hash`, with the mode. The check reads the tree, not the files. A new file has a patch made from raw bytes today, so with LFS or `autocrlf` the page and the snapshot must first use what Git would store |
+| `exactCommit` | The commit has the tree of C5 and exactly one parent, the approved `HEAD`. `HEAD` moves only if it still is that commit, in one step: `git commit-tree TREE -p BASE`, then `git update-ref HEAD NEW BASE`. The first commit has no `-p`, and its old value is all zeros. An open merge is refused, and so is a tree without a change |
+| `reportParent` | C7 reads the tree and the parents of the commit that C6 made, by its id, and not of `HEAD`. Needed only while `git commit` stays |
+| `newLine` | Each entry is written as a new line, the entry and a new line, in one write. Empty lines are skipped already |
+| `consumeFirst` | One lock for everybody who writes to the ledger: R1, R10, errors, `revoke`, `consume` and `commit`. Under the lock, `commit` reads the newest entry again, writes `consumed` and then commits. It refuses when that entry does not approve the same content, or comes from another review than the one in C2. The ledger names no review today, so an entry needs a new field for this. It keeps the lock until its Git has ended, also when senpai is killed. It puts the approval back only when `HEAD` surely did not move. A `revoke` that waited for the lock then says that the approval was already used |
+| `reviewId` | `submit_review` refuses a result that names another review |
+
+`exactCommit` is a decision about the product: `commit-tree` runs no commit hook and ignores
+`commit.gpgSign`. Without it, but with the other six and `git commit`, B, C, E and F still hold
+(9,931,974 states, with 1 change, 2 reviews and 2 commits). Then a wrong commit can exist, and senpai says so.
+
+## Take one guard away
+
+`check.sh` takes one guard away and expects a counterexample. It starts from the fixed code. Where a
+fix would hide the guard, it starts without that fix or from the code of today.
+
+| Guard | Step | What breaks without it |
+| --- | --- | --- |
+| A new review ends the old approval | R1 | E |
+| A decision reaches only the review of its token | R4 | C, after a restart gives the same number to another review |
+| The access of a phone is read when the decision arrives | R5 | C |
+| The first decision wins | R6 | C |
+| A damaged or missing result is an error | R8 | C |
+| The fingerprint is compared after the decision | R9 | nothing: C2 compares again. It protects who trusts the exit code of `senpai review` |
+| The entry must be `approved` | C2 | A |
+| The entry must have this fingerprint | C2 | A |
+| Check again after the project checks | C3 | A with a new commit, E with a revoke |
+| Hash the files after staging | C4 | A. With this guard, two changes are needed (gap 3) |
+| No file outside the approval | C5 | A |
+| Compare the commit with the tree | C7 | F |
+| Consume the approval | C8 | B, after an undo |
+
+Without one of the seven fixes, the fixed code breaks as in the table of gaps. `reportParent` matters
+only without `exactCommit`.
 
 ## What this does not cover
 
-The browser, what the person really reads, Git itself, the file system, SHA-256, two worktrees that
-share one ledger, more than one repository in one review, reviews of a range or a pull request (their
-commit is made by hand), custom reviewers, and a commit with plain `git commit`.
+- The browser and what the person really reads. Git, the file system, SHA-256.
+- That the model says the same as the code. Two readers compared them, no tool did.
+- More changes, reviews or commits than the bounds.
+- Two worktrees that share one ledger, more than one repository in one review, reviews of a range or a
+  pull request, custom reviewers, and a commit with plain `git commit`.
+- Reviews with `--staged`. Their content is the index, and `senpai commit` takes another path for them.
+- Plans and documents. They have the same steps R1 to R10 and end in no commit.
+- Questions and "take back" in `src/talk.rs`: they write no decision.
+
+The service can lose, delay and repeat messages, stop and start empty. Only gap 12 lets it send the
+result of another review. Apart from that it does not lie in the model. A program in its place could
+say "approve" when nobody decided, or show the person something else. Its socket is in a folder with
+mode 0700 and both sides refuse another user, so such a program could also write the ledger or run
+`git commit` itself.
