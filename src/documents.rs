@@ -46,7 +46,7 @@ fn home_of(folders: &[ListedFolder], path: &Path) -> Option<PathBuf> {
     if is_skipped(path.file_name()?) {
         return None;
     }
-    folders.iter().find_map(|listed| home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path))
+    folders.iter().filter(|listed| listed.refuse_way_out_of_home().is_ok()).find_map(|listed| home_in(real_base(&listed.folder).ok()?, &listed.folder.below, path))
 }
 
 fn home_in(base: PathBuf, below: &Path, path: &Path) -> Option<PathBuf> {
@@ -389,7 +389,8 @@ impl Found {
         let is_replaced = |folder: &DocumentFolder| !asked.contains(folder) && self.cover_of(folder).is_some_and(|outer| outer.base == folder.base);
         let is_listed = |folder: &DocumentFolder| self.sources.iter().any(|source| source.listed.folder == *folder);
         let of_config = self.stopped.iter().filter(|folder| !is_replaced(folder)).map(|folder| self.stopped_value(folder, true));
-        let of_page = asked.iter().filter(|folder| !self.stopped.contains(folder) && !is_listed(folder)).map(|folder| self.stopped_value(folder, false));
+        let is_of_page = |folder: &DocumentFolder| !self.stopped.contains(folder) && !is_listed(folder) && folders::refuse_way_out_of_home(&folder.base).is_ok();
+        let of_page = asked.iter().filter(|folder| is_of_page(folder)).map(|folder| self.stopped_value(folder, false));
         of_config.chain(of_page).collect()
     }
 
@@ -405,6 +406,9 @@ impl Found {
 
 fn read_source(at: usize, listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
     let mut source = Source { listed, documents: 0, places: 0, problem: None };
+    if let Err(text) = source.listed.refuse_way_out_of_home() {
+        return Source { problem: Some(Problem { short: "Leads to another folder".into(), text }), ..source };
+    }
     let folder = &source.listed.folder;
     let homes = match homes_of(folder, None) {
         Ok(homes) if homes.is_empty() => return Source { problem: Some(Problem::none_inside(folder)), ..source },
@@ -447,8 +451,8 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
 pub(crate) fn list(visitor: Visitor, stopped_on_page: Option<Vec<String>>) -> Object {
     let mut found = find();
     let stopped = stopped_on_page.map(|texts| {
-        let asked = texts.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok());
-        found.stopped_values(&asked.filter(|folder| folders::refuse_way_out_of_home(&folder.base).is_ok()).collect::<Vec<_>>())
+        let asked: Vec<DocumentFolder> = texts.iter().take(MAX_ASKED).filter_map(|text| parse_folder(text).ok()).collect();
+        found.stopped_values(&asked)
     });
     let problems = found.problems();
     let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));

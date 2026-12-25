@@ -33,6 +33,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_folder_that_is_saved_twice_stops_at_once", a_folder_that_is_saved_twice_stops_at_once),
     ("an_undo_brings_back_a_folder_that_is_gone_now", an_undo_brings_back_a_folder_that_is_gone_now),
     ("nobody_else_learns_which_folder_stopped", nobody_else_learns_which_folder_stopped),
+    ("a_part_that_stopped_outside_the_home_names_the_folder_that_still_lists_it", a_part_that_stopped_outside_the_home_names_the_folder_that_still_lists_it),
+    ("a_folder_of_the_page_that_leads_out_of_the_home_lists_nothing", a_folder_of_the_page_that_leads_out_of_the_home_lists_nothing),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -592,6 +594,39 @@ fn nobody_else_learns_which_folder_stopped() {
         assert_eq!(answer.status, 200);
         assert!(answer.json().get("stopped").is_none() && !answer.text().contains("/notes") && !answer.text().contains("/handbook"), "{}", answer.text());
     }
+}
+
+fn a_part_that_stopped_outside_the_home_names_the_folder_that_still_lists_it() {
+    let shop = Shop::new("");
+    let desk = &shop.phones.service.desk;
+    let disk = std::fs::canonicalize(desk.tmp.path()).unwrap().join("disk");
+    write(&disk.join("till/docs/a.md"), "# A\n");
+    let (whole, part) = (disk.display().to_string(), format!("{}/**/docs", disk.display()));
+    desk.configure(&format!("folders: [\"{whole}\", \"{part}\"]\n"));
+    assert_eq!(shop.post("stop", json!({"folder": part})).json(), json!({"at": null}));
+    let list = shop.get(&format!("/api/documents?stopped={part}")).json();
+    assert_eq!(list["stopped"][0]["still"], json!({"path": whole, "only": null, "isAll": true}), "{}", list["stopped"]);
+}
+
+fn a_folder_of_the_page_that_leads_out_of_the_home_lists_nothing() {
+    use std::os::unix::fs::symlink;
+    let shop = Shop::new("");
+    let outside = std::fs::canonicalize(shop.phones.service.desk.tmp.path()).unwrap().join("outside");
+    write(&outside.join("deep/secret.md"), "# Blue secret\n");
+    shop.save(&["drafts", "gone/deep", "notes"], &[]);
+    symlink(&outside, shop.person().join("drafts")).unwrap();
+    symlink(&outside, shop.person().join("gone")).unwrap();
+    let list = shop.list();
+    let problems: Vec<&Value> = list["sources"].as_array().unwrap().iter().map(|source| &source["problem"]).collect();
+    assert_eq!(problems, [&json!("Leads to another folder"), &json!("Leads to another folder"), &json!(null)]);
+    assert!(list["problems"][0].as_str().unwrap().contains("is a link to"), "{}", list["problems"]);
+    let address = format!("/api/documents{}/deep/secret.md", outside.display());
+    for path in ["/api/documents", "/api/search?q=secret", address.as_str()] {
+        assert!(!shop.get(path).text().contains("Blue secret"), "{path}");
+    }
+    let config = format!("folders: [\"{}\"]\n", shop.full("drafts"));
+    shop.phones.service.desk.configure(&config);
+    assert!(shop.get("/api/documents").text().contains("Blue secret"), "the config accepts a link");
 }
 
 fn the_count_and_the_list_agree_about_linked_worktrees() {

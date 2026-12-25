@@ -600,7 +600,8 @@ folders:
   config accepts them: `/`, another disk, a folder such as `~/.notes`, and a link, which then lists the
   folder that it leads to. The home folder itself can be listed, but it is usually too large.
 - A folder inside a listed one says so, and its documents show once. A folder that is gone or cannot be
-  read stays in the table with the reason, and its documents come back when it does.
+  read stays in the table with the reason, and its documents come back when it does. The same is
+  true for a folder that you added on the page and that is a link now.
 - The list has the last changed document first. What did not change this week is in folded groups. A
   document opens with its tables and diagrams, and **Copy path** gives its full path for your editor.
   senpai never changes a document.

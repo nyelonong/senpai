@@ -33,6 +33,14 @@ pub(super) struct Listed {
     pub(super) is_from_config: bool,
 }
 
+impl Listed {
+    /// A folder that the page added can become a link later. The config accepts
+    /// a link.
+    pub(super) fn refuse_way_out_of_home(&self) -> Outcome<()> {
+        if self.is_from_config { Ok(()) } else { refuse_way_out_of_home(&self.folder.base) }
+    }
+}
+
 pub(super) struct Folders {
     pub(super) listed: Vec<Listed>,
     pub(super) stopped: Vec<DocumentFolder>,
