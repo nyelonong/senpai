@@ -26,6 +26,7 @@ pub(crate) const USER_HEADER: &str = "Tailscale-User-Login";
 const CODE_LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LENGTH: usize = 6;
 pub(crate) const CODE_MINUTES: u64 = 5;
+const TAILSCALE_LIMIT: Duration = Duration::from_secs(15);
 const ADD_PAGE: &str = include_str!("../assets/phone.html");
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const MANIFEST: &str = r#"{"name":"senpai","short_name":"senpai","display":"standalone","start_url":"/","icons":[{"src":"/phone/icon.png","sizes":"180x180","type":"image/png"}]}"#;
@@ -370,11 +371,12 @@ fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
 
 fn tailscale(args: &[&str]) -> Result<String> {
     let program = os::programs("tailscale").next().ok_or_else(|| other("Tailscale is not installed on this computer: https://tailscale.com/download"))?;
-    let done = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| other(format!("unable to run tailscale: {e}")))?;
-    if !done.status.success() {
-        return Err(other(format!("tailscale {} failed: {}", args.join(" "), String::from_utf8_lossy(&done.stderr).trim())));
+    let name = format!("tailscale {}", args.join(" "));
+    let (ok, output, errors) = inbox::run_within(Command::new(program).args(args).stderr(Stdio::piped()), &name, TAILSCALE_LIMIT).map_err(other)?;
+    if !ok {
+        return Err(other(format!("{name} failed: {}", String::from_utf8_lossy(&errors).trim())));
     }
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 fn tailscale_json(args: &[&str]) -> Result<Value> {

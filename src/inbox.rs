@@ -501,18 +501,24 @@ fn open_rex_split(block: &str, id: &Value) -> std::result::Result<(), String> {
 /// succeeded and what it printed. At the limit, a command that has a process
 /// group of its own ends with all that it started.
 pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>), String> {
+    run_within(command.stderr(Stdio::null()), name, limit).map(|(ok, output, _)| (ok, output))
+}
+
+/// Like `run_helper`, and also returns the errors when `command` pipes them.
+pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("unable to run {name}: {e}"))?;
     let mut stdout = child.stdout.take().ok_or_else(|| format!("{name} has no output"))?;
+    let stderr = child.stderr.take();
     let (sender, receiver) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let mut buffer = Vec::new();
+        let (mut buffer, mut errors) = (Vec::new(), Vec::new());
         let _ = stdout.read_to_end(&mut buffer);
-        let _ = sender.send(buffer);
+        let _ = stderr.map(|mut stderr| stderr.read_to_end(&mut errors));
+        let _ = sender.send((buffer, errors));
     });
     let deadline = Instant::now() + limit;
     let gave_up = |child: &mut std::process::Child| {
@@ -527,10 +533,10 @@ pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> 
     };
     // A process that the helper leaves running can hold the output open. The
     // output comes first, because the id of the child is free after its status.
-    let Ok(output) = receiver.recv_timeout(limit) else { return gave_up(&mut child) };
+    let Ok((output, errors)) = receiver.recv_timeout(limit) else { return gave_up(&mut child) };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok((status.success(), output)),
+            Ok(Some(status)) => return Ok((status.success(), output, errors)),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
             Ok(None) => return gave_up(&mut child),
             Err(error) => return Err(format!("unable to wait for {name}: {error}")),

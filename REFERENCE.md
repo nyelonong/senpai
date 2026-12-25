@@ -883,7 +883,7 @@ number from 10 to 99. The computer shows the same number with the device and its
   port. The check ends after 8 seconds.
 - **Turn on** does the first setup, as `senpai phone add` does. The setup restarts the service, so it
   runs in a process of its own. senpai refuses it while a review or a question waits. A setup that
-  fails is taken back, and the page says why.
+  fails, or waits more than 15 seconds for one command of Tailscale, is taken back, and the page says why.
 
 #### The lock of a phone
 
@@ -927,7 +927,8 @@ on the phone empties within a few seconds. To come back, the phone must be added
   seconds, or every 9 seconds while it waits for a phone and none is online. It ends that program after
   5 seconds, with all that it started. When Tailscale does not answer, the list still opens.
 - The service finds `tailscale` in `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` or the Tailscale app.
-  `SENPAI_TAILSCALE` names another program for this, or `none`.
+  `SENPAI_TAILSCALE` names another program for this, or `none`. **Add a phone** needs a program with the
+  name `tailscale`, and `none` turns it off.
 - **In use now** means a request in the last minute. The exact time is only in memory. The file
   `phones-seen` gets the time, the address and the browser of a phone at most once a day, so after a
   restart of the service the page shows only the day. A removal deletes the entry of the phone.

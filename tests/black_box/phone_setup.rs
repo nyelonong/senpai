@@ -10,6 +10,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_setup_waits_for_the_reviews", the_setup_waits_for_the_reviews),
     ("turn_on_gives_an_address_and_opens_no_card", turn_on_gives_an_address_and_opens_no_card),
     ("a_setup_that_fails_leaves_nothing_and_says_why", a_setup_that_fails_leaves_nothing_and_says_why),
+    ("a_setup_that_hangs_is_taken_back", a_setup_that_hangs_is_taken_back),
     ("a_report_of_a_setup_lets_nobody_in", a_report_of_a_setup_lets_nobody_in),
     #[cfg(target_os = "macos")]
     ("the_setup_survives_the_restart_that_it_makes", the_setup_survives_the_restart_that_it_makes),
@@ -150,6 +151,18 @@ fn a_setup_that_fails_leaves_nothing_and_says_why() {
     phones.tailscale.fails(None);
     assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
     assert_eq!(report(&phones, &key)["done"], json!(true), "the old report is gone");
+}
+
+fn a_setup_that_hangs_is_taken_back() {
+    let phones = Phones::new();
+    let key = phones.service.sign_in();
+    write(&phones.tailscale.0.join("asks"), "");
+    assert_eq!(click(&phones.service, &key, "turn-on", &json!({})).status, 204);
+    let failed = report(&phones, &key);
+    assert!(failed["done"] == json!(false) && failed["error"].as_str().unwrap().contains("did not answer"), "{failed}");
+    assert!(!phones.list().exists() && phones.tailscale.served().trim() == "{}");
+    std::fs::remove_file(phones.tailscale.0.join("asks")).unwrap();
+    phones.new_code("pocket");
 }
 
 fn a_report_of_a_setup_lets_nobody_in() {

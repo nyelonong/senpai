@@ -93,6 +93,7 @@ case "$*" in
   "serve status --json") cat serve.json ;;
   "serve --bg --https="*" http://127.0.0.1:"*)
     if [ -e slow ]; then touch serving; sleep 2; fi
+    if [ -e asks ]; then exec sleep 60; fi
     exec EXE ROLE "$@" ;;
   "serve --https="*" off") exec EXE ROLE "$@" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;

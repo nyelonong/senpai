@@ -275,6 +275,9 @@ fn a_replayed_request_never_comes_in() {
         let again = shop.from(ip, "", ASK, &body);
         assert_eq!((again.status, again.header("Set-Cookie")), (409, None), "{}", again.text());
     }
+    let mut other_letters: Value = serde_json::from_str(&body).unwrap();
+    other_letters["key"] = other_letters["key"].as_str().unwrap().chars().enumerate().map(|(i, letter)| if i < 60 { letter } else { letter.to_ascii_uppercase() }).collect::<String>().into();
+    assert_eq!(shop.from(TABLET, "", ASK, &other_letters.to_string()).status, 409, "the same key in capital letters");
     let id = shop.card()["asks"][0]["id"].clone();
     assert_eq!(shop.click("refuse", &json!({"id": id})).status, 204);
     assert_eq!(shop.from(TABLET, "", ASK, &body).status, 409, "also after it was refused");

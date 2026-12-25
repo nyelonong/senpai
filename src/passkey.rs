@@ -64,7 +64,7 @@ impl Passkey {
     }
 
     pub(crate) fn has_same_key(&self, other: &Self) -> bool {
-        self.spki == other.spki
+        self.key == other.key
     }
 
     pub(crate) fn to_value(&self) -> Value {
