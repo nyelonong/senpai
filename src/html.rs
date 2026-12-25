@@ -24,6 +24,7 @@ use crate::os;
 use crate::pystr::{py_repr, py_splitlines, py_strip, PyStr};
 use crate::request::{parse_request_json, DocumentRequest, Repository, ReviewRequest, PROTOCOL_VERSION};
 use crate::result::{is_annotation, is_document_annotation, validate_decision_semantics, ReviewResult};
+use crate::reviewer::Starter;
 use crate::screenshots::Screenshots;
 use crate::snapshot::{self, collect_snapshot, split_patch_lines, EntryKind, Range, StatusEntry};
 
@@ -963,6 +964,24 @@ impl Session {
         });
     }
 
+    /// Blocks until the review ends, by a decision or by one of these limits.
+    pub(crate) fn end_at_limits(&self, lifetime: Option<Duration>, idle: Option<Duration>, starter: Option<&Starter>) {
+        let started = Instant::now();
+        let mut state = self.state.lock().expect("session state");
+        while !self.settled() {
+            let idle = idle.filter(|_| !self.opened());
+            let left = [lifetime, idle].into_iter().flatten().min().map(|limit| limit.saturating_sub(started.elapsed()));
+            if left.is_some_and(|left| left.is_zero()) || starter.is_some_and(Starter::is_gone) {
+                drop(state);
+                return self.stop();
+            }
+            state = match left.into_iter().chain(starter.map(|_| Starter::LOOK_EVERY)).min() {
+                Some(most) => self.decided.wait_timeout(state, most).expect("session state").0,
+                None => self.decided.wait(state).expect("session state"),
+            };
+        }
+    }
+
     pub(crate) fn wait(&self) -> ReviewResult {
         let mut state = self.state.lock().expect("session state");
         while state.result.is_none() {
@@ -1292,15 +1311,9 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
         let server = Arc::clone(&server);
         let session = Arc::clone(&session);
         thread::spawn(move || {
-            while !session.stopped.load(Ordering::SeqCst) {
-                match server.recv_timeout(Duration::from_millis(100)) {
-                    Ok(Some(request)) => {
-                        let session = Arc::clone(&session);
-                        thread::spawn(move || handle(&session, request, None, Visitor::Computer));
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
+            for request in server.incoming_requests() {
+                let session = Arc::clone(&session);
+                thread::spawn(move || handle(&session, request, None, Visitor::Computer));
             }
         })
     };
@@ -1309,33 +1322,15 @@ fn serve_and_wait(session: Arc<Session>, lifetime: f64, idle: f64, browser: bool
     publish_url(url_file.as_deref(), &url);
     {
         let session = Arc::clone(&session);
-        // SAFETY: getppid has no preconditions.
-        let parent = unsafe { libc::getppid() };
-        let started = Instant::now();
-        thread::spawn(move || {
-            let lifetime = duration(lifetime);
-            let idle = duration(idle);
-            while !session.stopped.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(500));
-                // SAFETY: getppid has no preconditions.
-                if unsafe { libc::getppid() } != parent {
-                    return session.stop();
-                }
-                let elapsed = started.elapsed();
-                if lifetime.is_some_and(|l| elapsed >= l) {
-                    return session.stop();
-                }
-                if idle.is_some_and(|i| elapsed >= i) && session.requests.load(Ordering::SeqCst) == 0 {
-                    return session.stop();
-                }
-            }
-        });
+        let starter = Starter::find();
+        thread::spawn(move || session.end_at_limits(duration(lifetime), duration(idle), Some(&starter)));
     }
     if browser {
         open_browser(&url);
     }
     let result = session.wait();
     withdraw_url(url_file.as_deref());
+    server.unblock();
     let _ = serving.join();
     Ok(result)
 }

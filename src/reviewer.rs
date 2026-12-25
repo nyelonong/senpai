@@ -1,10 +1,13 @@
 //! Running the reviewer process: one JSON request argument in, one JSON
 //! result line out, bounded by a timeout and by the user's interrupt.
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +23,7 @@ pub const HTML_REVIEWER: &str = "html";
 pub const RDG_REVIEWER: &str = "rdg";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
 pub const URL_FILE_ENV: &str = "HTML_REVIEW_URL_FILE";
+const CLIENT_ENV: &str = "SENPAI_CLIENT_PID";
 
 /// Reviewer precedence: TASK_REVIEW_REVIEWER, RDG_CONTROL_COMMAND, then the
 /// built-in HTML reviewer.
@@ -157,25 +161,90 @@ pub fn shlex_split(text: &str) -> std::result::Result<Vec<String>, &'static str>
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Nothing may read the first end: the byte in it ends the `wait` of every thread.
+static WAKE: OnceLock<(UnixStream, UnixStream)> = OnceLock::new();
+
 extern "C" fn on_signal(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::SeqCst);
+    if !INTERRUPTED.swap(true, Ordering::SeqCst) {
+        if let Some((_, wake)) = WAKE.get() {
+            // SAFETY: write is async-signal-safe, and one byte always fits in the empty socket.
+            unsafe {
+                libc::write(wake.as_raw_fd(), [0u8].as_ptr().cast(), 1);
+            }
+        }
+    }
 }
 
 pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
-/// Installs SIGINT/SIGTERM handlers that only set a flag, restoring the
-/// previous handlers when dropped.
+#[derive(PartialEq)]
+pub enum Woken {
+    Ready,
+    Interrupted,
+    /// Also when a signal without a guard cut the sleep short, so look at the clock.
+    Neither,
+}
+
+/// Only a `SignalGuard` makes an interrupt end this.
+pub fn wait(ready: Option<&UnixStream>, most: Option<Duration>) -> Woken {
+    let wanted = |stream: Option<&UnixStream>| libc::pollfd {
+        // poll skips a negative descriptor.
+        fd: stream.map_or(-1, |stream| stream.as_raw_fd()),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut streams = [wanted(ready), wanted(WAKE.get().map(|(wakes, _)| wakes))];
+    // poll takes whole milliseconds, and rounding down would make the last one a busy loop.
+    let most = most.map_or(-1, |most| i32::try_from(most.as_millis() + 1).unwrap_or(i32::MAX));
+    // SAFETY: poll reads and writes only the entries of `streams`.
+    if unsafe { libc::poll(streams.as_mut_ptr(), streams.len() as libc::nfds_t, most) } <= 0 {
+        return Woken::Neither;
+    }
+    if streams[0].revents != 0 { Woken::Ready } else { Woken::Interrupted }
+}
+
+pub struct Starter {
+    parent: libc::pid_t,
+    /// Set by the client, which can die before this process asks for its parent.
+    client: Option<libc::pid_t>,
+}
+
+impl Starter {
+    /// macOS and Linux share no event for the end of a parent, so a waiting
+    /// reviewer has to look.
+    pub const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+    pub fn find() -> Self {
+        let client = std::env::var(CLIENT_ENV).ok().and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0);
+        // SAFETY: getppid has no preconditions.
+        Starter { parent: unsafe { libc::getppid() }, client }
+    }
+
+    pub fn is_gone(&self) -> bool {
+        // SAFETY: getppid has no preconditions, and signal 0 only asks whether the process exists.
+        unsafe {
+            libc::getppid() != self.parent
+                || self.client.is_some_and(|pid| {
+                    libc::kill(pid, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                })
+        }
+    }
+}
+
+/// Installs SIGINT/SIGTERM handlers that only set a flag and end a `wait`,
+/// restoring the previous handlers when dropped.
 pub struct SignalGuard {
     previous: Vec<(libc::c_int, libc::sigaction)>,
 }
 
 impl SignalGuard {
     pub fn install(signals: &[libc::c_int]) -> Self {
+        WAKE.get_or_init(|| UnixStream::pair().expect("a socket pair for signals"));
         let mut previous = Vec::new();
         for &signal in signals {
-            // SAFETY: the handler only stores to an atomic, which is
+            // SAFETY: the handler only uses atomics and write, which are
             // async-signal-safe; the old action is saved and restored.
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
@@ -257,6 +326,14 @@ pub fn watch(
             libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
     };
+    let (ended, mut end) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => {
+            kill_group();
+            let _ = child.wait();
+            return Err(Ended::Failed(Error::Launcher(error.to_string())));
+        }
+    };
 
     let mut stdout = child.stdout.take().expect("piped stdout");
     let reader = thread::spawn(move || {
@@ -284,36 +361,38 @@ pub fn watch(
         collected
     });
 
+    let (sender, status) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(child.wait());
+        let _ = end.write_all(&[0]);
+    });
+
     let outcome: std::result::Result<(), Ended> = (|| {
         started(pid).map_err(Ended::Failed)?;
         let deadline = timeout.map(|s| Instant::now() + Duration::from_secs(s));
         loop {
-            if child.try_wait().map_err(|e| Ended::Failed(Error::Launcher(e.to_string())))?.is_some() {
-                return Ok(());
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            match wait(Some(&ended), left) {
+                Woken::Ready => return Ok(()),
+                Woken::Interrupted => return Err(Ended::Interrupted),
+                Woken::Neither if left.is_some_and(|left| left.is_zero()) => return Err(Ended::TimedOut),
+                Woken::Neither => {}
             }
-            if interrupted() {
-                return Err(Ended::Interrupted);
-            }
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(Ended::TimedOut);
-            }
-            thread::sleep(Duration::from_millis(20));
         }
     })();
-    if outcome.is_err() {
+    let mut early = status.try_recv().ok();
+    if outcome.is_err() && early.is_none() {
         // A child that is still running gets a moment to tidy up, such as
         // closing a pane it opened, before its whole group is killed.
         // SAFETY: signals the process `start` created.
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGTERM);
         }
-        let grace = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < grace && matches!(child.try_wait(), Ok(None)) {
-            thread::sleep(Duration::from_millis(20));
-        }
+        early = status.recv_timeout(Duration::from_secs(3)).ok();
     }
     kill_group();
-    let status = child.wait().map_err(|e| Ended::Failed(Error::Launcher(e.to_string())))?;
+    let status = early.unwrap_or_else(|| status.recv().expect("the thread that waits for the child"));
+    let status = status.map_err(|e| Ended::Failed(Error::Launcher(e.to_string())))?;
     let output = reader.join().unwrap_or_default();
     let diagnostics = relay.join().unwrap_or_default();
     outcome?;
@@ -337,7 +416,7 @@ pub fn run_reviewer(launch: &Launch, mut started: impl FnMut(u32, &[String]) -> 
         command_line.extend(["--rex-block".into(), block.into()]);
     }
     let mut command = Command::new(&command_line[0]);
-    command.args(&command_line[1..]);
+    command.args(&command_line[1..]).env(CLIENT_ENV, std::process::id().to_string());
     if let Some(path) = &launch.url_file {
         command.env(URL_FILE_ENV, os::os_path(path));
     }

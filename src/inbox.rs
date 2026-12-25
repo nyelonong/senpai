@@ -30,6 +30,7 @@ use crate::passkey::{self, Challenge, Passkey};
 use crate::phone;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
+use crate::reviewer::{self, Starter, Woken};
 use crate::work_page;
 
 pub(crate) const HOME_ENV: &str = "SENPAI_HOME";
@@ -564,9 +565,11 @@ fn terminal_browser() -> Option<PathBuf> {
 /// Starts terminal-browser (`$1`) on the page (`$2`) once Rex shows the pane.
 /// Until then Rex reports 24x80 cells of a placeholder 8x16 pixels.
 /// terminal-browser takes the later change to the real cell size for a
-/// terminal font zoom and zooms the page to match.
+/// terminal font zoom and zooms the page to match. A pane can stay hidden for
+/// hours, so the shell waits for the signal of a new size (WINCH) and looks
+/// only every 5 seconds, for a signal that came just before the wait.
 const OPEN_WHEN_SHOWN: &str =
-    r#"while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 0.2; done; exec "$1" open "$2""#;
+    r#"trap : WINCH; while [ "$(stty size 2>/dev/null)" = "24 80" ]; do sleep 5 & wait $!; kill $! 2>/dev/null; done; exec "$1" open "$2""#;
 
 /// Moves a loopback page to a host of its own under `.localhost`, which
 /// Chromium resolves to loopback. terminal-browser follows every change of
@@ -672,27 +675,23 @@ fn url_file() -> Option<Vec<u8>> {
 /// `watch_parent`, when the client that started it is gone, even if it was
 /// killed outright. Its connection then closes and the inbox withdraws the
 /// item.
-fn exit_when_done(watch_parent: bool) -> crate::reviewer::SignalGuard {
-    let guard = crate::reviewer::SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
-    // SAFETY: getppid has no preconditions.
-    let parent = unsafe { libc::getppid() };
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(100));
-        // SAFETY: getppid has no preconditions.
-        let orphaned = watch_parent && unsafe { libc::getppid() } != parent;
-        if orphaned || crate::reviewer::interrupted() {
-            // A second interrupt while the pane closes ends the process at once.
-            // SAFETY: restores the default disposition; no handler state is shared.
-            unsafe {
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            }
-            let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(shown) = shown {
-                close_shown(&shown);
-            }
-            std::process::exit(crate::EXIT_ERROR);
+fn exit_when_done(watch_parent: bool) -> reviewer::SignalGuard {
+    let guard = reviewer::SignalGuard::install(&[libc::SIGINT, libc::SIGTERM]);
+    let starter = watch_parent.then(Starter::find);
+    thread::spawn(move || {
+        let look_every = starter.as_ref().map(|_| Starter::LOOK_EVERY);
+        while !starter.as_ref().is_some_and(Starter::is_gone) && reviewer::wait(None, look_every) != Woken::Interrupted {}
+        // A second interrupt while the pane closes ends the process at once.
+        // SAFETY: restores the default disposition; no handler state is shared.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
         }
+        let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(shown) = shown {
+            close_shown(&shown);
+        }
+        std::process::exit(crate::EXIT_ERROR);
     });
     guard
 }
@@ -1127,21 +1126,6 @@ fn seconds_left(item: &Item, session: &Session) -> Option<u64> {
     Some(limit.saturating_sub(item.created.elapsed()).as_secs())
 }
 
-/// Cancels a review that outlives its lifetime, or whose page was never
-/// opened within the idle limit, exactly as a one-off page does.
-fn expire(session: Arc<Session>, lifetime: Option<Duration>, idle: Option<Duration>) {
-    let started = Instant::now();
-    thread::spawn(move || {
-        while !session.settled() {
-            thread::sleep(Duration::from_millis(250));
-            let elapsed = started.elapsed();
-            if lifetime.is_some_and(|l| elapsed >= l) || idle.is_some_and(|i| elapsed >= i && !session.opened()) {
-                session.stop();
-            }
-        }
-    });
-}
-
 fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
@@ -1265,7 +1249,8 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             service.announce(browser, &title);
             let watched = Arc::clone(&session);
             on_disconnect(reader, move || watched.stop());
-            expire(Arc::clone(&session), limits.lifetime, limits.idle);
+            let limited = Arc::clone(&session);
+            thread::spawn(move || limited.end_at_limits(limits.lifetime, limits.idle, None));
             let result = session.wait();
             service.remove(id);
             let _ = reply(&mut writer, Object::new().with("result", result.to_value()));
@@ -1697,7 +1682,8 @@ fn read_answer(request: &mut tiny_http::Request) -> std::result::Result<Vec<u8>,
 fn idle_limit() -> Duration {
     let raw = std::env::var(IDLE_ENV).unwrap_or_default();
     let seconds = py_strip(&raw).parse::<f64>().ok().filter(|v| *v > 0.0).unwrap_or(IDLE_SECONDS);
-    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(600))
+    // A client looks for the service it started every 50 ms, so a shorter life would hide it.
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(600)).max(Duration::from_millis(250))
 }
 
 pub(crate) fn stop_when_idle() -> Result<()> {
@@ -1803,11 +1789,14 @@ fn run_service(activated: bool) -> Result<()> {
     {
         let service = Arc::clone(&service);
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(250));
             let inbox = service.lock();
-            if inbox.items.is_empty() && inbox.connections == 0 && inbox.last_activity.elapsed() >= service.idle {
+            let is_idle = inbox.items.is_empty() && inbox.connections == 0;
+            let left = if is_idle { service.idle.saturating_sub(inbox.last_activity.elapsed()) } else { service.idle };
+            if left.is_zero() {
                 service.shutdown();
             }
+            drop(inbox);
+            thread::sleep(left);
         });
     }
     for stream in clients.incoming() {
