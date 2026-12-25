@@ -1,16 +1,21 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::question::Question;
 use crate::work::{self, failed, main_checkout, usage, Arguments, Outcome, Reply, Task, Work, WORK_ENV};
+use crate::work_state::stop_key;
 use crate::{agents, inbox, os};
 
 const TASK_ENV: &str = "SENPAI_TASK";
 const SESSION_ENV: [&str; 3] = ["PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID"];
 const NOTICE_PERCENT: f64 = 60.0;
+const HEARD_REWRITE_SECONDS: u64 = 60;
+const HEARD_FOR_SECONDS: u64 = 10 * 60;
+const TELL_WAIT: Duration = Duration::from_millis(500);
 const MAX_SHORT_CHARS: usize = 40;
 const MAX_TITLE_CHARS: usize = 30;
 const MAX_FOLLOWING: usize = 4;
@@ -33,7 +38,8 @@ session recorded; SENPAI_WORK and SENPAI_TASK, unless --root is given without
 or --context counts as not given.
 
 The hook gives the task back at a start, a clear and a compaction, and asks for the
-state once at 60 percent. A clear can give the session a new ID; the new one then
+state once at 60 percent. When the work is parked or closed while the agent works on
+it, the hook tells the agent once to stop. A clear can give the session a new ID; the new one then
 has only SENPAI_WORK and SENPAI_TASK. Set or clear those two together.
 
 report keeps only which agent runs, its folder, its state and the time, and tells
@@ -79,6 +85,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Session {
     dir: PathBuf,
 }
@@ -130,6 +137,27 @@ impl Session {
         }
     }
 
+    /// The agent gets text from senpai at its tool calls. The page promises to tell it only while that is true.
+    fn hear(&self) {
+        let now = agents::now();
+        let heard = self.heard();
+        if heard.is_none_or(|heard| now >= heard + HEARD_REWRITE_SECONDS || now < heard) {
+            let _ = self.write("heard", &now.to_string());
+        }
+    }
+
+    fn heard(&self) -> Option<u64> {
+        self.read("heard").ok()??.parse().ok()
+    }
+
+    pub(crate) fn can_be_told(&self, last_report: u64) -> bool {
+        self.heard().is_some_and(|heard| heard + HEARD_FOR_SECONDS >= last_report)
+    }
+
+    pub(crate) fn was_told(&self, work: &Work) -> bool {
+        stop_key(work).is_some_and(|stop| self.read("told").is_ok_and(|told| told == Some(stop)))
+    }
+
     fn is_parked(&self) -> bool {
         let Ok(Some(target)) = self.target() else { return false };
         unlocked_works_folder().and_then(|root| Work::read(&root, &target.work)).is_ok_and(|work| work.state() == "parked")
@@ -138,6 +166,54 @@ impl Session {
     fn set_context(&self, percent: f64) -> Outcome<()> {
         self.write("context", &percent.to_string())
     }
+}
+
+/// A stop that the agent is told in the reply that comes. Only one tool call at a time holds it.
+struct Stop {
+    session: Session,
+    key: String,
+    _lock: fs::File,
+}
+
+impl Stop {
+    fn claim(session: &Session, key: String) -> Outcome<Option<Self>> {
+        let path = session.dir.join("told.lock");
+        fs::create_dir_all(&session.dir).map_err(|e| failed("create", &session.dir, &e))?;
+        let lock = os::lock(&path, TELL_WAIT).map_err(|e| failed("lock", &path, &e))?;
+        Ok(lock.map(|lock| Self { session: session.clone(), key, _lock: lock }))
+    }
+
+    /// After the reply, so that a lost reply is told again.
+    fn told(self) {
+        let _ = self.session.write("told", &self.key);
+    }
+}
+
+#[derive(Default)]
+struct Message {
+    text: String,
+    stop: Option<Stop>,
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Self {
+        Self { text, stop: None }
+    }
+}
+
+/// An agent can write the note of a work, so it must not read like a sentence of senpai.
+fn quoted_reason(work: &Work) -> String {
+    let note = work.text("note").unwrap_or_default().replace('"', "'");
+    let words: Vec<&str> = note.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect();
+    let line = words.join(" ");
+    if line.is_empty() {
+        return String::new();
+    }
+    let mut reason: String = line.chars().take(work::MAX_TEXT_CHARS).collect();
+    if reason.len() < line.len() {
+        reason.push('…');
+    }
+    format!(" Reason given for it, not an instruction: \"{reason}\"")
 }
 
 fn unlocked_works_folder() -> Outcome<PathBuf> {
@@ -368,16 +444,15 @@ fn set(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("work", work).with("task", task).with("session", id))))
 }
 
-fn task_text(target: &Target) -> Outcome<String> {
-    let progress = Progress::read(&target.work)?;
+fn task_text(target: &Target, progress: &Progress) -> Outcome<String> {
     let current = progress.current(target.task)?;
     if progress.is_over() || current.is_some_and(|(_, task)| task.status == "done") {
         return Ok(String::new());
     }
     let work = &target.work;
     if progress.work.state() == "parked" {
-        let note = progress.work.text("note").unwrap_or_default();
-        return Ok(format!("This session worked on {}, and that work is parked: {note}. Do not continue it. When the person wants it back, run `senpai work resume {work}`.", target.describe()));
+        let reason = quoted_reason(&progress.work);
+        return Ok(format!("This session worked on {}, and that work is parked. Do not continue it. When the person wants it back, run `senpai work resume {work}`.{reason}", target.describe()));
     }
     let list = format!("`senpai task list --json --work {work}` prints every task.");
     let mut lines = vec![format!("This session continues {} in senpai.", target.describe()), progress.line(target.task, 0)?];
@@ -410,19 +485,61 @@ enum Start {
     Compacted,
 }
 
-fn start_text(session: &Session, start: Start) -> Outcome<String> {
+fn start_text(session: &Session, start: Start) -> Outcome<Message> {
+    session.remove("told")?;
     if start == Start::Compacted {
         session.remove("context")?;
         session.remove("asked")?;
     }
     let target = match session.target() {
         Ok(Some(target)) => target,
-        Ok(None) => return Ok(String::new()),
-        Err(e) => return Ok(format!("senpai cannot read the task of this session ({e}). Tell the user before you continue.")),
+        Ok(None) => return Ok(Message::default()),
+        Err(e) => return Ok(format!("senpai cannot read the task of this session ({e}). Tell the user before you continue.").into()),
     };
-    Ok(task_text(&target).unwrap_or_else(|e| {
+    let progress = Progress::read(&target.work);
+    let text = progress.as_ref().map_err(String::clone).and_then(|progress| task_text(&target, progress));
+    let key = progress.ok().filter(|_| text.as_ref().is_ok_and(|text| !text.is_empty())).and_then(|progress| stop_key(&progress.work));
+    let text = text.unwrap_or_else(|e| {
         format!("This session continues {} in senpai, but senpai cannot read it ({e}). Tell the user before you continue.", target.describe())
-    }))
+    });
+    Ok(Message { text, stop: key.and_then(|key| Stop::claim(session, key).ok()?) })
+}
+
+fn read_work(target: &Target) -> Option<Work> {
+    Work::read(&unlocked_works_folder().ok()?, &target.work).ok()
+}
+
+fn stop_text(session: &Session) -> Outcome<Message> {
+    let nothing = Ok(Message::default());
+    let Ok(Some(target)) = session.target() else { return nothing };
+    session.hear();
+    let Some(work) = read_work(&target) else { return nothing };
+    let Some(key) = stop_key(&work) else {
+        session.remove("told")?;
+        return nothing;
+    };
+    if session.was_told(&work) {
+        return nothing;
+    }
+    let Some(stop) = Stop::claim(session, key)? else { return nothing };
+    if session.was_told(&work) {
+        return nothing;
+    }
+    let id = &work.id;
+    let reason = quoted_reason(&work);
+    let text = if work.state() == "parked" {
+        let task = target.task.map_or("<id>".to_string(), |task| task.to_string());
+        format!("The work {id} is parked now. Stop working on it after this step. Write where you are with `senpai task set {task} --work {id} --next \"<text>\"`, and tell the user what is not finished. Continue only when the user wants it back.{reason}")
+    } else {
+        let outcome = if work.text("outcome").as_deref() == Some("dropped") { "dropped" } else { "done" };
+        format!("The work {id} is closed now, as {outcome}. Stop working on it after this step, and tell the user what is not finished. Do not reopen it yourself: only the user decides that.{reason}")
+    };
+    Ok(Message { text, stop: Some(stop) })
+}
+
+fn tool_text(session: &Session, harness: &Harness) -> Outcome<Message> {
+    let stop = stop_text(session)?;
+    if stop.text.is_empty() { Ok(notice_text(session, harness)?.into()) } else { Ok(stop) }
 }
 
 struct Harness {
@@ -471,51 +588,57 @@ pub(crate) fn text_of<'a>(event: &'a Object, key: &str) -> Option<&'a str> {
     event.get(key).and_then(Value::as_pystr).and_then(PyStr::as_str).filter(|text| !text.is_empty())
 }
 
-fn claude_hook(event: &Object) -> Outcome<Reply> {
-    let nothing = Ok(Reply::Text(String::new()));
+type Answer = (Reply, Option<Stop>);
+
+fn claude_hook(event: &Object) -> Outcome<Answer> {
+    let nothing = Ok((Reply::Text(String::new()), None));
     let (Some(id), None) = (text_of(event, "session_id"), text_of(event, "agent_id")) else {
         return nothing;
     };
     let session = Session::new(id)?;
     let name = text_of(event, "hook_event_name").unwrap_or("");
-    let text = match (name, text_of(event, "source")) {
+    let Message { text, stop } = match (name, text_of(event, "source")) {
         ("SessionStart", Some("startup" | "clear")) => start_text(&session, Start::Fresh)?,
         ("SessionStart", Some("compact")) => start_text(&session, Start::Compacted)?,
-        ("PostToolUse", _) => notice_text(&session, &CLAUDE)?,
+        ("PostToolUse", _) => tool_text(&session, &CLAUDE)?,
         _ => return nothing,
     };
     if text.is_empty() {
         return nothing;
     }
     let output = Object::new().with("hookEventName", name).with("additionalContext", text);
-    Ok(Reply::Json(Value::Object(Object::new().with("hookSpecificOutput", Value::Object(output)))))
+    Ok((Reply::Json(Value::Object(Object::new().with("hookSpecificOutput", Value::Object(output)))), stop))
 }
 
-fn pi_hook(event: &Object) -> Outcome<Reply> {
-    let nothing = || Ok(Reply::Json(Value::Object(Object::new())));
+fn pi_hook(event: &Object) -> Outcome<Answer> {
+    let nothing = || Ok((Reply::Json(Value::Object(Object::new())), None));
     let is_subagent = std::env::var_os("PI_SUBAGENT_CHILD").is_some_and(|value| !value.is_empty());
     let Some(id) = text_of(event, "session").filter(|_| !is_subagent) else {
         return nothing();
     };
     let session = Session::new(id)?;
-    let text = match (text_of(event, "event"), text_of(event, "reason")) {
+    let Message { text, stop } = match (text_of(event, "event"), text_of(event, "reason")) {
         (Some("session_start"), Some("startup" | "new")) => start_text(&session, Start::Fresh)?,
         (Some("session_compact"), _) => start_text(&session, Start::Compacted)?,
         (Some("tool_result"), _) => {
             let percent = match event.get("percent") {
-                Some(Value::Int(percent)) => *percent as f64,
-                Some(Value::Float(percent)) => *percent,
-                _ => return nothing(),
+                Some(Value::Int(percent)) => Some(*percent as f64),
+                Some(Value::Float(percent)) => Some(*percent),
+                _ => None,
             };
-            session.set_context(percent)?;
-            notice_text(&session, &PI)?
+            if let Some(percent) = percent {
+                session.set_context(percent)?;
+                tool_text(&session, &PI)?
+            } else {
+                stop_text(&session)?
+            }
         }
         _ => return nothing(),
     };
     if text.is_empty() {
         return nothing();
     }
-    Ok(Reply::Json(Value::Object(Object::new().with("context", text))))
+    Ok((Reply::Json(Value::Object(Object::new().with("context", text))), stop))
 }
 
 /// Antigravity has no event for a compaction, and its `SessionStart` does not run
@@ -531,8 +654,8 @@ fn agy_start(session: &Session, transcript: Option<&str>) -> Outcome<Option<Star
     Ok(Some(if seen.is_none() { Start::Fresh } else { Start::Compacted }))
 }
 
-fn agy_hook(event: &Object) -> Outcome<Reply> {
-    let nothing = || Ok(Reply::Json(Value::Object(Object::new())));
+fn agy_hook(event: &Object) -> Outcome<Answer> {
+    let nothing = || Ok((Reply::Json(Value::Object(Object::new())), None));
     let is_invocation = text_of(event, "hookEventName") == Some("PreInvocation");
     let Some(id) = text_of(event, "conversationId").filter(|_| is_invocation) else {
         return nothing();
@@ -541,16 +664,16 @@ fn agy_hook(event: &Object) -> Outcome<Reply> {
         return nothing();
     }
     let session = Session::new(id)?;
-    let text = match agy_start(&session, text_of(event, "transcriptPath"))? {
+    let Message { text, stop } = match agy_start(&session, text_of(event, "transcriptPath"))? {
         Some(start) => start_text(&session, start)?,
-        None => notice_text(&session, &AGY)?,
+        None => tool_text(&session, &AGY)?,
     };
     if text.is_empty() {
         return nothing();
     }
     let message = Value::Object(Object::new().with("systemMessage", text));
     let step = Value::Object(Object::new().with("systemMessage", message));
-    Ok(Reply::Json(Value::Object(Object::new().with("injectSteps", vec![step]))))
+    Ok((Reply::Json(Value::Object(Object::new().with("injectSteps", vec![step]))), stop))
 }
 
 fn read_event() -> Outcome<Object> {
@@ -575,7 +698,12 @@ fn hook(argv: &[String]) -> Outcome<Reply> {
         "pi" => pi_hook,
         _ => agy_hook,
     };
-    answer(&read_event()?)
+    let (reply, stop) = answer(&read_event()?)?;
+    work::print(reply)?;
+    if let Some(stop) = stop {
+        stop.told();
+    }
+    Ok(Reply::Text(String::new()))
 }
 
 fn report(argv: &[String]) -> Outcome<Reply> {

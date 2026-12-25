@@ -150,7 +150,7 @@ impl Report {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
@@ -291,11 +291,13 @@ pub(crate) fn list(works: &Path) -> Outcome<Vec<Value>> {
 fn shown(works: &Path, report: Report, now: u64) -> Option<Object> {
     let agent = AGENTS.iter().find(|agent| agent.id == report.agent)?;
     STATES.iter().find(|(_, name)| *name == report.state)?;
-    let recorded = Session::new(&report.session).ok().and_then(|session| session.read("task").ok()?).and_then(|text| Target::parse(&text).ok());
+    let session = Session::new(&report.session).ok()?;
+    let recorded = session.read("task").ok().flatten().and_then(|text| Target::parse(&text).ok());
     let target = recorded.or(report.target);
     let work = target.as_ref().and_then(|target| Work::read(works, &target.work).ok());
     let task = work.as_ref().zip(target.and_then(|target| target.task));
     let task = task.and_then(|(work, id)| Some(Object::new().with("id", id).with("name", work.task(id).ok()?.name)));
+    let told = work.as_ref().filter(|work| work.state() != "active").map(|work| session.was_told(work));
     let project = main_checkout(Path::new(&report.folder));
     let project = project.file_name().unwrap_or(project.as_os_str()).to_string_lossy().into_owned();
     Some(
@@ -305,6 +307,8 @@ fn shown(works: &Path, report: Report, now: u64) -> Option<Object> {
             .with("state", report.state)
             .with("minutes", Value::Int((now.saturating_sub(report.at) / 60).into()))
             .with("work", work.map_or(Value::Null, |work| Value::Object(Object::new().with("id", work.id).with("title", work.title))))
-            .with("task", task.map_or(Value::Null, Value::Object)),
+            .with("task", task.map_or(Value::Null, Value::Object))
+            .with("told", told)
+            .with("can_be_told", session.can_be_told(report.at)),
     )
 }

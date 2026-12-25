@@ -372,25 +372,39 @@ pub fn lock(path: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
     Ok(Some(file))
 }
 
+pub struct Staged {
+    staging: PathBuf,
+    path: PathBuf,
+}
+
+impl Staged {
+    pub fn new(path: &Path, content: &[u8]) -> Result<Self, String> {
+        let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
+        fs::create_dir_all(parent).map_err(|e| format!("unable to create {}: {e}", parent.display()))?;
+        let staged = Self { staging: parent.join(format!("{STAGING_PREFIX}{}", uuid4_hex())), path: path.to_path_buf() };
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&staged.staging).map_err(|e| staged.failed(&e))?;
+        file.write_all(content).and_then(|()| file.sync_all()).map_err(|e| staged.failed(&e))?;
+        Ok(staged)
+    }
+
+    pub fn replace(self) -> Result<(), String> {
+        fs::rename(&self.staging, &self.path).map_err(|e| self.failed(&e))
+    }
+
+    fn failed(&self, error: &std::io::Error) -> String {
+        format!("unable to write {}: {error}", self.path.display())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.staging);
+    }
+}
+
 /// Replaces `path` in one step, so a reader never sees a part of the content.
 pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
-    fs::create_dir_all(parent).map_err(|e| format!("unable to create {}: {e}", parent.display()))?;
-    let staging = parent.join(format!("{STAGING_PREFIX}{}", uuid4_hex()));
-    let outcome = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)
-        .and_then(|mut file| {
-            file.write_all(content)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&staging, path));
-    if let Err(err) = outcome {
-        let _ = fs::remove_file(&staging);
-        return Err(format!("unable to write {}: {err}", path.display()));
-    }
-    Ok(())
+    Staged::new(path, content)?.replace()
 }
 
 #[cfg(test)]

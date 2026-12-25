@@ -11,13 +11,13 @@ use crate::config::{Config, WorkRules};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::question::{self, Answer, Question};
+use crate::work_state::{self, Change, Planned, Refused};
 use crate::{diag, inbox, os, yaml};
 
 pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
 const STATUSES: [&str; 6] = ["todo", "doing", "waiting", "blocked", "later", "done"];
 pub(crate) const OPEN_STATUSES: [&str; 4] = ["doing", "todo", "waiting", "blocked"];
-const OUTCOMES: [&str; 2] = ["done", "dropped"];
-const MAX_TEXT_CHARS: usize = 200;
+pub(crate) const MAX_TEXT_CHARS: usize = 200;
 const LINE_NAME_CHARS: usize = 45;
 const MAX_NEXT_CHARS: usize = 1000;
 const MAX_SKETCH_BYTES: u64 = 256 * 1024;
@@ -352,7 +352,7 @@ impl Store {
         Err(format!("git {name} failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
     }
 
-    fn commit(&self, message: &str) -> Outcome<()> {
+    pub(crate) fn commit(&self, message: &str) -> Outcome<()> {
         self.git(&["add", "--all", "--", ".", ":(exclude,glob)**/.*"], &[0])?;
         if self.git(&["diff", "--cached", "--quiet"], &[0, 1])? == 1 {
             self.git(&["commit", "--quiet", "-m", message], &[0])?;
@@ -371,27 +371,27 @@ impl Store {
     fn work_to_change(&self, id: &str) -> Outcome<Work> {
         let work = self.work(id)?;
         if work.state() == "closed" {
-            return Err(format!("the work {id} is closed; `senpai work resume {id}` makes it active again"));
+            return Err(work_state::closed_text(id));
         }
         Ok(work)
     }
 
-    fn check_room(&self, max_active: Option<usize>) -> Outcome<()> {
-        let Some(max) = max_active else { return Ok(()) };
+    pub(crate) fn no_room(&self, max_active: Option<usize>, without: &[&str]) -> Outcome<Option<NoRoom>> {
+        let Some(max) = max_active else { return Ok(None) };
         let mut active = Vec::new();
-        for work in self.works()?.into_iter().filter(|work| work.state() == "active") {
-            match work.tasks() {
-                Ok(tasks) if work.is_over(tasks_left(&tasks)) => {}
-                Ok(tasks) => active.push(work.list_line(&tasks)),
-                Err(_) => active.push(format!("{}  {}: its tasks cannot be read\n", work.id, work.title)),
-            }
+        for work in self.works()?.into_iter().filter(|work| work.state() == "active" && !without.contains(&work.id.as_str())) {
+            let line = match work.tasks() {
+                Ok(tasks) if work.is_over(tasks_left(&tasks)) => continue,
+                Ok(tasks) => work.list_line(&tasks),
+                Err(_) => format!("{}  {}: its tasks cannot be read\n", work.id, work.title),
+            };
+            active.push((work.id, line));
         }
-        if active.len() < max {
-            return Ok(());
-        }
-        let mut message = format!("{} works are active and the limit is {max}. Ask the person which one to close or park first:\n", active.len());
-        message.push_str(&active.concat());
-        Err(message + "`senpai work close ID --outcome done`, `senpai work park ID --note TEXT`")
+        Ok((active.len() >= max).then_some(NoRoom { max, active }))
+    }
+
+    fn check_room(&self, max_active: Option<usize>) -> Outcome<()> {
+        self.no_room(max_active, &[])?.map_or(Ok(()), |no_room| Err(no_room.command_text()))
     }
 
     fn check_reopen(&self, work: &Work) -> Outcome<()> {
@@ -401,6 +401,22 @@ impl Store {
 
     fn works(&self) -> Outcome<Vec<Work>> {
         work_ids(&self.root)?.iter().map(|id| self.work(id)).collect()
+    }
+}
+
+pub(crate) struct NoRoom {
+    pub(crate) max: usize,
+    pub(crate) active: Vec<(String, String)>,
+}
+
+impl NoRoom {
+    pub(crate) fn command_text(&self) -> String {
+        let Self { max, active } = self;
+        let lines: String = active.iter().map(|(_, line)| line.as_str()).collect();
+        format!(
+            "{} works are active and the limit is {max}. Ask the person which one to close or park first:\n{lines}`senpai work close ID --outcome done`, `senpai work park ID --note TEXT`",
+            active.len()
+        )
     }
 }
 
@@ -456,8 +472,16 @@ impl Work {
         value.with("goal", self.text("goal")).with("state", self.state()).with("outcome", self.text("outcome")).with("note", self.text("note"))
     }
 
-    fn replace_keys(&self, keys: &[(&str, Option<&str>)]) -> Outcome<String> {
-        let path = self.dir.join("work.yaml");
+    pub(crate) fn path_of_details(&self) -> PathBuf {
+        self.dir.join("work.yaml")
+    }
+
+    pub(crate) fn log_path(&self) -> PathBuf {
+        self.dir.join("log.jsonl")
+    }
+
+    pub(crate) fn old_and_new_text(&self, keys: &[(&str, Option<&str>)]) -> Outcome<(String, String)> {
+        let path = self.path_of_details();
         let old = fs::read_to_string(&path).map_err(|e| failed("read", &path, &e))?;
         let replaced = |line: &str| keys.iter().any(|(key, _)| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
         let mut text: String = old.lines().filter(|line| !replaced(line)).map(|line| format!("{line}\n")).collect();
@@ -481,12 +505,12 @@ impl Work {
             let names: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
             return Err(format!("unable to change {}: write {} there as plain `key: value` lines by hand first", path.display(), names.join(", ")));
         }
-        Ok(text)
+        Ok((old, text))
     }
 
-    fn add_to_log(&self, entry: Object) -> Outcome<()> {
-        let path = self.dir.join("log.jsonl");
-        append_line(&path, &json::dumps(&Value::Object(entry), json::DEFAULT)).map_err(|e| failed("write", &path, &e))
+    pub(crate) fn add_to_log(&self, entry: &Object) -> Outcome<()> {
+        let path = self.log_path();
+        append_line(&path, &json::dumps(&Value::Object(entry.clone()), json::DEFAULT)).map_err(|e| failed("write", &path, &e))
     }
 
     fn path(&self, task: u32) -> PathBuf {
@@ -685,6 +709,18 @@ pub(crate) enum Reply {
     Text(String),
 }
 
+pub(crate) fn print(reply: Reply) -> Outcome<()> {
+    let text = match reply {
+        Reply::Json(value) => json::dumps(&value, json::DEFAULT) + "\n",
+        Reply::Text(text) => text,
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| format!("the command is complete, but its reply could not be written: {e}. Do not repeat a change."))
+}
+
 pub(crate) fn main_checkout(folder: &Path) -> PathBuf {
     let Some(root) = folder.ancestors().find(|dir| dir.join(".git").exists()) else {
         return folder.to_path_buf();
@@ -732,7 +768,7 @@ fn work_new(argv: &[String]) -> Outcome<Reply> {
     Ok(Reply::Json(Value::Object(Object::new().with("work", id))))
 }
 
-fn work_rules() -> Outcome<WorkRules> {
+pub(crate) fn work_rules() -> Outcome<WorkRules> {
     Config::work_rules().map_err(|e| e.message())
 }
 
@@ -742,15 +778,17 @@ fn named_work(args: &Arguments) -> Outcome<&str> {
     Ok(id)
 }
 
-fn save_work(store: &Store, work: &Work, keys: &[(&str, Option<&str>)], entry: Option<Object>) -> Outcome<Reply> {
-    let text = work.replace_keys(keys)?;
-    store.commit("edits by hand").map_err(|e| format!("nothing is changed: {e}"))?;
-    if let Some(entry) = entry {
-        work.add_to_log(entry)?;
+fn saved(work: &Work, saved: Result<work_state::Saved, Refused>) -> Outcome<Reply> {
+    match saved.map_err(|refused| refused.command_text(&work.id))?.not_in_history {
+        Some(error) => Err(error),
+        None => Ok(Reply::Json(Value::Object(Object::new().with("work", work.id.as_str())))),
     }
-    os::write_atomic(&work.dir.join("work.yaml"), text.as_bytes())?;
-    store.record(&format!("work {}", work.id))?;
-    Ok(Reply::Json(Value::Object(Object::new().with("work", work.id.as_str()))))
+}
+
+fn change_state(id: &str, change: Change) -> Outcome<Reply> {
+    let store = Store::open()?;
+    let changes = [(store.work(id)?, change)];
+    saved(&changes[0].0, work_state::make(&store, &changes))
 }
 
 fn work_set(argv: &[String]) -> Outcome<Reply> {
@@ -771,82 +809,34 @@ fn work_set(argv: &[String]) -> Outcome<Reply> {
     if args.option("--goal").is_some() {
         store.check_reopen(&work)?;
     }
-    save_work(&store, &work, &keys, None)
+    let planned = Planned::new(&work, &keys, None)?;
+    saved(&work, work_state::save(&store, vec![planned]))
 }
 
 fn work_park(argv: &[String]) -> Outcome<Reply> {
     let args = Arguments::parse(argv, &["--note"], &[]).map_err(usage(WORK_USAGE))?;
     let id = named_work(&args)?;
-    let note = one_line("--note text", args.option("--note").ok_or("park needs --note with the reason")?)?;
-    let store = Store::open()?;
-    save_work(&store, &store.work_to_change(id)?, &[("state", Some("parked")), ("note", Some(&note))], None)
+    let reason = one_line("--note text", args.option("--note").ok_or("park needs --note with the reason")?)?;
+    change_state(id, Change::Park { reason })
 }
 
 fn work_resume(argv: &[String]) -> Outcome<Reply> {
     let args = Arguments::parse(argv, &[], &[]).map_err(usage(WORK_USAGE))?;
-    let id = named_work(&args)?;
-    let rules = work_rules()?;
-    let store = Store::open()?;
-    let work = store.work(id)?;
-    if work.state() == "active" {
-        return Err(format!("the work {id} is already active"));
-    }
-    store.check_room(rules.max_active)?;
-    save_work(&store, &work, &[("state", None), ("outcome", None), ("note", None)], None)
-}
-
-fn answers(args: &Arguments, questions: &[String]) -> Outcome<Vec<Value>> {
-    let given = args.all("--answer");
-    if given.len() != questions.len() {
-        let mut message = format!("--answer: expected {}, got {}", questions.len(), given.len());
-        for (number, question) in (1..).zip(questions) {
-            message.push_str(&format!("\n  {number}. {question}"));
-        }
-        if !questions.is_empty() {
-            message.push_str("\nGive one --answer TEXT for each question, in this order. Ask the person when you do not know an answer.");
-        }
-        return Err(message);
-    }
-    let pair = |(question, answer): (&String, &String)| {
-        Ok(Value::Object(Object::new().with("question", question.as_str()).with("answer", one_line("answer", answer)?)))
-    };
-    questions.iter().zip(given).map(pair).collect()
+    change_state(named_work(&args)?, Change::Resume)
 }
 
 fn work_close(argv: &[String]) -> Outcome<Reply> {
     let args = Arguments::parse(argv, &["--outcome", "--note", "--answer"], &[]).map_err(usage(WORK_USAGE))?;
     let id = named_work(&args)?;
     let outcome = args.option("--outcome").ok_or("close needs --outcome done or --outcome dropped")?;
-    if !OUTCOMES.contains(&outcome) {
-        return Err(format!("unknown outcome {outcome:?}; use one of {}", OUTCOMES.join(", ")));
-    }
-    let note = args.option("--note").map(|note| one_line("--note text", note)).transpose()?;
-    if outcome == "dropped" && note.is_none() {
-        return Err("the outcome dropped needs --note with the reason".into());
-    }
-    let rules = work_rules()?;
-    let store = Store::open()?;
-    let work = store.work_to_change(id)?;
-    if outcome == "done" {
-        let tasks = work.tasks()?;
-        let open = tasks.iter().filter(|(_, task)| OPEN_STATUSES.contains(&task.status.as_str()));
-        let open: String = open.map(|(id, task)| format!("\n  task {id} {}", task.name)).collect();
-        if !open.is_empty() {
-            return Err(format!("the work still has open tasks:{open}\nFinish them, set them to later, or close it with --outcome dropped."));
-        }
-    }
-    for (task_id, task) in work.ids()?.into_iter().filter_map(|task_id| Some((task_id, work.task(task_id).ok()?))) {
-        if Question::read(&work, task_id, &task).is_ok_and(|question| question.has_unread_answer()) {
-            return Err(Question::unread_refusal(task_id, id));
-        }
-    }
-    let answers = answers(&args, &rules.close_questions)?;
-    let reason = note.as_ref().map(|note| format!(": {note}")).unwrap_or_default();
-    let mut entry = Object::new().with("ts", os::utc_timestamp()).with("text", format!("Closed as {outcome}{reason}"));
-    if !answers.is_empty() {
-        entry.insert("answers", Value::Array(answers));
-    }
-    save_work(&store, &work, &[("state", Some("closed")), ("outcome", Some(outcome)), ("note", note.as_deref())], Some(entry))
+    let note = args.option("--note").map(|note| one_line("--note text", note));
+    let answers = args.all("--answer").to_vec();
+    let change = match outcome {
+        "done" => Change::Finish { note: note.transpose()?, answers },
+        "dropped" => Change::Drop { reason: note.ok_or("the outcome dropped needs --note with the reason")??, answers },
+        _ => return Err(format!("unknown outcome {outcome:?}; use one of done, dropped")),
+    };
+    change_state(id, change)
 }
 
 fn work_list(argv: &[String]) -> Outcome<Reply> {
@@ -878,7 +868,7 @@ fn work_log(argv: &[String]) -> Outcome<Reply> {
     let store = Store::open()?;
     let work = store.work(&id)?;
     let entry = Object::new().with("ts", os::utc_timestamp()).with("text", text);
-    work.add_to_log(entry)?;
+    work.add_to_log(&entry)?;
     store.record(&format!("{id}: a log entry"))?;
     Ok(Reply::Json(Value::Object(Object::new().with("work", id))))
 }
@@ -1098,18 +1088,7 @@ pub(crate) fn run(command: &str, help: &str, usage_text: &'static str, actions: 
         }
         action(&argv[1..])
     };
-    let written = outcome().and_then(|reply| {
-        let text = match reply {
-            Reply::Json(value) => json::dumps(&value, json::DEFAULT) + "\n",
-            Reply::Text(text) => text,
-        };
-        let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.flush())
-            .map_err(|e| format!("the command is complete, but its reply could not be written: {e}. Do not repeat a change."))
-    });
-    match written {
+    match outcome().and_then(print) {
         Ok(()) => crate::EXIT_OK,
         Err(message) => {
             diag::write(&format!("senpai {command}: {}\n", message.trim_end()));

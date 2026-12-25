@@ -135,6 +135,10 @@ senpai work resume shop-checkout
 senpai work close shop-checkout --outcome done
 ```
 
+You can do the same on the page of the work: **Park**, **Finish** and **Drop** are under its title, and a
+work that stopped has **Resume** or **Reopen**. An agent that still works on it is
+[told once to stop](REFERENCE.md#tell-an-agent-to-stop), when its hooks are set up.
+
 A task can ask you something. You answer it on the page of the task, and the agent that waits
 for it goes on:
 
@@ -191,7 +195,7 @@ senpai open             # signs your browser in, once
 
 A phone can show your work, the waiting reviews and the running programs through
 [Tailscale](https://tailscale.com), your own private network. You can also decide a review, answer
-a question or a task, and stop or keep a program there. The page opens only with Face ID, your
+a question or a task, park or end a work, and stop or keep a program there. The page opens only with Face ID, your
 fingerprint or the passcode of the phone.
 
 1. Turn Tailscale on, on the computer and on the phone, and turn on
@@ -215,7 +219,7 @@ fingerprint or the passcode of the phone.
 - The phone asks for your face or finger each time that you open the page, and again after 5 minutes
   away from it. While you read it stays open. Until you confirm, your computer sends the phone nothing
   of your work. An iPhone that ends the page in the background asks sooner.
-- The phone asks again for each action. That signature is for one review, task or
+- The phone asks again for each action. That signature is for one review, task, work or
   program and for exactly what you send, it works once, and it ends after 2 minutes. Your computer
   still compares the diff with the one that you saw, as it does for each approval.
 - When a phone lost its passkey, or cannot open senpai, disconnect it under **Phones** and add it again.

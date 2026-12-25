@@ -269,6 +269,7 @@ iframe.file{height:calc(100dvh - 190px);min-height:300px}
   .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
 }
 __SENPAI_ADD_PHONE_STYLE__
+__SENPAI_STATE_LOOK__
 __SENPAI_FOLDERS_LOOK__
 </style>
 </head>
@@ -435,22 +436,20 @@ const workTaskRow = (work, names) => task => {
     end: isNeeded && row.minutes !== null ? age(row.minutes) : "", sub: isNeeded ? firstSentence(row.sub) : ""});
 };
 
-function stateText(work) {
-  if (work.state === "active") return "";
-  const name = work.state === "parked" ? "Parked" : work.outcome === "dropped" ? "Dropped" : "Closed";
-  return name + (work.note ? ": " + work.note : "");
+function stateSummary(work) {
+  const number = group => work.tasks.filter(task => task.group === group).length;
+  const blocked = number("blocked") + number("damaged");
+  if (blocked) return {tone: "red", text: blocked + " blocked"};
+  if (number("you")) return {tone: "red", text: number("you") + " for you"};
+  if (isReady(work)) return {tone: "green", text: "Ready to finish"};
+  if (number("answered")) return {tone: "", text: "Answer not read yet"};
+  return {tone: "", text: number("doing") ? number("doing") + " in progress" : ""};
 }
 
 function workRow(work) {
   if (work.error) return listRow({pick: "#" + work.id, title: work.id, sub: el("span", "red", LABELS.damaged)});
-  const number = group => work.tasks.filter(task => task.group === group).length;
-  const blocked = number("blocked") + number("damaged");
-  const isReached = isOpen(work) && work.tasks.length > 0 && work.tasks.every(isDone);
-  const state = work.state !== "active" ? stateText(work)
-    : blocked ? el("span", "red", blocked + " blocked")
-    : number("you") ? el("span", "red", number("you") + " for you")
-    : isReached ? el("span", "green", "Ready to close")
-    : number("doing") ? number("doing") + " in progress" : work.label || work.goal || "";
+  const {text, tone} = stateSummary(work);
+  const state = work.state !== "active" ? stateText(work) : el("span", tone, text || work.label || work.goal || "");
   return listRow({pick: "#" + work.id, title: work.title, name: work.title, end: work.tasks.filter(isDone).length + " of " + work.tasks.length, sub: state});
 }
 
@@ -494,20 +493,15 @@ function worksList(data) {
     el("div", "head", heading("Works")),
     ...[...data.works.filter(work => work.error), ...inState("active")].map(workRow),
     section("Parked", inState("parked").map(workRow)),
-    folds(fold("finished", "Finished", data.works.filter(work => !work.error && work.over).map(workRow))),
+    folds(fold("finished", "Finished and dropped", data.works.filter(work => !work.error && work.over).map(workRow))),
   ];
-}
-
-function about(work) {
-  if (!work.goal) return heading(work.title);
-  const node = el("details", "about", el("summary", "", heading(work.title), chevron()), el("p", "", work.goal));
-  node.dataset.key = "about";
-  return node;
 }
 
 function workList(work, agents) {
   const back = link("back", "#/works", "‹ Works");
-  const asking = section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
+  const isStopped = !work.error && work.state !== "active";
+  const asking = isStopped ? section("An agent still has it open", openAgents(agents, work).map(agent => toldRow(agent, work)))
+    : section("An agent is waiting now", agents.filter(isAsking).map(agent => agentRow(agent, "#")));
   if (work.error) return [back, el("div", "head", heading(work.id), el("p", "red", work.error)), asking, folds(...agentFolds(agents, "#"))];
   const done = work.tasks.filter(isDone);
   const names = work.tasks.map(task => task.name);
@@ -520,8 +514,8 @@ function workList(work, agents) {
   return [
     back,
     el("div", "head", about(work), stateText(work) ? el("p", "", stateText(work)) : null,
-      el("div", "sum", bar(work.tasks), el("span", "", done.length + " of " + work.tasks.length + " done"))),
-    asking, ...open, folds(...closed, fold("done", "Done", rows(done)), ...agentFolds(agents, "#")),
+      el("div", "sum", bar(work.tasks), el("span", "", done.length + " of " + work.tasks.length + " done")), nextAct(work)),
+    asking, ...open, folds(...closed, fold("done", "Done", rows(done)), ...agentFolds(isStopped ? agents.filter(agent => agent.minutes >= QUIET_MINUTES) : agents, "#")),
   ];
 }
 
@@ -736,7 +730,7 @@ async function send(action, body) {
   try {
     const answer = await postAction(BASE + "api/" + action, JSON.stringify(body), {headers: keyHeader()});
     const said = answer.status === 204 ? {} : await answer.json();
-    return answer.ok ? said : {problem: said.error, status: answer.status};
+    return answer.ok ? said : {...said, problem: said.error, status: answer.status};
   } catch (failure) {
     if (failure instanceof NotSent) return {problem: failure.message, notSent: true};
     return {problem: "The senpai service did not answer, so this is maybe not done. " + (PHONE ? "Reload this page" : "Run senpai open") + " and look again."};
@@ -1926,6 +1920,7 @@ document.addEventListener("keydown", event => {
   openJump();
 });
 
+__SENPAI_STATE__
 history.scrollRestoration = "manual";
 for (const type of ["pointerdown", "wheel", "touchstart"]) detail.addEventListener(type, stopScrollingBack, {passive: true});
 document.addEventListener("keydown", stopScrollingBack);
