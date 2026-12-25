@@ -7,11 +7,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
-
 use crate::error::{Error, Result};
 use crate::json::Object;
 use crate::pystr::PyStr;
+use crate::snapshot::sha256_hex;
 use crate::{diag, html, inbox, os, phone, phone_page};
 
 const PORT_FILE: &str = "address";
@@ -291,8 +290,8 @@ impl Agent {
         let label = match std::env::var_os(inbox::HOME_ENV).filter(|v| !v.is_empty()) {
             None => "senpai.address".to_string(),
             Some(_) => {
-                let digest = Sha256::digest(os::realpath(&os::path_bytes(&home)));
-                format!("senpai.address.{}", digest[..6].iter().map(|b| format!("{b:02x}")).collect::<String>())
+                let digest = sha256_hex(&os::realpath(&os::path_bytes(&home)));
+                format!("senpai.address.{}", &digest[..12])
             }
         };
         let path = user.join("Library/LaunchAgents").join(format!("{label}.plist"));

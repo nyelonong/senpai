@@ -136,11 +136,9 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 const REVIEW_ID: &str = "0123456789abcdef0123456789abcdef";
-const FONT_NAMES: [&str; 5] = [
+const FONT_NAMES: [&str; 3] = [
     "jetbrains-mono-400.woff2",
     "jetbrains-mono-700.woff2",
-    "inter-latin-var.woff2",
-    "source-serif-4-latin-var.woff2",
     "allo-latin-var.woff2",
 ];
 /// The reviewer's close grace period is a fixed five seconds, so the decision

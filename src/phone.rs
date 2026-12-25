@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
-
 use crate::error::{Error, Result};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
+use crate::snapshot::sha256_hex;
 use crate::{address, diag, html, inbox, os, phone_page, phone_setup, process};
 
 const LIST_FILE: &str = "phones";
@@ -106,7 +105,7 @@ pub(crate) struct NewPhone {
 }
 
 fn hash(key: &str) -> String {
-    Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(key.as_bytes())
 }
 
 pub(crate) fn key_of(request: &tiny_http::Request) -> Option<String> {

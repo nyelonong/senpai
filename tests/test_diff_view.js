@@ -1898,7 +1898,7 @@ const nodeAt = (svg, id) => svg.match(new RegExp(`class="node[^"]*" data-id="${i
 
 test('each vendored file is the file that PROVENANCE names', () => {
   const rows = [...pageOf('PROVENANCE.md').matchAll(/^\| `([^`]+)` \| `([0-9a-f]{64})` \|$/gm)];
-  assert.equal(rows.length, 12);
+  assert.equal(rows.length, 10);
   for (const [, name, hash] of rows) {
     const file = name.startsWith('vendor/') ? vendor(name.slice('vendor/'.length)) : fs.readFileSync(path.join(__dirname, '../assets', name));
     assert.equal(require('node:crypto').createHash('sha256').update(file).digest('hex'), hash, name);

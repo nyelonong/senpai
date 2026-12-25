@@ -58,11 +58,9 @@ const DIAGRAM_POLICY: &str = "default-src 'none'; frame-ancestors 'self'; sandbo
 const MERMAID: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js.gz");
 const GUIDE_DIAGRAM: &str = include_str!("../assets/guide-diagram.html");
 
-const FONTS: [(&str, &[u8]); 5] = [
+const FONTS: [(&str, &[u8]); 3] = [
     ("jetbrains-mono-400.woff2", include_bytes!("../assets/fonts/jetbrains-mono-400.woff2")),
     ("jetbrains-mono-700.woff2", include_bytes!("../assets/fonts/jetbrains-mono-700.woff2")),
-    ("inter-latin-var.woff2", include_bytes!("../assets/fonts/inter-latin-var.woff2")),
-    ("source-serif-4-latin-var.woff2", include_bytes!("../assets/fonts/source-serif-4-latin-var.woff2")),
     ("allo-latin-var.woff2", include_bytes!("../assets/fonts/allo-latin-var.woff2")),
 ];
 pub(crate) fn with_look(page: &str, asset_base: &str) -> String {

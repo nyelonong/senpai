@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::snapshot::hex;
 
 /// `posixpath.normpath`.
 pub fn normpath(path: &[u8]) -> Vec<u8> {
@@ -321,7 +322,7 @@ pub fn uuid4_hex() -> String {
     let mut bytes = random_bytes(16);
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
     bytes[8] = (bytes[8] & 0x3F) | 0x80;
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex(&bytes)
 }
 
 /// `secrets.token_urlsafe(n)`.

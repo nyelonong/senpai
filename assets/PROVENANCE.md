@@ -25,8 +25,6 @@ compared to archive members; the task-list wrapper and Allo are the stated excep
 | `vendor/markdown-it-footnote.min.js` | [markdown-it-footnote 4.0.0](https://registry.npmjs.org/markdown-it-footnote/4.0.0) | `dist/markdown-it-footnote.min.js` | [MIT](vendor/LICENSE.markdown-it-footnote.txt) |
 | `vendor/highlight.min.js` | [@highlightjs/cdn-assets 11.10.0](https://registry.npmjs.org/%40highlightjs%2Fcdn-assets/11.10.0) | `highlight.min.js` | [BSD-3-Clause](vendor/LICENSE.highlight.js.txt) |
 | `vendor/mermaid.min.js` | [mermaid 13.0.0](https://registry.npmjs.org/mermaid/13.0.0) | `dist/mermaid.min.js` | [MIT](vendor/LICENSE.mermaid.txt), ported code in NOTICE |
-| `fonts/inter-latin-var.woff2` | [@fontsource-variable/inter 5.0.20](https://registry.npmjs.org/%40fontsource-variable%2Finter/5.0.20) | `files/inter-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-inter.txt) |
-| `fonts/source-serif-4-latin-var.woff2` | [@fontsource-variable/source-serif-4 5.0.20](https://registry.npmjs.org/%40fontsource-variable%2Fsource-serif-4/5.0.20) | `files/source-serif-4-latin-wght-normal.woff2` | [OFL-1.1](fonts/OFL-source-serif-4.txt), Reserved Font Name Source |
 | `fonts/jetbrains-mono-400.woff2` | [@fontsource/jetbrains-mono 5.0.20](https://registry.npmjs.org/%40fontsource%2Fjetbrains-mono/5.0.20) | `files/jetbrains-mono-latin-400-normal.woff2` | [OFL-1.1](fonts/OFL.txt) |
 | `fonts/jetbrains-mono-700.woff2` | Same JetBrains publication | `files/jetbrains-mono-latin-700-normal.woff2` | [OFL-1.1](fonts/OFL.txt) |
 | `logos.json` | [simple-icons 16.41.0](https://registry.npmjs.org/simple-icons/16.41.0) | the path of 23 files in `icons/`, by file name | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/); the logos stay trademarks of their owners |
@@ -72,7 +70,7 @@ copyright/terms. Do not describe those references as an exact build lock.
 
 ## Shipped SHA-256
 
-These digests cover the actual distributed bytes, of a script after decompression,, including the task-list
+These digests cover the actual distributed bytes, of a script after decompression, including the task-list
 modification. They are content checks, not a security or vulnerability assessment.
 
 | File | SHA-256 |
@@ -83,8 +81,6 @@ modification. They are content checks, not a security or vulnerability assessmen
 | `vendor/highlight.min.js` | `471ef9ae90c407af440fcdc48edfeeb562106b3267bd12d99071c162fb52ed32` |
 | `vendor/highlight-protobuf.min.js` | `22faafea7ddd968f9f4fd73791400c36a3e1a24005c86903dd7f6479cb144206` |
 | `vendor/mermaid.min.js` | `bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5` |
-| `fonts/inter-latin-var.woff2` | `f052ee44c3728dfd23aba8a4567150bc314d23903026fbb6ad089422c2df56af` |
-| `fonts/source-serif-4-latin-var.woff2` | `42c9a2125f752f225d8aa7b1d95075c4c6a7f91e78d521a50ae318b9ab15bd04` |
 | `fonts/jetbrains-mono-400.woff2` | `7c53386f55c866c1b4c9309c4bcf74eda10896aab3a1780b0af5cc4976e27a27` |
 | `fonts/jetbrains-mono-700.woff2` | `ed8b8f71b22bf3b6e1ec1cf9b24dd999785aae33d6256950c1f86c97e423b6ef` |
 | `logos.json` | `a0ba4ea2abc06d6000edd3eda1afe70443c8ca5083228e6e033ea96c5ba13b2e` |
