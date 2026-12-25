@@ -624,6 +624,10 @@ fn documents_come_from_the_folders_of_the_config() {
                 {"folder": 1, "name": "docs/plans/pay.MD", "title": "Pay", "changed": 4000},
                 {"folder": 2, "name": "ideas/names.md", "title": "Names for a cup shop", "changed": 3000},
             ],
+            "sources": [
+                {"folder": top.join("notes"), "path": top.join("notes"), "only": null, "from": "config", "documents": 1, "places": 1, "inside": null, "problem": null},
+                {"folder": top.join("code/**/docs"), "path": top.join("code"), "only": "docs", "from": "config", "documents": 2, "places": 2, "inside": null, "problem": null},
+            ],
             "problems": [],
             "unread": [],
         })
@@ -638,7 +642,7 @@ fn documents_come_from_the_folders_of_the_config() {
     let list = shelf.list();
     assert_eq!(list["documents"].as_array().unwrap().len(), 1, "a file under two folders is one document: {list}");
     let problems = list["problems"].as_array().unwrap();
-    assert!(problems[0].as_str().unwrap().contains("/gone") && problems[1].as_str().unwrap().contains("code/**/dcos"), "{list}");
+    assert!(problems[0].as_str().unwrap().contains("/gone") && problems[1].as_str().unwrap().contains("there is no dcos folder in "), "{list}");
     assert!(problems[1].as_str().unwrap().contains("worktrees of Git are left out"), "{list}");
 }
 

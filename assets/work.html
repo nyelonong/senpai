@@ -239,6 +239,7 @@ code{font-family:var(--mono);font-size:.88em}
   .tabs [aria-current]{color:var(--fg);background:var(--raised)}
   .tabs small{position:absolute;top:2px;left:calc(50% + 6px);background:var(--hot);color:var(--bg);font-size:11.5px;line-height:18px;min-width:18px;text-align:center;border-radius:9px;padding:0 5px}
 }
+__SENPAI_FOLDERS_LOOK__
 </style>
 </head>
 <body>
@@ -258,6 +259,7 @@ const BASE = "__SENPAI_BASE__";
 __SENPAI_SEND__
 __SENPAI_RAIL__
 __SENPAI_FIND__
+__SENPAI_FOLDERS__
 const LOGOS = __SENPAI_LOGOS__;
 const GROUPS = [
   ["damaged", "Cannot be read"], ["you", "Waiting for you"], ["blocked", "Blocked"], ["doing", "In progress"],
@@ -509,8 +511,9 @@ function documentsList() {
   const groups = documentGroups(all, Date.now() / 1000);
   const recent = groups.filter(([name]) => OPEN_DOCUMENT_GROUPS.includes(name));
   return [
-    el("div", "head", heading("Documents"), el("p", "", all.length ? all.length + " in " + count(list.folders.length, "folder") : "Your folders have no Markdown file yet."),
-      ...list.problems.map(problem => el("p", "red", capital(problem)))),
+    el("div", "head", el("div", "top keeps", heading("Documents"), foldersButton()),
+      el("p", "", all.length ? all.length.toLocaleString("en-US") + " in " + many(list.folders.length, "folder") : "Your folders have no Markdown file yet."),
+      ...folderNotes(list)),
     ...recent.map(([name, rows]) => section(name, documentRows(name, rows))),
     folds(...groups.filter(group => !recent.includes(group)).map(([name, rows]) => fold(name, name, documentRows(name, rows), rows.length))),
   ];
@@ -1330,8 +1333,8 @@ function listParts(here) {
   return work ? workList(work, works.agents.filter(agent => agent.work?.id === work.id)) : [el("div", "head", heading("Not found"), el("p", "", "There is no work with the id " + here.work + "."))];
 }
 
-const isPicked = here => Boolean(here.item || here.task || here.document);
-const viewOf = here => (pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
+const isPicked = here => Boolean(here.item || here.task || here.document || here.folders);
+const viewOf = here => (here.folders ? FOLDERS : pickOf(here) || here.place) + (here.file ? "/" + here.file : "");
 const pickOf = here => here.document ? "#/" + documentAddress(here.document) : here.item ? "#/item/" + here.item : here.task ? (here.place === "you" ? "#/you/" : "#") + here.work + "/" + here.task : null;
 
 function opened(here, moved) {
@@ -1489,6 +1492,7 @@ async function detailOf(open) {
     const data = JSON.parse(body);
     return {body, parts: () => status === 200 ? documentView(data) : [link("back", "#/documents", "‹ Documents"), el("p", "none", data.error)]};
   }
+  if (open.folders) return foldersDetail();
   if (open.place === "documents" && !documents?.list.documents?.length) return {body: "none", parts: () => []};
   if (!open.task) return {body: "none", parts: () => [el("p", "none", open.place === "works" ? "Pick a work." : "Nothing is open.")]};
   const task = "works/" + open.work + "/" + open.task;

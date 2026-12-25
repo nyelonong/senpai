@@ -2,7 +2,7 @@ const isDone = task => task.group === "done";
 const isAsking = agent => agent.state === "asking";
 const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
 const isOpen = work => !work.error && !work.over && work.state === "active";
-const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/documents": "documents", "/phones": "phones", "/jump": "jump"};
+const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/documents": "documents", "/folders": "documents", "/phones": "phones", "/jump": "jump"};
 
 function decoded(text) {
   try { return decodeURIComponent(text); } catch { return text; }
@@ -18,6 +18,7 @@ function pageRoute(hash) {
   const [, name, first, second] = text.split("/");
   const place = places["/" + name] || "you";
   const document = text.split("/").slice(2).filter(Boolean).map(name => "/" + decoded(name)).join("");
+  if (name === "folders") return {place, folders: true};
   if (place === "documents" && document) return {place, document};
   if (name === "item") return {place, item: first};
   return name === "you" && second ? {place, work: first, task: second} : {place};

@@ -7,6 +7,9 @@ use crate::work::Desk;
 pub const TESTS: &[(&str, fn())] = &[
     ("the_list_of_the_page_changes_the_list_of_the_config", the_list_of_the_page_changes_the_list_of_the_config),
     ("a_damaged_list_of_the_page_never_lists_more", a_damaged_list_of_the_page_never_lists_more),
+    ("each_folder_says_what_it_lists_and_what_is_wrong", each_folder_says_what_it_lists_and_what_is_wrong),
+    ("a_folder_inside_a_listed_one_counts_only_when_its_documents_are_there", a_folder_inside_a_listed_one_counts_only_when_its_documents_are_there),
+    ("a_phone_sees_the_folders", a_phone_sees_the_folders),
     ("a_damaged_config_keeps_the_folders_of_the_page", a_damaged_config_keeps_the_folders_of_the_page),
 ];
 
@@ -74,6 +77,61 @@ impl Shop {
     fn open(&self, name: &str) -> Response {
         self.get(&format!("/api/documents{}/{name}", self.person().display()))
     }
+}
+
+/// The rows of the table: path, what it lists, where it was added, documents, places, what holds it, what is wrong.
+fn rows(list: &Value) -> Vec<Value> {
+    let rows = list["sources"].as_array().unwrap().iter();
+    rows.map(|row| json!([row["path"], row["only"], row["from"], row["documents"], row["places"], row["inside"], row["problem"]])).collect()
+}
+
+fn each_folder_says_what_it_lists_and_what_is_wrong() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let shop = Shop::new("folders: [~/notes, ~/code/**/docs, ~/recipes, ~/private, ~/notes/cups.md, ~/code/**/plans, ~/linked]\n");
+    let person = shop.person();
+    write(&person.join("code/till/docs/old/docs/first.md"), "# First\n");
+    write(&person.join("private/pay.md"), "# Pay\n");
+    write(&person.join("elsewhere/a.md"), "# A\n");
+    symlink(person.join("elsewhere"), person.join("linked")).unwrap();
+    std::fs::set_permissions(person.join("private"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    shop.save(&["notes/meetings", "handbook"], &[]);
+    let list = shop.list();
+    std::fs::set_permissions(person.join("private"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        rows(&list),
+        [
+            json!(["~/notes", null, "config", 2, 1, null, null]),
+            json!(["~/code", "docs", "config", 3, 2, null, null]),
+            json!(["~/recipes", null, "config", 0, 0, null, "Not found"]),
+            json!(["~/private", null, "config", 0, 0, null, "No permission to read it"]),
+            json!(["~/notes/cups.md", null, "config", 0, 0, null, "Not a folder"]),
+            json!(["~/code", "plans", "config", 0, 0, null, "No plans folder inside"]),
+            json!(["~/linked", null, "config", 1, 1, null, null]),
+            json!(["~/notes/meetings", null, "page", 1, 1, "~/notes", null]),
+            json!(["~/handbook", null, "page", 2, 1, null, null]),
+        ]
+    );
+    assert_eq!(list["documents"].as_array().unwrap().len(), 8, "a document in two folders is one document: {list}");
+    assert!(!list["problems"].to_string().contains("**"), "{list}");
+}
+
+fn a_folder_inside_a_listed_one_counts_only_when_its_documents_are_there() {
+    use std::os::unix::fs::symlink;
+    let shop = Shop::new("folders: [~/code, ~/code/**/docs, ~/code/build/guide, ~/code/till-fix/docs, ~/code/linked]\n");
+    let person = shop.person();
+    write(&person.join("code/build/guide/a.md"), "# Guide\n");
+    write(&person.join("code/till-fix/.git"), "gitdir: /code/till/.git/worktrees/till-fix\n");
+    write(&person.join("code/till-fix/docs/fix.md"), "# Fix\n");
+    symlink(person.join("handbook"), person.join("code/linked")).unwrap();
+    let inside: Vec<Value> = rows(&shop.list()).iter().map(|row| row[5].clone()).collect();
+    assert_eq!(inside, [json!(null), json!("~/code"), json!(null), json!(null), json!(null)]);
+}
+
+fn a_phone_sees_the_folders() {
+    let shop = Shop::everyday();
+    let cookie = shop.phones.add("pocket");
+    let seen = shop.phones.get(&cookie, "/api/documents").json();
+    assert_eq!(rows(&seen), rows(&shop.list()));
 }
 
 fn the_list_of_the_page_changes_the_list_of_the_config() {

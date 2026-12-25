@@ -1334,6 +1334,7 @@ test('an address of the page names one place', () => {
   assert.deepEqual(pageRoute('#/item/3'), {place: 'you', item: '3'});
   assert.equal(pageRoute('#/running').place, 'running');
   assert.deepEqual(pageRoute('#/documents'), {place: 'documents'});
+  assert.deepEqual(pageRoute('#/folders'), {place: 'documents', folders: true});
   for (const address of ['#/documents/home/ada/50%25%20off.md', '#/documents//home/ada/50%25 off.md']) {
     assert.deepEqual(pageRoute(address), {place: 'documents', document: '/home/ada/50% off.md'});
   }
@@ -2009,6 +2010,34 @@ test('a disconnect leaves the page of a problem as it is, and says that it faile
   const elsewhere = disconnectPage({problem: 'No answer'}, context => { context.location.hash = '#/running'; });
   await elsewhere.press();
   assert.deepEqual(elsewhere.seen, {drawn: 0, said: ['Pocket phone may still have access. No answer']});
+});
+
+const source = (path, more) => ({folder: '/home/ada' + path.slice(1), path, only: null, from: 'config', documents: 0, places: 1, inside: null, problem: null, ...more});
+
+function foldersPage({sources, unread = [], documents = 3, phones = 0, isPhone = false}) {
+  const context = listPage();
+  Object.assign(context, {PHONE: isPhone, works: {phones: phones ? {added: Array(phones).fill('2026-01-01T00:00:00Z')} : null}, location: {hash: '#/folders'}});
+  const page = pageOf('work.html');
+  const helpers = [/const capital = .*\n/, /function button\([\s\S]*?\n\}/, /function headCell\([\s\S]*?\n\}/].map(part => page.match(part)[0]).join('\n');
+  vm.runInContext(helpers + pageOf('folders.js'), context);
+  vm.runInContext('documents = ' + JSON.stringify({list: {sources, unread, documents: Array(documents).fill({})}, error: ''}), context);
+  return context;
+}
+
+const cellsIn = nodes => plain(all(nodes, node => node.tag === 'tr').slice(1).map(row => row.children.map(cell => textOf(cell))));
+
+test('the table of the folders says what each one lists, where it was added and what is wrong', () => {
+  const page = foldersPage({phones: 2, documents: 1280, sources: [source('~/notes', {documents: 1184}), source('~/code', {only: 'docs', documents: 96, places: 8}),
+    source('~/notes/suppliers', {from: 'page', documents: 22, inside: '~/notes'}), source('~/recipes', {problem: 'Not found'})]});
+  const parts = page.foldersDetail().parts();
+  assert.match(textOf(parts[1]), /^Folders1,280 documents. Your 2 phones can read them too.$/);
+  assert.deepEqual(cellsIn(parts).map(([, ...cells]) => cells), [['Everything inside', 'config.yaml', '1,184'], ['Only docs folders in 8 places', 'config.yaml', '96'],
+    ['Already in ~/notes', 'This page', '22'], ['Not found', 'config.yaml', '']]);
+  assert.ok(!textOf({children: parts}).includes('**'));
+  assert.deepEqual(plain(page.folderNotes({sources: [source('~/a', {problem: 'Not found'})], unread: [{file: 'config.yaml'}]}).map(textOf)), ['1 folder cannot be read', 'config.yaml cannot be read']);
+  const onPhone = foldersPage({isPhone: true, sources: [source('~/notes', {documents: 1})]}).foldersDetail().parts();
+  assert.match(textOf(onPhone[1]), /Change the folders on your computer\.$/);
+  assert.deepEqual(cellsIn(onPhone).map(([, ...cells]) => cells), [['Everything inside', '1']]);
 });
 
 const {searcher, splitAroundWords, hitsNote} = require('../assets/find.js');

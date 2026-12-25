@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use crate::config::DocumentFolder;
 use crate::html::{self, Visitor};
 use crate::json::{Object, Value};
-use crate::work::{failed, Outcome};
+use crate::work::failed;
 use crate::work_page::{is_markdown, read_text, seconds_since_1970, Refusal};
 use crate::{keys, os};
 
 mod folders;
 mod search;
-use folders::{Folders, Unread};
+use folders::{Folders, Listed as ListedFolder, Unread};
 pub(crate) use search::search;
 
 const SKIPPED: [&str; 10] = ["node_modules", "vendor", "worktrees", "target", "build", "dist", "DerivedData", "Pods", "__pycache__", "venv"];
@@ -36,11 +36,11 @@ fn is_skipped(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b".") || SKIPPED.iter().any(|skipped| name == *skipped)
 }
 
-fn home_of(folders: &[DocumentFolder], path: &Path) -> Option<PathBuf> {
+fn home_of(folders: &[ListedFolder], path: &Path) -> Option<PathBuf> {
     if is_skipped(path.file_name()?) {
         return None;
     }
-    folders.iter().find_map(|folder| {
+    folders.iter().find_map(|ListedFolder { folder, .. }| {
         let base = real_base(folder).ok()?;
         let dirs: Vec<&OsStr> = path.strip_prefix(&base).ok()?.parent()?.iter().collect();
         let below: Vec<&OsStr> = folder.below.iter().collect();
@@ -113,6 +113,10 @@ struct Seen {
     is_worktree: bool,
 }
 
+fn is_linked_worktree(git: &Path) -> bool {
+    fs::read_to_string(git).is_ok_and(|link| link.contains("/worktrees/"))
+}
+
 fn look_in(folder: &Path) -> std::io::Result<Seen> {
     let mut seen = Seen::default();
     for entry in fs::read_dir(folder)?.flatten() {
@@ -120,7 +124,7 @@ fn look_in(folder: &Path) -> std::io::Result<Seen> {
         if kind.is_dir() {
             seen.folders.push(name);
         } else if kind.is_file() && name == ".git" {
-            seen.is_worktree = fs::read_to_string(entry.path()).is_ok_and(|link| link.contains("/worktrees/"));
+            seen.is_worktree = is_linked_worktree(&entry.path());
         } else if kind.is_file() && !is_skipped(&name) && name.to_str().is_some_and(is_markdown) {
             seen.documents.push(name);
         }
@@ -143,8 +147,26 @@ fn walk(base: &Path, mut each: impl FnMut(&Path, &Seen)) -> std::io::Result<()> 
     Ok(())
 }
 
-fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
-    let base = real_base(folder).map_err(|e| failed("read", &folder.base, &e))?;
+/// `short` stands in the table of the folders, and `text` says it on its own.
+struct Problem {
+    short: String,
+    text: String,
+}
+
+impl Problem {
+    fn new(path: &Path, error: &Error) -> Self {
+        let short = match error.kind() {
+            ErrorKind::NotFound => "Not found",
+            ErrorKind::PermissionDenied => "No permission to read it",
+            ErrorKind::NotADirectory => "Not a folder",
+            _ => "Cannot be read",
+        };
+        Self { short: short.into(), text: failed("read", path, error) }
+    }
+}
+
+fn homes_of(folder: &DocumentFolder) -> Result<Vec<PathBuf>, Problem> {
+    let base = real_base(folder).map_err(|e| Problem::new(&folder.base, &e))?;
     let Some(first) = folder.below.iter().next() else { return Ok(vec![base]) };
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     found.retain(|(_, at, _)| at.elapsed() < FOUND_ALIVE);
@@ -158,9 +180,11 @@ fn homes_of(folder: &DocumentFolder) -> Outcome<Vec<PathBuf>> {
             homes.push(home.to_path_buf());
         }
     });
-    searched.map_err(|e| failed("read", &base, &e))?;
+    searched.map_err(|e| Problem::new(&base, &e))?;
     if homes.is_empty() {
-        return Err(format!("no folder matches {}/**/{}; linked worktrees of Git are left out", folder.base.display(), folder.below.display()));
+        let short = format!("No {} folder inside", folder.below.display());
+        let text = format!("there is no {} folder in {}; linked worktrees of Git are left out", folder.below.display(), folder.base.display());
+        return Err(Problem { short, text });
     }
     homes.sort();
     found.push((folder.clone(), Instant::now(), homes.clone()));
@@ -209,37 +233,111 @@ struct Listed {
     home: PathBuf,
 }
 
+/// One folder of the list, and what is in it.
+struct Source {
+    listed: ListedFolder,
+    documents: usize,
+    places: usize,
+    problem: Option<Problem>,
+}
+
+impl Source {
+    fn into_value(self, inside: Option<String>) -> Value {
+        let Self { listed: ListedFolder { folder, is_from_config }, documents, places, problem } = self;
+        let only = (!folder.is_whole()).then(|| folder.below.to_string_lossy().into_owned());
+        Value::Object(
+            Object::new()
+                .with("folder", folder.to_text())
+                .with("path", from_home(&folder.base))
+                .with("only", only)
+                .with("from", if is_from_config { "config" } else { "page" })
+                .with("documents", documents)
+                .with("places", places)
+                .with("inside", inside)
+                .with("problem", problem.map(|problem| problem.short)),
+        )
+    }
+}
+
+fn from_home(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(below) if below.as_os_str().is_empty() => "~".into(),
+        Some(below) => format!("~/{}", below.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Whether the list of everything in `base` holds the documents of `folder` too.
+fn covers(base: &Path, folder: &Path) -> bool {
+    let Ok(below) = folder.strip_prefix(base) else { return false };
+    if below.iter().any(is_skipped) || !fs::canonicalize(base).is_ok_and(|base| fs::canonicalize(folder).is_ok_and(|real| real == base.join(below))) {
+        return false;
+    }
+    !folder.ancestors().take(below.iter().count()).any(|dir| is_linked_worktree(&dir.join(".git")))
+}
+
+fn cover_of<'a>(sources: impl Iterator<Item = &'a DocumentFolder>, folder: &DocumentFolder) -> Option<&'a DocumentFolder> {
+    sources.filter(|outer| outer.is_whole() && *outer != folder).find(|outer| covers(&outer.base, &folder.base))
+}
+
 struct Found {
     files: Vec<Listed>,
-    problems: Vec<Value>,
+    sources: Vec<Source>,
     unread: Vec<Unread>,
 }
 
+impl Found {
+    fn problems(&self) -> Vec<Value> {
+        let of_sources = self.sources.iter().filter_map(|source| Some(source.problem.as_ref()?.text.clone()));
+        self.unread.iter().map(Unread::text).chain(of_sources).map(Value::from).collect()
+    }
+
+    fn sources_value(self) -> Vec<Value> {
+        let readable: Vec<DocumentFolder> = self.sources.iter().filter(|source| source.problem.is_none()).map(|source| source.listed.folder.clone()).collect();
+        let shown = self.sources.into_iter().map(|source| {
+            let outer = cover_of(readable.iter(), &source.listed.folder).filter(|_| source.problem.is_none());
+            source.into_value(outer.map(|outer| from_home(&outer.base)))
+        });
+        shown.collect()
+    }
+}
+
+fn read_source(listed: ListedFolder, files: &mut Vec<Listed>, known: &mut HashSet<PathBuf>) -> Source {
+    let mut source = Source { listed, documents: 0, places: 0, problem: None };
+    let homes = match homes_of(&source.listed.folder) {
+        Ok(homes) => homes,
+        Err(problem) => return Source { problem: Some(problem), ..source },
+    };
+    let mut tops: Vec<PathBuf> = Vec::new();
+    for home in homes {
+        let top: PathBuf = home.iter().chain(source.listed.folder.below.iter()).collect();
+        let is_counted = tops.iter().any(|outer| top.starts_with(outer));
+        let mut paths = Vec::new();
+        let walked = walk(&top, |folder, seen| paths.extend(seen.documents.iter().map(|name| folder.join(name))));
+        let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
+        if let Some(error) = walked.err().filter(|error| !is_forgotten(error)) {
+            source.problem = Some(Problem::new(&top, &error));
+        }
+        if !is_counted && !paths.is_empty() {
+            source.documents += paths.len();
+            source.places += 1;
+        }
+        tops.push(top);
+        paths.retain(|path| known.insert(path.clone()));
+        files.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
+    }
+    source
+}
+
 fn find() -> Result<Found, Refusal> {
-    let Folders { listed: folders, unread } = folders::read();
-    if folders.is_empty() && unread.is_empty() {
+    let Folders { listed, unread } = folders::read();
+    if listed.is_empty() && unread.is_empty() {
         return Err((404, "The config lists no `folders` with documents.".into()));
     }
-    let mut problems: Vec<Value> = unread.iter().map(|unread| Value::from(unread.text())).collect();
-    let (mut all, mut known) = (Vec::new(), HashSet::new());
-    for folder in &folders {
-        let homes = homes_of(folder).unwrap_or_else(|problem| {
-            problems.push(Value::from(problem));
-            Vec::new()
-        });
-        for home in homes {
-            let top: PathBuf = home.iter().chain(folder.below.iter()).collect();
-            let mut paths = Vec::new();
-            let walked = walk(&top, |folder, seen| paths.extend(seen.documents.iter().map(|name| folder.join(name))));
-            let is_forgotten = |error: &Error| error.kind() == ErrorKind::NotFound && home != top;
-            if let Some(error) = walked.err().filter(|error| !is_forgotten(error)) {
-                problems.push(Value::from(failed("read", &top, &error)));
-            }
-            paths.retain(|path| known.insert(path.clone()));
-            all.extend(paths.into_iter().map(|path| Listed { path, home: home.clone() }));
-        }
-    }
-    Ok(Found { files: all, problems, unread })
+    let (mut files, mut known) = (Vec::new(), HashSet::new());
+    let sources = listed.into_iter().map(|folder| read_source(folder, &mut files, &mut known)).collect();
+    Ok(Found { files, sources, unread })
 }
 
 fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
@@ -252,7 +350,9 @@ fn home_names<'a>(homes: &BTreeSet<&'a Path>) -> HashMap<&'a Path, String> {
 }
 
 pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
-    let Found { files, problems, unread } = find()?;
+    let mut found = find()?;
+    let problems = found.problems();
+    let (files, unread) = (std::mem::take(&mut found.files), std::mem::take(&mut found.unread));
     let mut documents: Vec<Document> = files.into_iter().filter_map(|file| look_at(file.path, &file.home, visitor)).collect();
     documents.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
     let homes: BTreeSet<&Path> = documents.iter().map(|document| document.home.as_path()).collect();
@@ -269,7 +369,7 @@ pub(crate) fn list(visitor: Visitor) -> Result<Object, Refusal> {
                 .with("changed", Value::Int(document.changed.into())),
         )
     });
-    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>()))
+    Ok(Object::new().with("folders", homes_shown.collect::<Vec<_>>()).with("documents", shown.collect::<Vec<_>>()).with("sources", found.sources_value()).with("problems", problems).with("unread", unread.into_iter().map(Unread::into_value).collect::<Vec<_>>()))
 }
 
 #[cfg(test)]

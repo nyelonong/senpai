@@ -14,6 +14,8 @@ use crate::{agents, html, inbox, keys, ledger, os, request, running};
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
 const FIND: &str = include_str!("../assets/find.js");
+const FOLDERS: &str = include_str!("../assets/folders.js");
+const FOLDERS_LOOK: &str = include_str!("../assets/folders.css");
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
 /// Agents write these files. The sandbox gives each an origin of its own, and
@@ -26,7 +28,7 @@ pub(crate) fn url(inbox: &str) -> String {
 
 pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: html::Visitor) {
     let nonce = os::token_urlsafe(24);
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_MENU__", &html::menu("")).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
     let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }

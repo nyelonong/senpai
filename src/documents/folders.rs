@@ -27,8 +27,14 @@ impl Unread {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Listed {
+    pub(super) folder: DocumentFolder,
+    pub(super) is_from_config: bool,
+}
+
 pub(super) struct Folders {
-    pub(super) listed: Vec<DocumentFolder>,
+    pub(super) listed: Vec<Listed>,
     pub(super) unread: Vec<Unread>,
 }
 
@@ -40,6 +46,11 @@ struct Saved {
     removed: Option<Vec<DocumentFolder>>,
 }
 
+struct Parsed {
+    saved: Saved,
+    damage: Option<&'static str>,
+}
+
 struct ReadSaved {
     saved: Saved,
     damage: Option<String>,
@@ -49,10 +60,10 @@ fn saved_path() -> Outcome<PathBuf> {
     Ok(inbox::home().map_err(|e| e.message())?.join(SAVED))
 }
 
-fn parse(text: &str) -> ReadSaved {
+fn parse(text: &str) -> Parsed {
     let value = json::loads_str(text).ok();
     let Some(lists) = value.as_ref().and_then(Value::as_object).filter(|lists| lists.has_exact_keys(&["added", "removed"])) else {
-        return ReadSaved { saved: Saved::default(), damage: Some("it is damaged".into()) };
+        return Parsed { saved: Saved::default(), damage: Some("the file is damaged") };
     };
     let folders = |name: &str| -> Vec<Option<DocumentFolder>> {
         let items = lists.get(name).and_then(Value::as_array).map_or(&[Value::Null][..], Vec::as_slice);
@@ -60,9 +71,9 @@ fn parse(text: &str) -> ReadSaved {
     };
     let (added, removed) = (folders("added"), folders("removed"));
     let is_whole = added.iter().chain(&removed).all(Option::is_some);
-    ReadSaved {
+    Parsed {
         saved: Saved { added: added.into_iter().flatten().collect(), removed: removed.into_iter().collect() },
-        damage: (!is_whole).then(|| "a part of it is damaged".into()),
+        damage: (!is_whole).then_some("a part of the file is damaged"),
     }
 }
 
@@ -73,18 +84,21 @@ fn read_saved() -> ReadSaved {
         Err(error) => return lost(error),
     };
     match fs::read(&path) {
-        Ok(text) => parse(&String::from_utf8_lossy(&text)),
+        Ok(text) => {
+            let Parsed { saved, damage } = parse(&String::from_utf8_lossy(&text));
+            ReadSaved { saved, damage: damage.map(|damage| format!("{damage}: {}", path.display())) }
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => ReadSaved { saved: Saved { removed: Some(Vec::new()), ..Saved::default() }, damage: None },
         Err(e) => lost(failed("read", &path, &e)),
     }
 }
 
-fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<DocumentFolder> {
+fn merge(config: Vec<DocumentFolder>, saved: Saved) -> Vec<Listed> {
     let from_config = config.into_iter().filter(|folder| saved.removed.as_ref().is_some_and(|removed| !removed.contains(folder)));
-    let mut listed: Vec<DocumentFolder> = Vec::new();
-    for folder in from_config.chain(saved.added) {
-        if !listed.contains(&folder) {
-            listed.push(folder);
+    let mut listed: Vec<Listed> = Vec::new();
+    for (folder, is_from_config) in from_config.map(|folder| (folder, true)).chain(saved.added.into_iter().map(|folder| (folder, false))) {
+        if !listed.iter().any(|known| known.folder == folder) {
+            listed.push(Listed { folder, is_from_config });
         }
     }
     listed
@@ -118,9 +132,10 @@ mod tests {
             added: added.iter().map(|text| folder(text)).collect(),
             removed: removed.map(|removed| removed.iter().map(|text| folder(text)).collect()),
         };
-        assert_eq!(merge(config(), saved(&["/shop/notes", "/till"], Some(&[]))), [folder("/shop/notes"), folder("/shop/**/docs"), folder("/till")]);
-        assert_eq!(merge(config(), saved(&[], Some(&["/shop", "/shop/notes/"]))), [folder("/shop/**/docs")]);
-        assert_eq!(merge(config(), saved(&["/till"], None)), [folder("/till")]);
+        let from = |is_from_config: bool, text: &str| Listed { folder: folder(text), is_from_config };
+        assert_eq!(merge(config(), saved(&["/shop/notes", "/till"], Some(&[]))), [from(true, "/shop/notes"), from(true, "/shop/**/docs"), from(false, "/till")]);
+        assert_eq!(merge(config(), saved(&[], Some(&["/shop", "/shop/notes/"]))), [from(true, "/shop/**/docs")]);
+        assert_eq!(merge(config(), saved(&["/till"], None)), [from(false, "/till")]);
     }
 
     #[test]

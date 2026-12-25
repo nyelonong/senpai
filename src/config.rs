@@ -58,6 +58,17 @@ pub struct DocumentFolder {
     pub below: PathBuf,
 }
 
+impl DocumentFolder {
+    pub fn is_whole(&self) -> bool {
+        self.below.as_os_str().is_empty()
+    }
+
+    pub fn to_text(&self) -> String {
+        let path = if self.is_whole() { self.base.clone() } else { self.base.join("**").join(&self.below) };
+        path.to_string_lossy().into_owned()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Settings {
     trusted_roots: Vec<PathBuf>,

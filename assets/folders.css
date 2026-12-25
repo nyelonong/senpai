@@ -1,0 +1,11 @@
+#list .head .top{align-items:center}
+#list .head .top button[aria-current]{background:var(--accent-soft)}
+#list .head a.red{text-decoration:none}
+.folders td{white-space:nowrap}
+.folders td:first-child{white-space:normal;overflow-wrap:anywhere}
+.folders .red{font-weight:400}
+@container (max-width:760px){.folders td:first-child{width:100%}}
+@media (max-width:820px){
+  .top.keeps{align-items:center}
+  .top.keeps button{display:inline-block;min-height:40px;padding:4px 16px}
+}
