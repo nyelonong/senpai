@@ -684,8 +684,9 @@ senpai starts no agent: when none waits for the answer, the page shows the words
   `work resume ID` makes it active again. `done` needs a work without open tasks, and
   `dropped` needs a `--note`. A closed work takes no changes. `log.jsonl` keeps each park, resume and
   close with its reason.
-- [The page](#park-finish-and-drop-on-the-page) can do the same, with the same rules.
-- `work.close_questions` in the global config asks for one `--answer` each when a work closes. The
+- [The page](#park-finish-and-drop-on-the-page) can do the same, with the same rules,
+  but it never asks the closing questions.
+- `work.close_questions` in the global config makes `work close` ask for one `--answer` each. The
   answers are in `log.jsonl`. It is refused in a `.workbench.yaml`, and without it nothing is asked:
 
   ```yaml
@@ -807,8 +808,8 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
 | Button | Command | What it needs |
 | --- | --- | --- |
 | **Park** | `work park` | A reason. Choose one, write one, or both |
-| **Finish** | `work close --outcome done` | No open task, no answer that waits for an agent, and the answers to `work.close_questions` |
-| **Drop** | `work close --outcome dropped` | A reason, no answer that waits for an agent, and the same answers |
+| **Finish** | `work close --outcome done` | No open task, and no answer that waits for an agent |
+| **Drop** | `work close --outcome dropped` | A reason, and no answer that waits for an agent |
 | **Resume**, **Reopen** | `work resume` | Nothing |
 
 - The buttons are at [the fixed address](#an-address-that-stays-the-same) and on
@@ -819,7 +820,7 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
 - When the work changed after you opened the box, senpai changes nothing and says so. A failed write
   also leaves everything as it was.
 - Your typed text stays while the page updates, and also when you close the box, until you close the tab.
-- An answer to a closing question is under the title of the closed work.
+- An answer that `work close` got to a closing question is under the title of the closed work.
 
 ### Documents
 
