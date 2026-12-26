@@ -661,7 +661,7 @@ fn open_rex_page(block: &str, url: &str) -> std::result::Result<Shown, String> {
     Ok(shown)
 }
 
-fn present(surface: Surface, browser: bool, page: &str, inbox: &str, producer: &str) -> Option<Shown> {
+fn present(surface: Surface, browser: bool, page: &str, fallback: &str, producer: &str) -> Option<Shown> {
     let (place, opened) = match surface {
         Surface::Rex(block) => ("Rex", block.ok_or("REX_BLOCK is not set".into()).and_then(|block| open_rex_page(&block, page))),
         Surface::Tern => ("Tern", open_tern_page(page).map(Shown::Tern)),
@@ -671,7 +671,7 @@ fn present(surface: Surface, browser: bool, page: &str, inbox: &str, producer: &
         .inspect_err(|error| {
             diag::write(&format!("{producer}: unable to open the review in {place} ({error})\n"));
             if browser {
-                html::open_browser(inbox);
+                html::open_browser(fallback);
             }
         })
         .ok()
@@ -983,7 +983,7 @@ impl Service {
 
     /// Brings a new item to the person's attention. An open page shows it, with a notification
     /// where the system has one, so only a hidden page without a notification needs a new tab.
-    fn announce(self: &Arc<Self>, browser: bool, title: &PyStr) {
+    fn announce(self: &Arc<Self>, browser: bool, title: &PyStr, address: &str) {
         if !browser {
             return;
         }
@@ -992,7 +992,7 @@ impl Service {
         if is_shown {
             return;
         }
-        let Some(mut browser) = html::start_browser(&self.url) else { return self.close_page() };
+        let Some(mut browser) = html::start_browser(address) else { return self.close_page() };
         let service = Arc::clone(self);
         thread::spawn(move || {
             if !browser.wait().is_ok_and(|status| status.success()) {
@@ -1242,7 +1242,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             if reply(&mut writer, accepted).is_err() {
                 session.stop();
             }
-            service.announce(browser, &title);
+            service.announce(browser, &title, &service.url);
             let watched = Arc::clone(&session);
             on_disconnect(reader, move || {
                 watched.talk().end(&"stopped".into());
@@ -1276,7 +1276,7 @@ fn serve_connection(service: &Arc<Service>, stream: UnixStream) {
             if reply(&mut writer, accepted).is_err() {
                 ask.settle(Value::Null);
             }
-            service.announce(browser, &title);
+            service.announce(browser, &title, &question_address(&service.url, id));
             let watched = Arc::clone(&ask);
             on_disconnect(reader, move || {
                 watched.settle(Value::Null);
@@ -1518,6 +1518,8 @@ fn respond_to_waiting_phone(request: tiny_http::Request, answer: Object) {
 enum PhoneAction {
     Decide { session: Arc<Session>, is_document: bool },
     Talk { session: Arc<Session>, action: TalkAction },
+    KeepDraft { session: Arc<Session> },
+    Activate { session: Arc<Session> },
     Answer,
     AnswerTask,
     ChangeWork,
@@ -1537,6 +1539,8 @@ impl PhoneAction {
                 Some(Self::Decide { session: service.session(token)?, is_document: kind == "doc-decision" })
             }
             [token, "api", "ask"] => Some(Self::Talk { session: service.session(token)?, action: TalkAction::Ask }),
+            [token, "api", "draft"] => Some(Self::KeepDraft { session: service.session(token)? }),
+            [token, "api", "activate"] => Some(Self::Activate { session: service.session(token)? }),
             [token, "api", "take-back"] => Some(Self::Talk { session: service.session(token)?, action: TalkAction::TakeBack }),
             _ => None,
         }
@@ -1551,6 +1555,7 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, parts: &[&
     };
     let body = match action {
         PhoneAction::Decide { .. } => html::read_decision(&mut request),
+        PhoneAction::KeepDraft { .. } => read_body(&mut request, html::MAX_DRAFT_BYTES),
         _ => read_answer(&mut request),
     };
     let body = match body {
@@ -1562,6 +1567,8 @@ fn act_from_phone(service: &Service, mut request: tiny_http::Request, parts: &[&
     }
     match action {
         PhoneAction::Decide { session, is_document } => html::decide(&session, request, is_document, &body),
+        PhoneAction::KeepDraft { session } => html::keep_draft(&session, request, &body),
+        PhoneAction::Activate { session } => html::activate(&session, request),
         PhoneAction::Talk { session, action } => html::talk(&session, request, action, &body),
         PhoneAction::Answer => settle_answer(service, request, &body, Visitor::Phone),
         PhoneAction::AnswerTask => work_page::serve_task_answer(request, &body),
@@ -2069,6 +2076,10 @@ pub fn open_main(argv: &[PyStr]) -> i32 {
     }
 }
 
+fn question_address(inbox: &str, id: impl std::fmt::Display) -> String {
+    format!("{inbox}#/item/{id}")
+}
+
 const ASK_USAGE: &str = "usage: senpai ask [-h] --question TEXT [--option TEXT] [--context TEXT]\n";
 
 /// `senpai ask --question TEXT [--option TEXT]...`: asks the person in the
@@ -2143,7 +2154,11 @@ pub fn ask_main(argv: &[PyStr]) -> i32 {
     if let Some(inbox) = text_field(&reply, "inbox") {
         let inbox = inbox.display();
         diag::write(&format!("senpai ask: waiting for an answer in the inbox {inbox}\n"));
-        shown = present(surface, browser, &inbox, &inbox, "senpai ask");
+        let page = match &question_id {
+            Value::Int(id) => question_address(&inbox, id),
+            _ => inbox.clone(),
+        };
+        shown = present(surface, browser, &page, &page, "senpai ask");
     }
     let _ = reader.get_ref().set_read_timeout(timeout.map(Duration::from_secs));
     let message = read_message(&mut reader);

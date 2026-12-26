@@ -11,6 +11,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("no_page_for_a_phone_opens_in_a_frame", no_page_for_a_phone_opens_in_a_frame),
     ("a_strange_phone_gets_no_data_from_any_address", a_strange_phone_gets_no_data_from_any_address),
     ("the_first_decision_wins", the_first_decision_wins),
+    ("a_phone_and_the_computer_share_the_draft", a_phone_and_the_computer_share_the_draft),
     ("a_removed_phone_cannot_act", a_removed_phone_cannot_act),
     ("a_phone_removed_while_it_sends_cannot_act", a_phone_removed_while_it_sends_cannot_act),
     ("a_phone_removed_while_it_waits_for_the_outcome_gets_none", a_phone_removed_while_it_waits_for_the_outcome_gets_none),
@@ -184,7 +185,7 @@ fn a_strange_phone_gets_no_data_from_any_address() {
     };
     let sources = [include_str!("../../src/inbox.rs"), include_str!("../../src/html.rs"), include_str!("../../src/work_page.rs")];
     let mut found: Vec<String> = sources.iter().flat_map(|source| addresses_in(source, &names)).collect();
-    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/links/cups", "/api/images/cups", "/api/phones", "/api/phones/turn-on", "/api/phones/open", "/api/phones/cancel", "/api/phones/allow", "/api/phones/refuse", "/phone/ask", "/phone/ask/wait", "/phone/ask/stop", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/cups/api/questions", "/api/questions", "/api/ask", "/api/take-back", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
+    for known in ["/api/works", "/api/works/build-with-ai/1/cups.html", "/api/documents", "/api/links/cups", "/api/images/cups", "/api/phones", "/api/phones/turn-on", "/api/phones/open", "/api/phones/cancel", "/api/phones/allow", "/api/phones/refuse", "/phone/ask", "/phone/ask/wait", "/phone/ask/stop", "/api/running/stop", "/api/doc-decision", "/api/screenshots/cups", "/cups/api/outcome", "/cups/api/questions", "/api/questions", "/api/ask", "/api/take-back", "/api/draft", "/api/activate", "/api/search", "/api/folders/inside", "/api/folders/count", "/api/folders/add", "/api/folders/stop", "/api/folders/undo", "/api/task-answer", "/inbox/api/task-answer", "/api/work-state", "/inbox/api/work-state"] {
         assert!(found.iter().any(|path| path == known), "the walk misses {known}: {found:?}");
     }
     found.sort();
@@ -232,6 +233,30 @@ fn the_first_decision_wins() {
     answers.sort();
     assert!(answers[0] == 204 && answers[1..].iter().all(|status| [403, 409].contains(status)), "{answers:?}");
     assert_eq!(finish(review, 15).code, EXIT_OK);
+}
+
+fn a_phone_and_the_computer_share_the_draft() {
+    let phones = Phones::new();
+    let (cookie, lost) = (phones.add("pocket"), phones.add("lost"));
+    let (review, path, key) = waiting_review(&phones);
+    let to = |action: &str, turn: u64, number: u64| format!("{path}api/{action}?turn={turn}&number={number}");
+    let activate = || phones.call(&cookie, "POST", &format!("{path}api/activate"), "{}").json();
+    let (words, other) = (r#"{"threads":[],"comment":"Sell plates too","typed":null}"#, r#"{"threads":[],"comment":"Sell nothing","typed":null}"#);
+    let on_computer = |address: &str, body: &str| phones.service.call("POST", &phones.service.host(), address, Some(&key), &[], body);
+    activate();
+    assert_eq!(phones.call(&cookie, "POST", &to("draft", 1, 1), words).status, 204);
+    assert_eq!(on_computer(&format!("{path}api/activate"), "{}").json()["draft"]["comment"], "Sell plates too");
+    assert_eq!(phones.call(&cookie, "POST", &to("draft", 1, 2), other).status, 423);
+    assert_eq!(phones.call(&cookie, "POST", &to("doc-decision", 1, 1), APPROVE).status, 423);
+    assert_eq!(on_computer(&to("draft", 2, 1), words).status, 204);
+    assert_eq!(phones.command(&["remove", "lost"]).code, EXIT_OK);
+    for action in ["activate", "draft"] {
+        assert_eq!(phones.call(&lost, "POST", &to(action, 2, 9), other).status, 401);
+        assert_eq!(call_with(&phones, &cookie, &OTHER_PAGE, "POST", &to(action, 2, 9), other).status, 401);
+    }
+    assert_eq!(on_computer(&to("draft", 2, 2), words).status, 204, "a refused phone takes the review from nobody");
+    assert_eq!(activate(), json!({"turn": 3, "stamp": [2, 2], "draft": {"threads": [], "comment": "Sell plates too", "typed": null}}));
+    stop(review);
 }
 
 fn a_removed_phone_cannot_act() {

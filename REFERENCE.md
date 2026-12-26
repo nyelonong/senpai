@@ -622,7 +622,8 @@ stops itself after 10 minutes with nothing waiting.
 ```
 
 - **Same contract.** `review` still blocks and returns the same JSON and exit codes. The client still fingerprints, rechecks and writes the ledger; the service only queues, shows and relays. If it dies or is stopped, the review fails with exit 2 and nothing is approved.
-- **Withdrawal.** A client that ends early (interrupt, timeout, killed) withdraws its item. Closing a review tab does not, and at the [fixed address](#an-address-that-stays-the-same) the browser keeps your unsent comments for 7 days: the item stays until you decide, within the usual `HTML_REVIEW_LIFETIME` and `HTML_REVIEW_IDLE` page limits.
+- **Withdrawal.** A client that ends early (interrupt, timeout, killed) withdraws its item. Closing a review tab does not: the item stays until you decide, within the usual `HTML_REVIEW_LIFETIME` and `HTML_REVIEW_IDLE` page limits.
+- **Unsent comments.** The service keeps them in memory while the review waits, up to 256 KB, also a line comment that you still type, so they come back wherever you open the review again. Only the page that you opened last can change or decide the review. An older page is paused: you can still read it, and **Continue here** makes it the active one. The page says when your words are not saved, such as without a connection, above the limit or in a question that you did not ask yet. A decision waits until you add, ask or remove text that you still type. If another page wrote in the meantime, it shows them to copy. A draft never counts as a decision. At the [fixed address](#an-address-that-stays-the-same) the browser also keeps them, for 7 days.
 - **Attention.** A new item opens the page in the browser, or shows a macOS notification when the page is already open. On another system an open page shows the item itself, and a hidden one gets a new tab. `HTML_REVIEW_NO_BROWSER=1` turns both off. Inside Rex it opens in a split instead (see below).
 - **`ask`.** Prints `{"version": "1", "question_id": N, "option": …, "text": …}`. Exit 0 answered, 1 dismissed, 2 error or `TASK_REVIEW_TIMEOUT`. No ledger is written.
 - **One-off page.** `SENPAI_INBOX=0` gives each review its own page and server, as before the inbox.
@@ -1215,7 +1216,7 @@ on the phone empties within a few seconds. To come back, the phone must be added
 
 When an agent runs in a Tern pane (`TERN_PANE` is set), each new review opens the
 real review page in a Tern browser block docked beside that pane, with the same
-HTML, CSS and mouse support as the browser; a question opens the page there.
+HTML, CSS and mouse support as the browser; a question opens its own page there.
 The block closes once the item is decided or its agent goes away. If Tern can't
 show it, the item still waits in the inbox and the browser opens instead. Tern
 and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
@@ -1223,7 +1224,7 @@ and Rex panes open even with `HTML_REVIEW_NO_BROWSER=1`; use
 
 ## Rex
 
-- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, a split beside the pane shows the real review page (a question shows **For you**), and closes after the decision. Without it, new items open in the browser as they do outside Rex. If the split cannot open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use the browser.
+- **Inside Rex.** `REX_BLOCK` identifies the pane; `REX_SESSION` is not required. With `terminal-browser` installed, a split beside the pane shows the real review page (or the page of the question), and closes after the decision. Without it, new items open in the browser as they do outside Rex. If the split cannot open, the item still waits in the inbox and the browser opens instead. `SENPAI_TERMINAL_BROWSER` names the program, or `none` to always use the browser.
 - **Delegated launches.** Capture the full original `REX_BLOCK` before dispatch.
   If the launcher might lose the environment, pass the saved value as
   `--rex-block BLOCK` in the arguments to `review` or `review-doc`. The flag

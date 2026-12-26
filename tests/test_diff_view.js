@@ -238,9 +238,9 @@ function page(lines, file = {}) {
   ui.composer.hidden = true;
   const state = {files: [{repository: '/repo', path: 'src/example.js', status: 'modified', added: 1, removed: 1, lines, ...file}],
     threads: [], expanded: new Set([0]), diffView: 'split', reviewView: 'diff', reviewedChapters: new Set(), wrapLines: true, selection: null, painted: [], dragging: false, filter: '', markdownSource: new Set()};
-  ['composer-save', 'composer-ask', 'review-comment', 'q-head', 'q-list'].forEach(id => { ui[id] = new Element(); });
-  ui['review-comment'].value = '';
-  const context = {PHONE: false, matchMedia: () => ({matches: false}), clearTimeout, state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
+  ['composer-save', 'composer-ask', 'review-comment', 'unsaved', 'q-head', 'q-list'].forEach(id => { ui[id] = new Element(); });
+  ui['review-comment'].value = ui['composer-text'].value = '';
+  const context = {PHONE: false, draft: {turn: 1, problem: ''}, matchMedia: () => ({matches: false}), clearTimeout, state, boot: {mode: 'diff', maxLines: 1500}, ReviewDiff: {pairLines, rangeFor, wordRanges, moveSelection, guideParts, markdownView},
     md: {render: text => '<p>' + text + '</p>'}, blockBody: block => block.source || '', escapeHtml: text => text,
     el: id => ui[id], document: {body: new Element('body'), createElement: tag => new Element(tag), createTextNode: text => new TextNode(text), querySelector: selector => ui.diff.querySelector(selector)},
     lineTokens: () => null, fileIcon: () => new Element(), statusClass: () => '',
@@ -252,9 +252,9 @@ function page(lines, file = {}) {
     'markThreadedRows', 'lineAnchor', 'jumpToLine', 'threadCard', 'lineNumberFor', 'paintSelection', 'onRowPress', 'extendDiffSelection', 'selectionTarget',
     'jumpToThread', 'trackFile', 'markCodeChanges', 'readingPosition', 'restoreReadingPosition', 'setWrapLines',
     'onDiffKey', 'onSelectionEnter', 'showComposer', 'say', 'countOf', 'collectChangeStops', 'changeElement', 'trackChanges', 'stepChange',
-    'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile'];
+    'renderedMarkdown', 'markdownToggle', 'markdownItems', 'renderMarkdownDiff', 'showFile', 'isClosed'];
   vm.createContext(context);
-  vm.runInContext([...functions.map(pageFunction), readingFunctions(), pageOf('review-guide.js'), pageOf('review-questions.js')].join('\n'), context);
+  vm.runInContext([...functions.map(pageFunction), 'async ' + pageFunction('sendChange'), readingFunctions(), pageOf('review-guide.js'), pageOf('review-questions.js')].join('\n'), context);
   context.renderDiff();
   return {context, state, ui};
 }
@@ -860,35 +860,97 @@ test('a file that changed after a check opens in the diff, also from a filter or
   context.showFile(-1);
 });
 
-function draftPage(kept, {url = '/one/', hasMenu = true} = {}) {
-  const ui = {'review-comment': {value: ''}, overlay: {hidden: true}};
-  const state = {threads: [], nextThreadId: 1, data: {}, dialog: null, submitted: false};
-  const calls = [];
+function draftService() {
+  const service = {draft: null, turn: 0, stamp: null, isGone: false, status: 0};
+  const reply = (status, value) => ({status, ok: status < 300, json: async () => plain(value)});
+  service.post = async (address, body) => {
+    if (service.isGone) throw new Error('gone');
+    const url = new URL(address, 'http://shop'), action = url.pathname.split('/').at(-1), turn = Number(url.searchParams.get('turn'));
+    if (service.status) return reply(service.status, {});
+    if (action === 'activate') return reply(200, {turn: service.turn += 1, stamp: service.stamp, draft: service.draft});
+    if (turn !== service.turn) return reply(423, {});
+    if (action === 'draft') {
+      const number = Number(url.searchParams.get('number'));
+      if (service.stamp?.[0] === turn && service.stamp[1] >= number) return reply(409, {});
+      Object.assign(service, {draft: JSON.parse(body), stamp: [turn, number]});
+      if (service.losesAnswer) throw new Error('lost');
+    } else service.done = [action, JSON.parse(body)];
+    return reply(204, null);
+  };
+  service.news = () => ({can_answer: true, takes: true, listens: true, changed: false, ended: null, questions: [], turn: service.turn, revision: 1});
+  return service;
+}
+
+function draftPage(kept, {url = '/one/', hasMenu = true, service = null} = {}) {
+  const ui = Object.fromEntries(['review-comment', 'composer-text', 'composer', 'overlay', 'overlay-more', 'overlay-comments', 'overlay-copy', 'unsaved', 'unsent-discard', 'approve', 'changes', 'cancel', 'unsent', 'unsent-words', 'unsent-copy', 'q-notice', 'composer-where', 'composer-save', 'composer-ask', 'counts', 'chip-comments', 'discard', 'banner', 'banner-text', 'message', 'backdrop', 'q-head', 'q-list'].map(id => [id, new Element()]));
+  Object.assign(ui['review-comment'], {value: ''});
+  Object.assign(ui['composer-text'], {value: ''});
+  ui.composer.hidden = ui.overlay.hidden = ui.unsent.hidden = true;
+  const state = {threads: [], data: {}, dialog: null, submitted: false, paused: '', pendingTarget: null};
+  const calls = [], posts = [], timers = new Map();
   const localStorage = new Proxy({getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key)},
     {ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({enumerable: true, configurable: true})});
-  const context = {state, DRAFTS: 'senpai-draft ', DRAFT_DAYS: 7, DECIDED: 'decided', draftKey: 'senpai-draft ' + url, el: id => ui[id], localStorage,
-    sessionStorage: {setItem: () => calls.push('session')}, document: {querySelector: () => hasMenu}, calls,
-    closeDialog() { state.dialog = null; }, say() { calls.push('say'); }, showThreads() { calls.push('show'); },
-    isApprovalOff: () => false, unresolvedThreads: () => state.threads.filter(thread => !thread.resolved), approve() { calls.push('ask'); }, sendDecision: decision => calls.push(decision)};
+  const body = new Element('body'), places = {header: new Element('header'), footer: new Element('footer'), '.rail': hasMenu};
+  body.append(places.header, places.footer);
+  const context = {state, boot: {url, keepsDraft: Boolean(service), decisionUrl: 'api/decision', mode: 'diff'}, AbortSignal, AbortController, crypto, Date, el: id => ui[id], localStorage,
+    setTimeout: run => { timers.set(timers.size + 1, run); return timers.size; }, clearTimeout: id => { timers.set(id, null); },
+    postAction: async (address, sent, options) => { posts.push([address.replace(/\?.*/, ''), options.keepalive]); return service.post(address, sent); },
+    navigator: {clipboard: {writeText: async text => calls.push('copied ' + text)}}, matchMedia: () => ({matches: false}),
+    sessionStorage: {setItem: () => calls.push('session')}, document: {body, querySelector: selector => places[selector], activeElement: null, createElement: tag => new Element(tag)}, calls,
+    showThreads() { calls.push('show'); }, paintSelection() {}, followDecision: async word => calls.push(word)};
   vm.createContext(context);
-  vm.runInContext(['draftStore', 'onDraftChange', 'approveNow', 'keepDraft', 'readDraft', 'useDraft', 'restoreDraft', 'dropDraft', 'dropOldDrafts'].map(pageFunction).join('\n'), context);
-  return {context, state, ui, calls};
+  const questions = pageOf('review-questions.js').replace(/^function (placeQuestions|renderQuestionHead|renderQuestionList)\(/gm, 'function un$1(');
+  const make = pageOf('review-guide.js').match(/^function make\([^]*?^}\n\nfunction clickable\([^]*?^}\n/m)[0];
+  vm.runInContext(make + 'function placeQuestions() {}\nfunction renderQuestionHead() {}\nfunction renderQuestionList() {}\n' + questions
+    + pageSource.slice(pageSource.indexOf('function keepComments('), pageSource.indexOf('function visibleFiles()'))
+    + ['hideComposer', 'say', 'unresolvedThreads', 'resolvedThreads', 'reviewText', 'threadLocation', 'countOf', 'renderFooter', 'closeDialog', 'openDialog', 'approve', 'approveWithComments', 'approveNow', 'confirmApprove', 'requestChanges', 'cancelReview', 'hasTextInBox'].map(pageFunction).join('\n')
+    + '\nasync ' + pageFunction('sendDecision') + '\nconst rail = null, DECISION_WORDS = {approve: "approved", "request-changes": "requested"}; talk.composer = el("composer");', context);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const pause = async () => {
+    for (let isBusy = true; isBusy;) {
+      isBusy = false;
+      for (const [id, run] of timers) if (run) { timers.set(id, null); run(); isBusy = true; }
+      await settle();
+    }
+  };
+  const write = async text => { ui['review-comment'].value = text; context.keepDraft(); await pause(); };
+  const comment = async text => { state.threads.push(threadOf(text)); context.keepDraft(); await pause(); };
+  const type = async (text, target = lineTwo) => { if (state.pendingTarget !== target) context.openComposer(target); ui['composer-text'].value = text; context.keepDraft(); await pause(); };
+  const words = () => [state.threads.map(({text}) => text), ui['review-comment'].value, ui.composer.hidden ? null : ui['composer-text'].value];
+  const hear = (data = service.news()) => { context.news = data; vm.runInContext('takeQuestions(news)', context); };
+  const unsent = () => ui.unsent.hidden ? '' : ui['unsent-words'].textContent;
+  const notice = () => body.classes.has('paused') ? ui['q-notice'].textContent : '';
+  const goOn = async () => { ui['q-notice'].querySelectorAll('button').find(({textContent}) => textContent === 'Continue here').listeners.click(); await settle(); await pause(); };
+  return {context, state, ui, calls, posts, pause, settle, write, comment, type, words, hear, unsent, notice, goOn};
 }
 const plain = value => JSON.parse(JSON.stringify(value));
+const lineTwo = {scope: 'line', path: 'cart.txt', start_line: 2, end_line: 2};
+const threadOf = (text, more = {}) => ({id: crypto.randomUUID(), resolved: false, text, target: lineTwo, ...more});
+const PAUSED_NOTICE = 'You opened this review in another place, so this page is paused.Continue here';
+
+async function opened(service, kept = new Map()) {
+  const page = draftPage(kept, {service});
+  page.context.restoreDraft();
+  await page.context.activate();
+  await page.pause();
+  return page;
+}
 
 test('unsent comments come back in the same review only', () => {
   const kept = new Map();
-  const comment = {id: 4, resolved: true, text: 'Rename this', target: {scope: 'line'}};
+  const comment = threadOf('Rename this', {resolved: true});
   const first = draftPage(kept);
   first.state.threads.push(comment);
   first.ui['review-comment'].value = 'Almost there';
+  first.context.openComposer(lineTwo);
+  first.ui['composer-text'].value = 'Half a sent';
   first.context.keepDraft();
 
   const again = draftPage(kept);
   again.context.restoreDraft();
   assert.deepEqual(plain(again.state.threads), [comment]);
-  assert.equal(again.state.nextThreadId, 5);
-  assert.equal(again.ui['review-comment'].value, 'Almost there');
+  assert.deepEqual(plain(again.words()), [['Rename this'], 'Almost there', 'Half a sent']);
+  assert.deepEqual(plain(again.state.pendingTarget), lineTwo);
 
   const other = draftPage(kept, {url: '/two/'});
   other.context.restoreDraft();
@@ -898,30 +960,419 @@ test('unsent comments come back in the same review only', () => {
   assert.equal(kept.size, 0);
 });
 
+test('unsent comments come back at another address of the same review', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  assert.deepEqual(pane.posts, [['/one/api/activate', undefined]], 'a page without words sends nothing');
+  pane.state.threads.push(threadOf('Rename this'));
+  pane.context.keepDraft();
+  await pane.write('Almost there');
+  await pane.context.sendDraft();
+  assert.deepEqual(pane.posts.slice(1), [['/one/api/draft', true]], 'one pause sends once, and the end of the page sends nothing twice');
+  await pane.write('x'.repeat(20000));
+  assert.equal(pane.posts.at(-1)[1], false, 'a browser refuses a long text that must outlive its page');
+
+  const again = draftPage(new Map(), {service});
+  const loads = again.context.activate();
+  assert.ok(again.ui['review-comment'].readOnly);
+  again.context.approve();
+  await loads;
+  assert.equal(service.done, undefined, 'nobody approves before the comments are there');
+  assert.ok(!again.ui['review-comment'].readOnly);
+  assert.deepEqual(plain(again.words()), [['Rename this'], 'x'.repeat(20000), null]);
+  await again.pause();
+  assert.equal(again.posts.length, 1);
+});
+
+test('the page that was opened last is the active one, and Continue here swaps both ways', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  await pane.comment('Written in the pane');
+  const browser = await opened(service);
+  pane.hear();
+  browser.hear();
+  assert.deepEqual([pane.notice(), browser.notice()], [PAUSED_NOTICE, '']);
+  assert.equal(pane.unsent(), '');
+  assert.equal(pane.ui['q-notice'].parent.tagName, 'FOOTER');
+  await browser.comment('Written in the browser');
+  await pane.goOn();
+  browser.hear();
+  assert.deepEqual([pane.notice(), browser.notice()], ['', PAUSED_NOTICE]);
+  assert.deepEqual(plain(pane.words()[0]), ['Written in the pane', 'Written in the browser']);
+  await browser.goOn();
+  pane.hear();
+  assert.deepEqual([pane.notice(), browser.notice()], [PAUSED_NOTICE, '']);
+});
+
+test('news from before this page continued pauses nothing', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  await opened(service);
+  const old = service.news();
+  pane.hear(old);
+  await pane.goOn();
+  pane.hear(old);
+  assert.equal(pane.notice(), '');
+});
+
+test('a paused page sends no decision, and a refused one counts as nothing', async () => {
+  for (const [press, choice] of [['approve'], ['requestChanges'], ['cancelReview', 'Cancel the review']]) {
+    const service = draftService();
+    const pane = await opened(service);
+    await pane.write(press === 'approve' ? '' : 'Split this');
+    await opened(service);
+    const kept = plain(service.draft);
+    if (choice) pane.context.openDialog = (title, body, actions) => actions.find(({label}) => label === choice).run();
+    pane.context[press]();
+    await pane.settle();
+    assert.equal(pane.posts.at(-1)[0], '/one/api/decision', press);
+    assert.deepEqual([service.done, pane.state.submitted, pane.notice(), pane.ui.overlay.hidden], [undefined, false, PAUSED_NOTICE, true], press);
+    assert.deepEqual(service.draft, kept);
+    const {length} = pane.posts;
+    pane.context[press]();
+    await pane.context.sendDecision('approve');
+    assert.equal(pane.posts.length, length, 'a page that knows it is paused does not try');
+  }
+});
+
+test('what the active page deleted does not return', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  await pane.comment('Written in the pane');
+  await pane.write('Sell cups');
+  await pane.type('Half a sent');
+  const browser = await opened(service);
+  assert.deepEqual(plain(browser.words()), [['Written in the pane'], 'Sell cups', 'Half a sent']);
+  browser.state.threads = [];
+  browser.context.hideComposer();
+  await browser.write('');
+  pane.hear();
+  await pane.goOn();
+  assert.deepEqual([plain(pane.words()), pane.unsent()], [[[], '', null], '']);
+  assert.deepEqual(plain(service.draft), {threads: [], comment: '', typed: null});
+});
+
+test('words that the service does not have stay on screen and can be copied', async () => {
+  const service = draftService();
+  const phone = await opened(service);
+  await phone.write('Sell cups');
+  service.isGone = true;
+  await phone.comment('Written without a connection');
+  await phone.write('Sell cups and plates');
+  service.isGone = false;
+  const laptop = await opened(service);
+  await laptop.write('Sell mugs');
+  phone.hear();
+  const text = 'cart.txt:2\nWritten without a connection\n\nSell cups and plates';
+  assert.equal(phone.unsent(), text);
+  await phone.ui['unsent-copy'].onclick();
+  assert.deepEqual([phone.calls.at(-1), phone.ui['unsent-copy'].textContent], ['copied ' + text, 'Copied']);
+  await phone.goOn();
+  assert.deepEqual([plain(phone.words()), phone.unsent()], [[[], 'Sell mugs', null], text], 'they stay after Continue here');
+  assert.equal(service.draft.comment, 'Sell mugs');
+});
+
+test('words that only this page has go to the service when nobody else wrote', async () => {
+  const service = draftService();
+  const phone = await opened(service);
+  service.isGone = true;
+  await phone.write('Sell cups');
+  service.isGone = false;
+  await opened(service);
+  phone.hear();
+  assert.equal(phone.unsent(), 'Sell cups');
+  await phone.goOn();
+  assert.deepEqual([phone.unsent(), phone.ui['review-comment'].value, service.draft.comment], ['', 'Sell cups', 'Sell cups']);
+});
+
+test('a half-typed question survives a pause', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  await pane.type('Why two cu', {scope: 'review'});
+  const browser = await opened(service);
+  pane.hear();
+  assert.equal(pane.unsent(), 'Question about Whole change\nWhy two cu');
+  await pane.goOn();
+  assert.deepEqual([pane.words()[2], pane.unsent()], ['Why two cu', '']);
+  browser.hear();
+  await browser.goOn();
+  await browser.type('Half a comm');
+  pane.hear();
+  await pane.goOn();
+  assert.deepEqual([pane.words()[2], pane.unsent()], ['Half a comm', 'Question about Whole change\nWhy two cu'], 'one box holds one text');
+});
+
+test('a reload keeps words that were on their way, also those that were shown to copy', async () => {
+  const service = draftService(), kept = new Map();
+  const page = await opened(service, kept);
+  await page.write('Sell cups');
+  service.isGone = true;
+  await page.write('Sell cups and plates');
+  service.isGone = false;
+  const again = await opened(service, kept);
+  assert.deepEqual([again.ui['review-comment'].value, service.draft.comment, again.unsent()], ['Sell cups and plates', 'Sell cups and plates', '']);
+
+  service.isGone = true;
+  await again.write('Sell plates');
+  service.isGone = false;
+  await (await opened(service)).write('Sell mugs');
+  const third = await opened(service, kept);
+  assert.deepEqual([third.ui['review-comment'].value, third.unsent()], ['Sell mugs', 'Sell plates']);
+  const fourth = await opened(service, kept);
+  assert.deepEqual([fourth.ui['review-comment'].value, fourth.unsent()], ['Sell mugs', 'Sell plates']);
+});
+
+test('a page whose first read failed is paused until it can read', async () => {
+  const service = draftService();
+  await (await opened(service)).comment('Earlier');
+  service.isGone = true;
+  const page = await opened(service);
+  assert.equal(page.notice(), 'Your earlier comments could not be read, so this page is paused.Continue here');
+  service.isGone = false;
+  await page.goOn();
+  assert.deepEqual([page.notice(), plain(page.words()[0])], ['', ['Earlier']]);
+});
+
+test('words that were not sent outlive the decision', async () => {
+  const service = draftService();
+  const page = await opened(service);
+  service.isGone = true;
+  await page.write('Sell cups');
+  service.isGone = false;
+  page.context.onDraftChange({key: 'senpai-draft /one/', newValue: 'decided'});
+  assert.deepEqual([page.ui['overlay-comments'].textContent, page.ui['overlay-copy'].hidden, page.ui['overlay-more'].textContent],
+    ['Sell cups', false, 'These words are not in the decision. Copy them to keep them.']);
+  const {calls, isShown, ui} = await decide('approve', {outcome: {state: 'recorded'}, unsent: ['Sell mugs']});
+  assert.deepEqual([calls, isShown, ui['overlay-comments'].textContent], [['/one/api/outcome'], true, 'Sell mugs'], 'the page does not leave');
+});
+
+test('short words are not taken for a part of other words', () => {
+  const {context} = draftPage(new Map());
+  const kept = {threads: [threadOf('Rename this', {target: {...lineTwo, path: 'till.txt'}})], comment: 'Do not merge', typed: null};
+  assert.deepEqual(plain(context.wordsNotIn(kept, {threads: [], comment: 'merge', typed: {text: 'Rename', target: lineTwo}})), ['cart.txt:2\nRename', 'merge']);
+});
+
+test('a second press on Continue here changes nothing', async () => {
+  const service = draftService();
+  const page = await opened(service);
+  await opened(service);
+  page.hear();
+  const {length} = page.posts;
+  page.context.activate();
+  await page.goOn();
+  assert.equal(page.posts.length, length + 1);
+});
+
+test('a page hears of a later one while it continues', async () => {
+  const service = draftService();
+  const page = await opened(service);
+  await opened(service);
+  page.hear();
+  const continues = page.context.activate();
+  await Promise.resolve();
+  await opened(service);
+  page.hear();
+  await continues;
+  assert.equal(page.notice(), PAUSED_NOTICE);
+});
+
+test('only a review that can be paused reads again on focus, and only once', async () => {
+  for (const keepsDraft of [true, false]) {
+    const {context} = talkPage();
+    let reads = 0;
+    Object.assign(context.boot, {keepsDraft});
+    Object.assign(context.document, {hidden: false});
+    context.fetch = async () => { reads += 1; throw new Error('gone'); };
+    context.setTimeout = run => setImmediate(run);
+    context.data = talkOf([], {can_answer: false});
+    vm.runInContext('talk.data = data; learnIfPaused()', context);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, keepsDraft ? 1 : 0);
+  }
+});
+
+test('a decision from before a pause never counts', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  const {post} = service;
+  let arrives;
+  service.post = (address, body) => address.includes('decision') ? new Promise((resolve, reject) => { arrives = () => post(address, body).then(resolve, reject); }) : post(address, body);
+  pane.context.approve();
+  await (await opened(service)).comment('Do not ship this');
+  pane.hear();
+  await pane.goOn();
+  assert.equal(pane.state.isDeciding, false, 'the person can decide again');
+  arrives();
+  await pane.settle();
+  assert.deepEqual([service.done, pane.notice(), pane.state.submitted], [undefined, '', false], 'its refusal does not pause the page of now');
+});
+
+test('words that were sent, and deleted elsewhere, do not return by themselves', async () => {
+  const service = draftService();
+  const pane = await opened(service);
+  service.losesAnswer = true;
+  await pane.comment('Rename this');
+  service.losesAnswer = false;
+  const browser = await opened(service);
+  browser.state.threads = [];
+  await browser.write('');
+  pane.hear();
+  await pane.goOn();
+  assert.deepEqual([plain(pane.words()[0]), pane.unsent(), plain(service.draft.threads)], [[], 'cart.txt:2\nRename this', []]);
+});
+
+test('an answer that was lost costs no words when nobody else wrote', async () => {
+  const service = draftService(), kept = new Map();
+  const pane = await opened(service, kept);
+  service.losesAnswer = true;
+  await pane.write('Sell cups');
+  service.losesAnswer = false;
+  service.isGone = true;
+  await pane.write('Sell mugs');
+  service.isGone = false;
+  const again = await opened(service, kept);
+  assert.deepEqual([again.ui['review-comment'].value, again.unsent(), service.draft.comment], ['Sell mugs', '', 'Sell mugs']);
+});
+
+test('the active page says that words are not saved, and tries again when it is used', async () => {
+  const service = draftService();
+  const page = await opened(service);
+  const said = () => page.ui.unsaved.hidden ? '' : page.ui.unsaved.textContent;
+  service.isGone = true;
+  await page.write('Sell cups');
+  assert.match(said(), /^Your last words are not saved yet\./);
+  assert.ok(page.state.submitted === false && vm.runInContext('Boolean(draft.problem)', page.context));
+  service.isGone = false;
+  await page.context.sendAfterLast();
+  assert.deepEqual([said(), service.draft.comment], ['', 'Sell cups']);
+  service.status = 413;
+  await page.write('x'.repeat(300000));
+  assert.match(said(), /too long to save/);
+  service.status = 0;
+  await page.write('Sell cups');
+  assert.equal(said(), '');
+  assert.match(pageSource, /beforeunload[^]{0,160}draft\.problem/);
+  assert.match(pageSource, /\["focus", "online"\]\) window\.addEventListener\(event, sendAfterLast\)/);
+});
+
+test('a decision waits for the text in the box', async () => {
+  for (const [press, words] of [['approve', ''], ['requestChanges', 'Split this']]) {
+    const page = await opened(draftService());
+    await page.write(words);
+    await page.type('This breaks the');
+    page.context[press]();
+    await page.settle();
+    assert.equal(page.posts.some(([address]) => address.includes('decision')), false, press);
+    assert.match(page.ui.message.textContent, /^Your comment is not added yet\./);
+    assert.ok(page.ui.composer.scrolled && page.ui['composer-text'].focused);
+    page.context.openComposer({scope: 'review'}, 'ask');
+    page.ui['composer-text'].value = 'Why two cu';
+    page.context[press]();
+    assert.match(page.ui.message.textContent, /^Your question is not asked yet\./);
+    page.context.hideComposer();
+    page.context[press]();
+    await page.settle();
+    assert.equal(page.posts.at(-1)[0], '/one/api/decision');
+  }
+  const page = await opened(draftService());
+  await page.type('This breaks the');
+  let asked;
+  page.context.openDialog = (_, body) => { asked = body; };
+  page.context.cancelReview();
+  assert.match(asked, /^1 comment will be lost/);
+});
+
+test('a question that is typed but not asked says that it is not saved', async () => {
+  const page = await opened(draftService());
+  const said = () => page.ui.unsaved.hidden ? '' : page.ui.unsaved.textContent;
+  page.context.openComposer({scope: 'review'}, 'ask');
+  assert.equal(said(), '');
+  page.ui['composer-text'].value = 'Why two cu';
+  page.context.showUnsavedNotice();
+  assert.equal(said(), 'Your question is not saved until you ask it.');
+  page.context.hideComposer();
+  assert.equal(said(), '');
+  await page.type('Half a comm');
+  page.context.showUnsavedNotice();
+  assert.equal(said(), '', 'a comment on a line is in the draft');
+  assert.match(pageSource, /el\("composer-text"\)\.addEventListener\("input", [^\n]*showUnsavedNotice\(\)/);
+});
+
+test('no decision before the review has loaded', async () => {
+  const page = await opened(draftService());
+  const areOff = () => ['approve', 'changes', 'cancel'].map(id => Boolean(page.ui[id].disabled));
+  page.state.data = null;
+  page.context.renderFooter();
+  assert.deepEqual(areOff(), [true, true, true]);
+  page.state.data = {};
+  page.context.renderFooter();
+  assert.deepEqual(areOff(), [false, false, false]);
+  for (const id of ['approve', 'changes', 'cancel']) assert.match(pageSource, new RegExp('<button id="' + id + '"[^>]* disabled>'));
+});
+
+test('a paused page whose review ended says so after Continue here', async () => {
+  const service = draftService();
+  const page = await opened(service);
+  await opened(service);
+  page.hear({...service.news(), can_answer: false});
+  service.status = 409;
+  page.context.askOutcome = async () => ({state: 'recorded'});
+  page.context.readReview = async () => ({ok: true, status: 200, json: async () => ({...service.news(), can_answer: false, ended: 'request-changes'})});
+  await page.goOn();
+  await page.settle();
+  assert.equal(page.notice(), '');
+  assert.match(page.ui['q-notice'].textContent, /^This review is over\. Changes were requested\./);
+});
+
+test('a preloaded page takes the review from nobody', async () => {
+  const service = draftService();
+  await opened(service);
+  const preload = draftPage(new Map(), {service});
+  let shown;
+  Object.assign(preload.context.document, {prerendering: true, addEventListener: (_, run) => { shown = run; }});
+  const loads = preload.context.activate();
+  await preload.settle();
+  assert.deepEqual(preload.posts, []);
+  shown();
+  await loads;
+  assert.equal(preload.posts.length, 1);
+});
+
+test('a decided review gets no draft back', async () => {
+  const kept = new Map(), service = draftService();
+  service.draft = {threads: [threadOf('Old')], comment: '', typed: null};
+  const {context, state, posts, pause} = draftPage(kept, {service});
+  const loads = context.activate();
+  state.submitted = true;
+  await loads;
+  assert.deepEqual([state.threads.length, kept.size], [0, 0]);
+  Object.assign(state, {submitted: false, paused: ''});
+  context.keepDraft();
+  state.submitted = true;
+  await pause();
+  assert.equal(posts.length, 1);
+});
+
+test('a page without the service sends no draft', async () => {
+  const {context, posts, write, notice} = draftPage(new Map());
+  await context.activate();
+  await write('Only here');
+  assert.deepEqual([posts, notice()], [[], '']);
+});
+
+test('a page sends when it is left', () => {
+  const closing = pageSource.slice(pageSource.indexOf('addEventListener("pagehide"'));
+  assert.ok(closing.indexOf('sendDraft();') < closing.indexOf('state.submitted = true;'));
+  assert.ok(pageSource.includes('"visibilitychange", sendAfterLast)'));
+});
+
 test('a damaged draft leaves an empty review', () => {
-  for (const text of ['{"threads": 3', '{"threads":3}', '{"comment":"x"}', '{"threads":[null],"comment":""}', '{"threads":[{"id":1}],"comment":""}', 'null']) {
+  for (const text of ['{"threads": 3', '{"threads":3}', '{"comment":"x"}', '{"threads":[null],"comment":""}', '{"threads":[{"id":"1"}],"comment":""}', '{"threads":[],"comment":"x","typed":{"text":"y"}}', 'null']) {
     const {context, state, ui} = draftPage(new Map([['senpai-draft /one/', text]]));
     context.restoreDraft();
     assert.equal(state.threads.length, 0, text);
     assert.equal(ui['review-comment'].value, '', text);
   }
-});
-
-test('a comment from another tab ends an open question and blocks the approval', () => {
-  const {context, state, calls} = draftPage(new Map());
-  const newValue = JSON.stringify({threads: [{id: 1, resolved: false, text: 'Fix this', target: {scope: 'line'}}], comment: ''});
-  state.dialog = [];
-  context.onDraftChange({key: 'senpai-draft /one/', newValue});
-  assert.equal(state.dialog, null);
-  assert.equal(state.threads.length, 1);
-  context.approveNow();
-  assert.deepEqual(calls, ['say', 'show', 'ask']);
-
-  const early = draftPage(new Map());
-  early.state.data = null;
-  early.context.onDraftChange({key: 'senpai-draft /one/', newValue});
-  assert.equal(early.state.threads.length, 1);
-  assert.deepEqual(early.calls, []);
 });
 
 test('a decision ends the review in the other tabs', () => {
@@ -935,12 +1386,12 @@ test('a decision ends the review in the other tabs', () => {
   assert.equal(kept.size, 0);
 });
 
-async function decide(decision, {hasMenu = true, post = {ok: true}, outcome = null, comments = [], clipboard = [], readyFor = null} = {}) {
+async function decide(decision, {hasMenu = true, post = {ok: true}, outcome = null, comments = [], clipboard = [], readyFor = null, unsent = []} = {}) {
   const node = () => ({textContent: '', hidden: true, value: ''});
   const ui = Object.fromEntries(['review-comment', 'overlay', 'overlay-title', 'overlay-more', 'overlay-comments', 'overlay-copy'].map(id => [id, node()]));
   const kept = new Map(), said = [], calls = [];
   const context = {el: id => ui[id], state: {threads: comments, submitted: false}, boot: {url: '/one/', decisionUrl: 'api/decision'}, PHONE: false, OUTCOME_MS: 1000, navigator: {clipboard: {writeText: async text => { if (!clipboard) throw new Error('blocked'); clipboard.push(text); }}}, getSelection: () => ({selectAllChildren: node => calls.push(node)}), AbortSignal,
-    rail: hasMenu, dropDraft() {}, say: text => said.push(text), postAction: async () => post,
+    rail: hasMenu, draft: {turn: 1, problem: ''}, dropDraft() {}, say: text => said.push(text), postAction: async () => post,
     sessionStorage: {setItem: (key, value) => kept.set(key, value)}, window: {close: () => calls.push('close')}, location: {replace: to => calls.push(to)},
     fetch: async url => {
       calls.push(url);
@@ -950,8 +1401,9 @@ async function decide(decision, {hasMenu = true, post = {ok: true}, outcome = nu
     }};
   vm.createContext(context);
   context.questionsAsComments = () => [];
+  context.unsentWords = () => unsent;
   const words = pageSource.slice(pageSource.indexOf('const DECISION_WORDS = {'), pageSource.indexOf('async function followDecision'));
-  vm.runInContext(words + readingFunctions() + '\n' + ['showOverlay', 'leave', 'keepComments', 'threadLocation'].map(pageFunction).concat(['askOutcome', 'followDecision', 'sendDecision'].map(name => 'async ' + pageFunction(name))).join('\n'), context);
+  vm.runInContext(words + readingFunctions() + '\n' + ['showOverlay', 'leave', 'keepComments', 'offerUnsent', 'offerCopy', 'isClosed', 'threadLocation'].map(pageFunction).concat(['askOutcome', 'followDecision', 'sendChange', 'sendDecision'].map(name => 'async ' + pageFunction(name))).join('\n'), context);
   await context.sendDecision(decision);
   return {title: ui['overlay-title'].textContent, more: ui['overlay-more'].textContent, isShown: !ui.overlay.hidden, toast: kept.get('senpai-said'), calls, said, ui};
 }
@@ -1043,7 +1495,7 @@ test('only old and damaged drafts are removed', () => {
 });
 
 test('the comments are there before the review can load or be approved', () => {
-  assert.ok(pageSource.lastIndexOf('restoreDraft();') < pageSource.indexOf('loadReview().then('));
+  assert.ok(pageSource.lastIndexOf('restoreDraft();') < pageSource.indexOf('Promise.all([loadReview(), activate()])'));
 });
 
 test('the diff keeps the mode of a file that is not a plain one', () => {
@@ -1204,7 +1656,7 @@ test('a decision without an answer is maybe sent', async () => {
   const said = [];
   const context = vm.createContext({state: {threads: []}, boot: {url: '/review/', decisionUrl: 'api/doc-decision'},
     el: () => ({value: ''}), say: text => said.push(text), postAction: async () => { throw new Error('lost'); }});
-  vm.runInContext(pageOf('review-page.html').match(/async function sendDecision\(decision\) \{[\s\S]*?\n\}/)[0], context);
+  vm.runInContext('const draft = {turn: 1};' + pageFunction('isClosed') + '\nasync ' + pageFunction('sendChange') + '\nasync ' + pageFunction('sendDecision'), context);
   assert.equal(await context.sendDecision('approve'), false);
   assert.match(said[0], /maybe sent.*For you/);
 });
@@ -1902,7 +2354,7 @@ test('an item that opened by itself takes no press at first', () => {
 
 test('a review reports itself only while its rail has room', async () => {
   const page = pageOf('review-page.html');
-  const code = page.slice(page.indexOf('const RAIL_SECONDS = '), page.indexOf('el("approve").addEventListener("click", approve);'));
+  const code = page.slice(page.indexOf('const RAIL_SECONDS = '), page.indexOf('el("approve").addEventListener("click", '));
   const run = hasRoom => {
     const asked = [], on = {};
     const listen = target => ({addEventListener: (name, act) => { on[target + ' ' + name] = act; }});
@@ -3184,15 +3636,16 @@ function talkPage(setup = page([line('context', 1, 1), line('add', null, 2), lin
   const replies = [];
   const body = context.document.body;
   body.append(ui.composer);
-  Object.assign(state, {data: state.data || {}, nextThreadId: 1});
-  Object.assign(context, {crypto, AbortController, setTimeout: () => 0, PHONE: false, keepDraft() {}, renderFooter() {}, askOutcome: async () => ({state: 'unknown'}), reviewText: () => ui['review-comment'].value || ''});
+  Object.assign(state, {data: state.data || {}});
+  Object.assign(context, {crypto, newId: () => crypto.randomUUID(), AbortController, setTimeout: () => 0, PHONE: false, keepDraft() {}, renderFooter() {}, askOutcome: async () => ({state: 'unknown'}), reviewText: () => ui['review-comment'].value || ''});
   Object.assign(context.boot, {url: '/review/'});
   context.document.createElementNS = (_, tag) => new Element(tag);
   Object.assign(context.document, {activeElement: body, hidden: false, addEventListener() {}});
   context.refreshThreads = () => context.markThreadedRows();
   context.hideComposer = () => { state.pendingTarget = null; ui.composer.hidden = true; };
   context.postAction = async (url, sent) => {
-    posts.push([url, JSON.parse(sent)]);
+    assert.ok(url.endsWith('?turn=1'), url);
+    posts.push([url.slice(0, -'?turn=1'.length), JSON.parse(sent)]);
     const reply = await replies.shift();
     if (reply instanceof Error) throw reply;
     return {ok: reply.status === 200, status: reply.status, json: async () => reply.body || {}};
@@ -3312,7 +3765,7 @@ test('a question becomes a comment only when the agent has not answered it', asy
   replies.push(new Error('lost'));
   press(cards()[0], 'Make it a comment');
   await settle();
-  assert.deepEqual(plain(state.threads), [{id: 1, resolved: false, text: 'Question 1', target: shopLine(2)}]);
+  assert.deepEqual(plain(state.threads), [{id: state.threads[0].id, resolved: false, text: 'Question 1', target: shopLine(2)}]);
   assert.match(said(), /maybe has your question too/);
   assert.deepEqual(posts.map(([url, sent]) => [url, sent.number]), [['/review/api/take-back', 1], ['/review/api/take-back', 1]]);
 });
@@ -3342,7 +3795,7 @@ test('a second press while a decision is on its way sends nothing', async () => 
   let answer;
   const context = vm.createContext({state: {threads: []}, boot: {url: '/review/', decisionUrl: 'api/doc-decision'}, DECISION_WORDS: {}, questionsAsComments: () => [],
     el: () => ({value: ''}), say: text => said.push(text), dropDraft() {}, followDecision: async () => {}, postAction: (_, body) => { sent.push(JSON.parse(body).decision); return new Promise(go => { answer = go; }); }});
-  vm.runInContext(pageOf('review-page.html').match(/async function sendDecision\(decision\) \{[\s\S]*?\n\}/)[0], context);
+  vm.runInContext('const draft = {turn: 1};' + pageFunction('isClosed') + '\nasync ' + pageFunction('sendChange') + '\nasync ' + pageFunction('sendDecision'), context);
   const refused = context.sendDecision('approve');
   assert.equal(await context.sendDecision('request-changes'), false);
   answer({ok: false, status: 400, json: async () => ({error: 'Too long.'})});
@@ -3363,7 +3816,7 @@ test('a proposed change waits for the person, and becomes a comment at its place
   assert.equal(state.threads.length, 0);
   take(talkOf([{...answered, change: 'Let go later.'}]));
   press(cards()[0], 'Add to my comments');
-  assert.deepEqual(plain(state.threads), [{id: 1, resolved: false, text: 'Let go later.', target: shopLine(2)}]);
+  assert.deepEqual(plain(state.threads), [{id: state.threads[0].id, resolved: false, text: 'Let go later.', target: shopLine(2)}]);
   assert.match(cards()[0].textContent, /In your comments\./);
   state.threads = [];
   take(talkOf([{...answered, change: 'Let go later.'}]));
@@ -3436,14 +3889,14 @@ function decisionPage() {
   const setup = talkPage();
   const {context, ui, state} = setup;
   const sent = [];
-  ['counts', 'chip-comments', 'discard', 'banner', 'banner-text', 'changes', 'approve', 'cancel', 'q-notice', 'dialog-title', 'dialog-body', 'dialog-acts', 'backdrop'].forEach(id => { ui[id] = new Element(); });
+  ['counts', 'chip-comments', 'unsaved', 'discard', 'banner', 'banner-text', 'changes', 'approve', 'cancel', 'q-notice', 'dialog-title', 'dialog-body', 'dialog-acts', 'backdrop'].forEach(id => { ui[id] = new Element(); });
   const places = {header: new Element('header'), footer: new Element('footer')};
   context.document.body.append(places.header, places.footer);
   const find = context.document.querySelector;
   context.document.querySelector = selector => places[selector] || find(selector);
   Object.assign(state, {submitted: false, dialog: null});
   context.sendDecision = decision => sent.push([decision, plain(vm.runInContext('questionsAsComments()', context))]);
-  vm.runInContext(['unresolvedThreads', 'resolvedThreads', 'renderFooter', 'approve', 'approveWithComments', 'approveNow', 'confirmApprove', 'requestChanges', 'openDialog', 'closeDialog'].map(pageFunction).join('\n'), context);
+  vm.runInContext(['unresolvedThreads', 'resolvedThreads', 'renderFooter', 'hasTextInBox', 'approve', 'approveWithComments', 'approveNow', 'confirmApprove', 'requestChanges', 'cancelReview', 'openDialog', 'closeDialog'].map(pageFunction).join('\n'), context);
   const choose = name => ui['dialog-acts'].children.find(button => button.textContent === name).listeners.click();
   return {...setup, sent, choose, dialog: () => state.dialog && ui['dialog-title'].textContent + ' ' + ui['dialog-body'].textContent};
 }
@@ -3588,7 +4041,7 @@ test('the same change for two lines is accepted for one line at a time', () => {
 
 test('typed words count also in a folded card and in another view', () => {
   const {context, take, cards} = talkPage();
-  const isTyped = () => Boolean(vm.runInContext('hasTypedQuestion()', context));
+  const isTyped = () => vm.runInContext('typedBoxes()', context).length > 0;
   take(talkOf([asked(1, 'answered')]));
   assert.equal(isTyped(), false);
   const field = cards()[0].querySelector('textarea');
@@ -3599,6 +4052,37 @@ test('typed words count also in a folded card and in another view', () => {
   assert.equal(isTyped(), true);
   take(talkOf([]));
   assert.equal(isTyped(), false, 'a question that is gone holds nobody back');
+});
+
+test('a decision waits for a question that is typed under an answer', () => {
+  const {context, take, sent, dialog, said, choose, ui, cards} = decisionPage();
+  take(talkOf([asked(1, 'answered')]));
+  const field = cards()[0].querySelector('textarea');
+  field.value = 'And five';
+  field.listeners.input();
+  assert.deepEqual([ui.unsaved.hidden, ui.unsaved.textContent], [false, 'Your question is not saved until you ask it.']);
+  for (const press of ['approve', 'requestChanges']) {
+    cards()[0].querySelectorAll('button')[0].listeners.click();
+    assert.equal(cards()[0].querySelector('textarea'), null, 'the card is folded');
+    Object.assign(field, {focused: false, scrolled: false});
+    context[press]();
+    assert.deepEqual([sent.length, dialog()], [0, null], press);
+    assert.equal(said(), 'Your question is not asked yet. Ask it or delete it, then decide.');
+    assert.equal(cards()[0].querySelector('textarea'), field);
+    assert.ok(field.focused && field.scrolled);
+  }
+  context.cancelReview();
+  assert.match(dialog(), /1 question will be lost, and nothing is approved/);
+  choose('Back');
+  ui['review-comment'].value = 'Split this';
+  context.cancelReview();
+  assert.match(dialog(), /1 comment and 1 question will be lost/);
+  choose('Back');
+  field.value = '';
+  field.listeners.input();
+  assert.ok(ui.unsaved.hidden);
+  context.requestChanges();
+  assert.equal(sent.length, 1);
 });
 
 test('an answer ends the dialog of a request too', () => {

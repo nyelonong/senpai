@@ -72,6 +72,12 @@ pub const TESTS: &[(&str, fn())] = &[
         "service_from_another_build_with_pending_items_is_kept",
         service_from_another_build_with_pending_items_is_kept,
     ),
+    ("an_unsent_draft_waits_for_the_next_page_of_the_review", an_unsent_draft_waits_for_the_next_page_of_the_review),
+    ("a_malformed_draft_changes_nothing", a_malformed_draft_changes_nothing),
+    ("an_overtaken_draft_replaces_no_newer_one", an_overtaken_draft_replaces_no_newer_one),
+    ("only_the_page_that_was_opened_last_changes_the_review", only_the_page_that_was_opened_last_changes_the_review),
+    ("a_draft_never_changes_the_review_and_ends_with_it", a_draft_never_changes_the_review_and_ends_with_it),
+    ("a_one_off_page_keeps_no_draft", a_one_off_page_keeps_no_draft),
     ("inbox_page_is_served", inbox_page_is_served),
     ("question_answered_with_an_option", question_answered_with_an_option),
     ("question_answered_in_free_text", question_answered_in_free_text),
@@ -97,6 +103,8 @@ pub const TESTS: &[(&str, fn())] = &[
         a_page_pane_that_closes_right_away_leaves_the_review_waiting,
     ),
     ("rex_without_terminal_browser_uses_the_browser", rex_without_terminal_browser_uses_the_browser),
+    ("a_question_opens_its_own_link_in_the_browser", a_question_opens_its_own_link_in_the_browser),
+    ("a_failed_pane_opens_the_question_or_the_inbox_in_the_browser", a_failed_pane_opens_the_question_or_the_inbox_in_the_browser),
     ("killed_client_closes_the_rex_page_pane", killed_client_closes_the_rex_page_pane),
     ("timed_out_review_closes_its_page_pane", timed_out_review_closes_its_page_pane),
     ("interrupted_question_closes_its_tern_page", interrupted_question_closes_its_tern_page),
@@ -651,6 +659,153 @@ fn closing_the_page_keeps_the_review_waiting() {
     sleep(6.0);
     assert!(process.running());
     assert_eq!(case.items(&case.inbox_url()).len(), 1);
+}
+
+fn draft(root: &Path, line: i64, text: &str) -> Value {
+    let target = json!({"scope": "line", "repository": root.canonicalize().unwrap(), "path": "notes.txt", "side": "new", "start_line": line, "end_line": line});
+    let thread = json!({"id": "one", "resolved": false, "text": text, "target": target});
+    json!({"threads": [thread], "comment": "Almost there", "typed": {"text": "Half a sent", "target": target}})
+}
+
+fn activate(url: &str) -> Value {
+    let made = post(&format!("{url}api/activate"), &json!({}));
+    assert_eq!(made.status, 200, "{}", made.text());
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    made.json()
+}
+
+fn an_unsent_draft_waits_for_the_next_page_of_the_review() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    assert_eq!(activate(&url), json!({"turn": 1, "stamp": null, "draft": null}));
+    let written = draft(&root, 2, "Rename </script> this");
+    assert_eq!(post_status(&format!("{url}api/draft?turn=1&number=1"), &written), 204);
+    assert_eq!(post_status(&format!("{url}api/closing?page=1"), &json!({})), 204);
+    assert!(!get(&url).text().contains("Rename"), "the draft is data, never a part of the page");
+    assert_eq!(activate(&url), json!({"turn": 2, "stamp": [1, 1], "draft": written}));
+    let (_other, other_url) = case.review(&case.repo("two"));
+    assert_eq!(activate(&other_url)["draft"], json!(null), "each review has its own draft");
+    assert!(process.running());
+}
+
+fn an_overtaken_draft_replaces_no_newer_one() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (_process, url) = case.review(&root);
+    activate(&url);
+    let send = |turn: u64, number: u64, text: &str| post_status(&format!("{url}api/draft?turn={turn}&number={number}"), &draft(&root, 2, text));
+    assert_eq!([send(1, 2, "Newest"), send(1, 1, "Overtaken"), send(1, 2, "Twice")], [204, 409, 409]);
+    assert_eq!(activate(&url), json!({"turn": 2, "stamp": [1, 2], "draft": draft(&root, 2, "Newest")}));
+    assert_eq!(send(1, 3, "From the turn before"), 423);
+    assert_eq!(send(2, 1, "A new turn starts again at one"), 204);
+}
+
+fn a_malformed_draft_changes_nothing() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (_process, url) = case.review(&root);
+    let address = format!("{url}api/draft?turn=1&number=2");
+    let kept = draft(&root, 2, "Rename this");
+    activate(&url);
+    assert_eq!(post_status(&address.replace("=2", "=1"), &kept), 204);
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut value = draft(&root, 2, "Something else");
+        change(&mut value);
+        value
+    };
+    for wrong in [
+        json!(null),
+        json!([]),
+        changed(&|d| d["comment"] = json!(3)),
+        changed(&|d| d["threads"] = json!("none")),
+        changed(&|d| d["threads"][0]["id"] = json!(1)),
+        changed(&|d| d["threads"][0]["resolved"] = json!("no")),
+        changed(&|d| d["threads"][0]["target"]["path"] = json!("other.txt")),
+        changed(&|d| d["threads"][0]["target"]["end_line"] = json!(99)),
+        changed(&|d| d["typed"]["target"]["end_line"] = json!(99)),
+        changed(&|d| d["typed"] = json!("Half")),
+    ] {
+        assert_eq!(post_status(&address, &wrong), 400, "{wrong}");
+    }
+    assert_eq!(post_bytes(&address, b"{\"threads\": [").status, 400);
+    assert_eq!(post_status(&address, &changed(&|d| d["comment"] = json!("x".repeat(300_000)))), 413);
+    assert_eq!(post_status(&address.replace("/api/", "x/api/"), &changed(&|_| ())), 404, "only the address of the review takes a draft");
+    for unnumbered in ["", "&number=", "&number=-1", "&number=two"] {
+        assert_eq!(post_status(&format!("{url}api/draft?turn=1{unnumbered}"), &changed(&|_| ())), 400, "{unnumbered}");
+    }
+    assert_eq!(activate(&url)["draft"], kept);
+}
+
+fn only_the_page_that_was_opened_last_changes_the_review() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    let to = |action: &str, turn: &str| format!("{url}api/{action}?turn={turn}&number=9");
+    let (first, second) = (draft(&root, 2, "Of the first page"), draft(&root, 2, "Of the second page"));
+    activate(&url);
+    assert_eq!(post_status(&to("draft", "1"), &first), 204);
+    assert_eq!(activate(&url)["draft"], first);
+    let feedback = json!({"decision": "request-changes", "annotations": [{"text": "Split this", "target": {"scope": "review"}}]});
+    let cancel = json!({"decision": "cancelled", "annotations": []});
+    let ask = json!({"id": "a", "text": "Why?", "about": {"scope": "review"}});
+    for turn in ["1", "", "0", "3", "two"] {
+        assert_eq!(post_status(&to("draft", turn), &second), 423, "{turn}");
+        for decision in [&approve(), &feedback, &cancel] {
+            assert_eq!(post_status(&to("decision", turn), decision), 423, "{turn} {decision}");
+        }
+        assert_eq!(post_status(&to("ask", turn), &ask), 423);
+        assert_eq!(post_status(&to("take-back", turn), &json!({"number": 1})), 423);
+    }
+    assert_eq!(post_status(&format!("{url}api/decision"), &approve()), 423, "a caller without a turn is not the active page");
+    sleep(0.4);
+    assert!(process.running(), "a paused page decides nothing");
+    assert_eq!(case.verify(&root), EXIT_NOT_APPROVED);
+    assert_eq!(get(&format!("{url}api/questions")).json()["turn"], 2);
+
+    get(&url);
+    assert_eq!(post_status(&to("draft", "2"), &second), 204, "a preload takes the review from nobody");
+    assert_eq!(activate(&url)["draft"], second);
+    assert_eq!(post_status(&to("decision", "1"), &approve()), 423, "a decision from before the pause never counts, also when its page continues");
+    assert_eq!(post_status(&to("draft", "2"), &second), 423);
+    assert_eq!(post_status(&to("decision", "3"), &approve()), 204);
+    assert_eq!(process.finish().0, EXIT_OK);
+}
+
+fn a_draft_never_changes_the_review_and_ends_with_it() {
+    let case = Case::new();
+    let root = case.repo("one");
+    let (mut process, url) = case.review(&root);
+    activate(&url);
+    let address = format!("{url}api/draft?turn=1&number=1");
+    let mut sly = draft(&root, 2, "A secret remark");
+    sly["decision"] = json!("approve");
+    let before = get(&format!("{url}api/review")).body;
+    assert_eq!(post_status(&address, &sly), 204);
+    assert_eq!(get(&format!("{url}api/review")).body, before);
+    sleep(0.4);
+    assert!(process.running(), "a draft decides nothing");
+    assert_eq!(case.verify(&root), EXIT_NOT_APPROVED);
+    let files = run(Command::new("grep").args(["-rl", "A secret remark"]).arg(case.temp()));
+    assert_eq!(files.stdout, "", "a draft is only in memory");
+
+    assert_eq!(post_status(&format!("{url}api/decision?turn=1"), &approve()), 204);
+    let (code, result, err) = process.finish();
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert_eq!(result.unwrap()["annotations"], json!([]));
+    let after = post(&format!("{url}api/activate"), &json!({}));
+    assert!(after.status >= 400 && !after.text().contains("A secret remark"), "{}", after.text());
+    assert!(post_status(&address, &sly) >= 400, "a decided review takes no draft");
+}
+
+fn a_one_off_page_keeps_no_draft() {
+    let mut case = Case::new();
+    case.set(INBOX_ENV, "0");
+    let root = case.repo("one");
+    let (_process, url) = case.review(&root);
+    assert!(get(&url).text().contains("\"keepsDraft\":false"));
+    assert_eq!(post_status(&format!("{url}api/activate"), &json!({})), 404);
+    assert_eq!(post_status(&format!("{url}api/draft?turn=1&number=1"), &draft(&root, 2, "Rename this")), 404);
 }
 
 fn invalid_decision_is_rejected_and_the_review_keeps_waiting() {
@@ -1411,11 +1566,11 @@ fn question_opens_in_rex_and_surface_none_does_not() {
     let mut case = Case::new();
     let record = case.fake_rex(0, true);
     case.fake_terminal_browser();
-    let (mut process, inbox, _) = case.ask(&["--question", "Ready?"]);
+    let (mut process, inbox, item) = case.ask(&["--question", "Ready?"]);
     let splits = || fakes::rex_calls(&record).into_iter().filter(|call| call[0] == "split").collect::<Vec<_>>();
     let shown = wait_for(10.0, "the rex split", || splits().pop());
     let (_, port_and_path) = inbox.split_once("127.0.0.1").unwrap();
-    assert!(shown.last().unwrap().ends_with(&format!(".localhost{port_and_path}")), "{shown:?}");
+    assert!(shown.last().unwrap().ends_with(&format!(".localhost{port_and_path}#/item/{}", item["id"])), "{shown:?}");
     process.kill();
     process.communicate();
     case.set(SURFACE_ENV, "none");
@@ -1493,7 +1648,7 @@ fn question_shows_the_inbox_in_tern() {
     let record = case.fake_tern("ok");
     let (mut process, inbox, item) = case.ask(&["--question", "Ready?"]);
     let ops = wait_for(10.0, "the tern page", || Some(fakes::tern_ops(&record)).filter(|o| !o.is_empty()));
-    assert_eq!(ops[0]["url"], json!(inbox));
+    assert_eq!(ops[0]["url"], json!(format!("{inbox}#/item/{}", item["id"])));
     assert_eq!(post_status(&format!("{inbox}api/answer"), &json!({"id": item["id"], "text": "yes"})), 204);
     assert_eq!(process.finish().0, EXIT_OK);
     assert_eq!(fakes::tern_ops(&record).last(), Some(&json!({"op": "close", "block": 42})));
@@ -1557,6 +1712,42 @@ fn rex_without_terminal_browser_uses_the_browser() {
     assert_eq!(code, EXIT_OK, "{err}");
     assert!(!err.contains("Rex"), "{err}");
     assert_eq!(fakes::rex_calls(&record), Vec::<Vec<String>>::new());
+}
+
+fn a_question_opens_its_own_link_in_the_browser() {
+    let mut case = Case::new();
+    let opened = case.temp().join("opened");
+    for opener in ["open", "xdg-open"] {
+        script(&case.bin_dir().join(opener), &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", opened.display()));
+    }
+    case.prepend_path(&case.bin_dir());
+    case.set(NO_BROWSER_ENV, "0");
+    let _process = case.start(&["ask", "--question", "Ready?"], None);
+    let opened = wait_for_line(&opened, 10.0);
+    let inbox = case.inbox_url();
+    assert_eq!(opened, format!("{inbox}#/item/{}", case.items(&inbox)[0]["id"]));
+}
+
+fn a_failed_pane_opens_the_question_or_the_inbox_in_the_browser() {
+    let mut case = Case::new();
+    case.fake_tern("error");
+    let opened = case.temp().join("opened");
+    for opener in ["open", "xdg-open"] {
+        script(&case.bin_dir().join(opener), &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" > '{}'\n", opened.display()));
+    }
+    case.set(NO_BROWSER_ENV, "0");
+    let mut question = case.start(&["ask", "--question", "Ready?"], None);
+    let page = wait_for_line(&opened, 10.0);
+    case.set(NO_BROWSER_ENV, "1");
+    let inbox = case.inbox_url();
+    assert_eq!(page, format!("{inbox}#/item/{}", case.items(&inbox)[0]["id"]));
+    question.kill();
+    question.communicate();
+    std::fs::remove_file(&opened).unwrap();
+    case.set(NO_BROWSER_ENV, "0");
+    let (mut review, _) = case.review(&case.repo("one"));
+    assert_eq!(wait_for_line(&opened, 10.0), inbox);
+    review.kill();
 }
 
 fn killed_client_closes_the_rex_page_pane() {

@@ -60,10 +60,15 @@ function takeQuestions(data) {
   const fresh = talk.data ? data.questions.filter((question) => !isUnanswered(question) && (!before.has(question.number) || isUnanswered(before.get(question.number)))) : [];
   Object.assign(talk, {data, at: Date.now(), isLost: false, threads: questionThreads(data.questions)});
   for (const {number, follows} of fresh) ownOf(follows ?? number).isNew = true;
+  pauseIfElsewhere(data);
   if (state.dialog && (fresh.length || isApprovalOff())) closeDialog();
   showQuestions();
   if (fresh.length) announceAnswer(fresh.at(-1));
   else if (data.ended && !state.isUnsure) say("");
+}
+
+function pauseIfElsewhere({turn}) {
+  if (turn > draft.turn && !state.paused) pausePage(PAUSED);
 }
 
 function announceAnswer({number, follows, text}) {
@@ -78,7 +83,7 @@ function untilShown() {
 
 // A browser opens only a few connections to one address, so a page that nobody
 // looks at holds none.
-async function followQuestions() {
+async function followQuestions(isOnce) {
   for (let failures = 0; ;) {
     await untilShown();
     if (state.submitted) return;
@@ -94,6 +99,7 @@ async function followQuestions() {
       if (data.ended) return learnOutcome();
       if (!data.can_answer) return;
     } catch {
+      if (isOnce) return;
       if (talk.request.signal.aborted) continue;
       failures += 1;
       if (failures > 1 && talk.data && !talk.isLost) { talk.isLost = true; showQuestions(); }
@@ -114,7 +120,8 @@ async function learnOutcome() {
 async function postQuestion(address, body) {
   let problem = "";
   try {
-    const response = await postAction(boot.url + "api/" + address, JSON.stringify(body), {credentials: "omit"});
+    const response = await sendChange("api/" + address, JSON.stringify(body));
+    if (response.status === 423) return false;
     if (!response.ok) {
       const {error} = await response.json().catch(() => ({}));
       talk.unsure = null;
@@ -178,16 +185,18 @@ async function makeItAComment(thread) {
 
 function addComment(about, text) {
   if (about.scope === "line") {
-    state.threads.push({id: state.nextThreadId++, resolved: false, text, target: about});
+    state.threads.push({id: newId(), resolved: false, text, target: about});
     refreshThreads();
     return;
   }
   const field = el("review-comment");
   field.value = [field.value.trim(), noteOf(about, text)].filter(Boolean).join("\n");
-  field.rows = Math.min(4, field.value.split("\n").length);
+  showAllLines(field);
   keepDraft();
   showQuestions();
 }
+
+function showAllLines(field) { field.rows = Math.min(4, field.value.split("\n").length); }
 
 const noteOf = (about, text) => (about.scope === "review" ? "" : placeOf(about) + ": ") + text;
 
@@ -321,6 +330,7 @@ function followUp(thread, own) {
     if (!text || !await sendQuestion({follows: thread.number, text})) return;
     field.value = "";
     showWay();
+    showUnsavedNotice();
   }, "Ask");
   const comment = clickable("tiny", () => writeComment(thread.about), "Write a comment");
   const showWay = () => {
@@ -328,7 +338,7 @@ function followUp(thread, own) {
     send.hidden = !isTyping || !canAsk();
     comment.hidden = isTyping;
   };
-  field.addEventListener("input", showWay);
+  field.addEventListener("input", () => { showWay(); showUnsavedNotice(); });
   field.addEventListener("focus", () => { if (own.isNew) { own.isNew = false; showQuestions(); } });
   showWay();
   return {row: make("div", "q-more", field, send, comment), field, send, showWay};
@@ -550,7 +560,21 @@ const isNarrow = () => matchMedia("(max-width:760px)").matches;
 
 const openQuestions = () => talk.data ? talk.data.questions.filter(isUnanswered) : [];
 const isApprovalOff = () => Boolean(talk.data && (talk.data.changed || talk.data.ended));
-const hasTypedQuestion = () => talk.threads.some(({number}) => ownOf(number).more?.field.value.trim());
+
+function typedBoxes() {
+  const target = state.pendingTarget;
+  const composer = target ? [{about: target, field: el("composer-text"), isQuestion: target.scope !== "line"}] : [];
+  const more = talk.threads.map((thread) => ({thread, about: thread.about, field: ownOf(thread.number).more?.field, isQuestion: true}));
+  return [...composer, ...more].filter(({field}) => field?.value.trim());
+}
+
+const questionWords = (boxes) => boxes.filter(({isQuestion}) => isQuestion).map(({about, field}) => "Question about " + placeOf(about) + "\n" + field.value.trim());
+
+function showUnsavedNotice() {
+  const text = [draft.problem, typedBoxes().some(({isQuestion}) => isQuestion) ? "Your question is not saved until you ask it." : ""].filter(Boolean).join(" ");
+  if (el("unsaved").textContent !== text) el("unsaved").textContent = text;
+  el("unsaved").hidden = !text || Boolean(state.paused || talk.data?.ended);
+}
 
 function askToWait(approveAnyway) {
   const open = openQuestions().length;
@@ -598,24 +622,27 @@ function endWords(ended, outcome) {
 }
 
 function renderQuestionLimits() {
-  if (!talk.data) return;
-  const {changed, ended} = talk.data;
+  const {changed, ended} = talk.data || {};
+  const paused = ended ? "" : state.paused;
+  document.body.classList.toggle("paused", Boolean(paused));
   const open = openQuestions().length;
   if (open && !ended) el("counts").textContent = [el("counts").textContent, countOf(open, "question") + " waiting"].filter(Boolean).join(", ");
+  showUnsavedNotice();
   if (ended) for (const id of ["changes", "cancel", "review-comment"]) el(id).disabled = true;
   if (isApprovalOff()) {
     el("approve").disabled = true;
     el("banner").hidden = true;
   }
   const notice = el("q-notice");
-  notice.hidden = !isApprovalOff();
-  const drawn = JSON.stringify([changed, ended, talk.outcome, isNarrow()]);
+  notice.hidden = !isApprovalOff() && !paused;
+  const drawn = JSON.stringify([changed, ended, talk.outcome, isNarrow(), paused]);
   if (talk.noticeDrawn === drawn) return;
   talk.noticeDrawn = drawn;
-  if (isNarrow()) document.querySelector("footer").prepend(notice);
+  if (paused || isNarrow()) document.querySelector("footer").prepend(notice);
   else document.querySelector("header").after(notice);
   const [what, shown] = boot.mode === "document" ? ["document", "text"] : ["code", "code"];
   if (ended) notice.replaceChildren(make("span", "", endWords(ended, talk.outcome) + " You can still read everything here."), clickable("", copyTalk, "Copy my comments and questions"));
+  else if (paused) notice.replaceChildren(make("span", "", paused), clickable("primary", activate, "Continue here"));
   else if (changed) notice.replaceChildren(make("span", "", "The " + what + " changed after you opened this review. This page shows the old " + shown + ", so you cannot approve it."),
     clickable("", () => askForNewReview("The " + what + " changed during the review. Open a new review for the " + shown + " as it is now."), "Ask for a new review"));
 }
@@ -645,6 +672,7 @@ function openComposer(target, only) {
   el("composer").hidden = false;
   talk.only = only;
   showComposerWays();
+  showUnsavedNotice();
   placeQuestions();
   el("composer-text").focus({preventScroll: true});
   el("composer").scrollIntoView({block: isNarrow() ? "center" : "nearest"});
@@ -670,13 +698,20 @@ async function askFromComposer() {
   paintSelection();
 }
 
+function learnIfPaused() {
+  if (boot.keepsDraft && !document.hidden && talk.data && !talk.data.can_answer && !talk.data.ended) followQuestions(true);
+}
+
 function startQuestions() {
   talk.composer = el("composer");
   el("composer-ask").addEventListener("click", askFromComposer);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) talk.request?.abort();
     showQuestions();
+    learnIfPaused();
   });
+  // Two windows can both be visible.
+  window.addEventListener("focus", learnIfPaused);
   followQuestions();
 }
 

@@ -32,6 +32,7 @@ use crate::snapshot::{self, split_patch_lines, EntryKind, Range, ReadFile, Repos
 
 pub const PRODUCER: &str = "html_review.py";
 const HOST: &str = "127.0.0.1";
+const PAUSED: Refusal = (423, "You opened this review in another place, so this page is paused.");
 pub(crate) const NOT_WAITING: &str =
     "This review is no longer waiting, so this decision does not count. It was decided already, or the command that asked for it ended.";
 const NO_BROWSER_ENV: &str = "HTML_REVIEW_NO_BROWSER";
@@ -42,6 +43,7 @@ const LIFETIME_SECONDS: f64 = 3600.0;
 const IDLE_SECONDS: f64 = 3600.0;
 const CLOSE_GRACE_SECONDS: f64 = 5.0;
 const MAX_BODY_BYTES: usize = 8 << 20;
+pub(crate) const MAX_DRAFT_BYTES: usize = 256 << 10;
 const MAX_RENDERED_LINES_PER_FILE: usize = 1500;
 const MAX_HIGHLIGHT_BYTES: u64 = 400_000;
 
@@ -826,7 +828,7 @@ pub(crate) struct Prepared {
     pub(crate) screenshots: Option<Screenshots>,
 }
 
-fn boot(token: &str, mode: &str, page: u64) -> Value {
+fn boot(token: &str, mode: &str, page: u64, keeps_draft: bool) -> Value {
     let diff = mode == "diff";
     let boot = Object::new()
         .with("url", format!("/{token}/"))
@@ -834,7 +836,8 @@ fn boot(token: &str, mode: &str, page: u64) -> Value {
         .with("maxLines", MAX_RENDERED_LINES_PER_FILE)
         .with("mode", mode)
         .with("reviewUrl", if diff { "api/review" } else { "api/doc" })
-        .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" });
+        .with("decisionUrl", if diff { "api/decision" } else { "api/doc-decision" })
+        .with("keepsDraft", keeps_draft);
     Value::Object(boot)
 }
 
@@ -848,10 +851,33 @@ fn render_page(boot: &Value, nonce: &str, menu: Option<&str>) -> String {
         .replace("__HTML_QUESTIONS_VIEW__", QUESTIONS_VIEW)
 }
 
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct Stamp {
+    turn: u64,
+    number: u64,
+}
+
 struct State {
     result: Option<ReviewResult>,
     page: u64,
     closing: Option<u64>,
+    draft: Option<Value>,
+    draft_stamp: Option<Stamp>,
+    turn: u64,
+}
+
+type Refusal = (u16, &'static str);
+
+impl State {
+    fn check(&self, turn: Option<u64>) -> std::result::Result<(), Refusal> {
+        if self.result.is_some() {
+            Err((409, NOT_WAITING))
+        } else if self.turn == 0 || turn == Some(self.turn) {
+            Ok(())
+        } else {
+            Err(PAUSED)
+        }
+    }
 }
 
 pub(crate) struct Session {
@@ -887,7 +913,7 @@ impl Session {
             index,
             token,
             mode: prepared.mode,
-            state: Mutex::new(State { result: None, page: 0, closing: None }),
+            state: Mutex::new(State { result: None, page: 0, closing: None, draft: None, draft_stamp: None, turn: 0 }),
             decided: Condvar::new(),
             requests: AtomicU64::new(0),
             close_generation: AtomicU64::new(0),
@@ -933,12 +959,13 @@ impl Session {
     /// Records the person's decision unless the review already ended. The
     /// reply goes out while the state is locked, so a withdrawal cannot land
     /// between it and the record, and the reply precedes the process exit.
-    fn decide(&self, result: ReviewResult, reply: impl FnOnce(bool)) {
+    fn decide(&self, turn: Option<u64>, result: ReviewResult, reply: impl FnOnce(std::result::Result<(), Refusal>)) {
         let mut state = self.state.lock().expect("session state");
-        let open = state.result.is_none();
-        reply(open);
-        if open {
+        let checked = state.check(turn);
+        reply(checked);
+        if checked.is_ok() {
             state.result = Some(result);
+            state.draft = None;
             self.stopped.store(true, Ordering::SeqCst);
             self.decided.notify_all();
         }
@@ -948,6 +975,7 @@ impl Session {
         let mut state = self.state.lock().expect("session state");
         if state.result.is_none() {
             state.result = Some(result);
+            state.draft = None;
         }
         self.stopped.store(true, Ordering::SeqCst);
         self.decided.notify_all();
@@ -958,7 +986,34 @@ impl Session {
     }
 
     fn boot(&self) -> Value {
-        boot(&self.token, self.mode, self.next_page())
+        boot(&self.token, self.mode, self.next_page(), self.keeps_draft())
+    }
+
+    fn keeps_draft(&self) -> bool {
+        self.close_grace.is_none()
+    }
+
+    fn keep_draft(&self, turn: Option<u64>, number: u64, draft: Value) -> std::result::Result<(), Refusal> {
+        let mut state = self.state.lock().expect("session state");
+        state.check(turn)?;
+        let stamp = Some(Stamp { turn: state.turn, number });
+        if state.draft_stamp >= stamp {
+            return Err((409, "a newer draft of this page is here already"));
+        }
+        state.draft = Some(draft);
+        state.draft_stamp = stamp;
+        Ok(())
+    }
+
+    fn activate(&self) -> std::result::Result<Object, Refusal> {
+        let mut state = self.state.lock().expect("session state");
+        if state.result.is_some() {
+            return Err((409, NOT_WAITING));
+        }
+        state.turn += 1;
+        self.talk.wake();
+        let stamp = state.draft_stamp.map(|Stamp { turn, number }| vec![Value::Int(turn.into()), Value::Int(number.into())]);
+        Ok(Object::new().with("turn", Value::Int(state.turn.into())).with("stamp", stamp).with("draft", state.draft.clone()))
     }
 
     fn next_page(&self) -> u64 {
@@ -1174,6 +1229,7 @@ fn route(session: &Session, path: &str) -> Option<String> {
         ["api", "questions"] => "questions".into(),
         ["api", "ask"] => "ask".into(),
         ["api", "take-back"] => "take-back".into(),
+        ["api", kind @ ("draft" | "activate")] if session.keeps_draft() => (*kind).into(),
         ["api", "screenshots", _] => "screenshot".into(),
         ["font", name] if FONTS.iter().any(|(n, _)| n == name) => "font".into(),
         ["vendor", name] if VENDOR.iter().any(|(n, _)| n == name) => "vendor".into(),
@@ -1204,13 +1260,7 @@ pub(crate) fn decide(session: &Session, request: tiny_http::Request, is_document
         _ => Err(DecisionError("malformed annotation".into())),
     };
     match parsed {
-        Ok(result) => session.decide(result, |open| {
-            if open {
-                respond(request, 204, Vec::new(), "");
-            } else {
-                fail(request, 409, NOT_WAITING);
-            }
-        }),
+        Ok(result) => session.decide(number_of(&request, "turn"), result, |checked| reply_empty(request, checked)),
         Err(DecisionError(message)) => fail(request, 400, &message),
     }
 }
@@ -1224,17 +1274,67 @@ pub(crate) enum TalkAction {
 /// Waits for news when the page names the revision that it has.
 pub(crate) fn questions(session: &Session, query: &str) -> Object {
     let seen = query_value(query, "seen").and_then(|seen| seen.parse().ok());
-    session.talk.page_value(seen)
+    let news = session.talk.page_value(seen);
+    let turn = session.state.lock().expect("session state").turn;
+    news.with("turn", Value::Int(turn.into()))
 }
 
 pub(crate) fn talk(session: &Session, request: tiny_http::Request, action: TalkAction, body: &[u8]) {
+    let state = session.state.lock().expect("session state");
+    if let Err(refusal @ PAUSED) = state.check(number_of(&request, "turn")) {
+        drop(state);
+        return reply_empty(request, Err(refusal));
+    }
     let done = match action {
         TalkAction::Ask => session.talk.ask(body, |target| session.line_target(target)),
         TalkAction::TakeBack => session.talk.take_back(body),
     };
+    drop(state);
     match done {
         Ok(reply) => respond_json(request, reply),
         Err((status, message)) => fail(request, status, &message),
+    }
+}
+
+fn parse_draft(session: &Session, body: &[u8]) -> Option<Value> {
+    let draft = json::loads_str(std::str::from_utf8(body).ok()?).ok()?;
+    let has_text = |value: &Value, key: &str| value.get(key).and_then(Value::as_pystr).is_some();
+    let is_comment = |comment: &Value| {
+        has_text(comment, "text") && comment.get("target").is_some_and(|target| session.line_target(target).is_ok())
+    };
+    let is_thread = |thread: &Value| has_text(thread, "id") && matches!(thread.get("resolved"), Some(Value::Bool(_))) && is_comment(thread);
+    let is_whole = has_text(&draft, "comment")
+        && draft.get("threads").and_then(Value::as_array)?.iter().all(is_thread)
+        && draft.get("typed").is_some_and(|typed| matches!(typed, Value::Null) || is_comment(typed));
+    is_whole.then_some(draft)
+}
+
+pub(crate) fn keep_draft(session: &Session, request: tiny_http::Request, body: &[u8]) {
+    let Some(draft) = parse_draft(session, body) else {
+        return fail(request, 400, "the draft is not valid");
+    };
+    let Some(number) = number_of(&request, "number") else {
+        return fail(request, 400, "the draft needs a number");
+    };
+    let kept = session.keep_draft(number_of(&request, "turn"), number, draft);
+    reply_empty(request, kept);
+}
+
+pub(crate) fn activate(session: &Session, request: tiny_http::Request) {
+    match session.activate() {
+        Ok(kept) => respond_json(request, kept),
+        Err((status, message)) => fail(request, status, message),
+    }
+}
+
+fn number_of(request: &tiny_http::Request, key: &str) -> Option<u64> {
+    query_value(&split_target(request.url()).1, key)?.parse().ok()
+}
+
+fn reply_empty(request: tiny_http::Request, done: std::result::Result<(), Refusal>) {
+    match done {
+        Ok(()) => respond(request, 204, Vec::new(), ""),
+        Err((status, message)) => fail(request, status, message),
     }
 }
 
@@ -1294,6 +1394,11 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
                     Err((status, message)) => fail(request, status, message),
                 }
             }
+            Some("draft") => match crate::inbox::read_body(&mut request, MAX_DRAFT_BYTES) {
+                Ok(body) => keep_draft(session, request, &body),
+                Err((status, message)) => fail(request, status, message),
+            },
+            Some("activate") => activate(session, request),
             Some(kind @ ("ask" | "take-back")) => {
                 let action = if kind == "ask" { TalkAction::Ask } else { TalkAction::TakeBack };
                 match read_decision(&mut request) {
@@ -1622,7 +1727,7 @@ mod tests {
         let approve = json::loads_str(r#"{"decision":"approve","annotations":[]}"#).unwrap();
         let is_taken = || {
             let mut is_open = false;
-            session.decide(parse_decision(&approve, &session.review_id, None, &session.index).unwrap(), |open| is_open = open);
+            session.decide(None, parse_decision(&approve, &session.review_id, None, &session.index).unwrap(), |checked| is_open = checked.is_ok());
             is_open
         };
         assert!(is_taken());
@@ -1662,7 +1767,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = render_page(&boot("tok", "document", 3), "once", None);
+        let page = render_page(&boot("tok", "document", 3, true), "once", None);
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!["__HTML_DIFF_VIEW__", "__HTML_GUIDE_VIEW__", "__HTML_QUESTIONS_VIEW__", "__SENPAI_NONCE__"].iter().any(|name| page.contains(name)));
     }

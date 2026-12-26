@@ -147,6 +147,10 @@ impl Talk {
         self.changed.notify_all();
     }
 
+    pub(crate) fn wake(&self) {
+        self.change(&mut self.lock());
+    }
+
     pub(crate) fn end(&self, how: &PyStr) {
         let mut state = self.lock();
         if state.end.is_none() {

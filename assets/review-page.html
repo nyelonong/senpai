@@ -683,7 +683,11 @@ button:has(>.q-icon){display:inline-flex; align-items:center; gap:7px}
 #q-list td button:focus-visible{outline:3px solid var(--accent); outline-offset:2px; border-radius:6px}
 #q-notice{margin:6px 24px 8px; flex:none; background:var(--warn-bg); color:var(--warn-fg); border-radius:14px; padding:9px 10px 9px 14px;
   font-size:14px; font-weight:500; display:flex; gap:8px 14px; align-items:center; justify-content:space-between; flex-wrap:wrap}
-#q-notice button{background:var(--surface)}
+#q-notice button:not(.primary){background:var(--surface)}
+.paused footer>#q-notice,#unsent{grid-column:1 / -1; margin:0}
+#unsaved{grid-column:1 / -1; font-size:13.5px; font-weight:500; color:var(--warn-fg)}
+#unsent{font-size:14px}
+.paused :is(#composer,#threads>.empty,#discard,.acts,.q-ask,.q-acts,.q-more,footer>:not(#q-notice,#unsent)){display:none !important}
 #message .link{font-size:13.5px}
 /* Two buttons with two results have two looks. */
 #composer .acts{align-items:stretch; gap:8px}
@@ -705,7 +709,7 @@ button.q-send:has(>.q-icon){display:grid; gap:0 9px}
   #q-list .panel-head button{min-height:44px}
   footer>#q-notice{grid-column:1 / -1; margin:0 0 6px}
   footer:has(>#q-notice:not([hidden]))>div:has(>#review-comment){display:none}
-  #q-notice button{min-height:44px}
+  #q-notice button,#unsent button{min-height:44px}
   #q-list thead{display:none}
   #q-list tr{display:grid; grid-template-columns:minmax(0,1fr) auto; padding:4px 0}
   #q-list td{padding:4px 12px}
@@ -723,8 +727,9 @@ button.q-send:has(>.q-icon){display:grid; gap:0 9px}
   .q-send{padding:8px 12px 9px 11px; min-height:54px}
   .q-send small{font-size:12px}
 }
-#overlay-comments{margin:0; max-width:min(100%,72ch); max-height:45vh; overflow:auto; background:var(--sunken); border-radius:12px; padding:14px 16px;
+#overlay-comments,#unsent-words{margin:0; max-width:min(100%,72ch); max-height:45vh; overflow:auto; background:var(--sunken); border-radius:12px; padding:14px 16px;
   font-size:14px; font-weight:400; line-height:1.55; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere}
+#unsent-words{max-height:20vh; margin:6px 0}
 #overlay-more{margin:0; max-width:44ch; font-size:15px; font-weight:400; line-height:1.55; overflow-wrap:anywhere}
 .overlay-link{font-size:15px; font-weight:600; color:var(--accent)}
 [hidden]{display:none !important}
@@ -824,15 +829,22 @@ __SENPAI_MENU__
   </div>
 </div>
 <footer>
+  <div id="unsaved" role="status" hidden></div>
+  <div id="unsent" role="status" hidden>
+    <span>These words are not saved with the review. Copy them to keep them.</span>
+    <pre id="unsent-words" tabindex="0" aria-label="Words that are not saved"></pre>
+    <button id="unsent-copy" class="tiny" type="button"></button>
+    <button id="unsent-discard" class="tiny ghost" type="button">Discard</button>
+  </div>
   <div>
     <textarea id="review-comment" rows="1" aria-label="Comment on the whole change" placeholder="Comment on the whole change (optional)"></textarea>
   </div>
   <div>
     <div class="actions">
       <span id="counts"></span>
-      <button id="cancel" class="ghost">Cancel</button>
-      <button id="changes">Request changes</button>
-      <button id="approve" class="go">Approve</button>
+      <button id="cancel" class="ghost" disabled>Cancel</button>
+      <button id="changes" disabled>Request changes</button>
+      <button id="approve" class="go" disabled>Approve</button>
     </div>
     <div id="banner" hidden>
       <span id="banner-text"></span>
@@ -899,7 +911,6 @@ const state = {
   wrapLines: true,
   dragging: false,
   threads: [],
-  nextThreadId: 1,
   blocks: [],
   selection: null,
   painted: [],
@@ -910,6 +921,7 @@ const state = {
   dialog: null,
   isDeciding: false,
   submitted: false,
+  paused: "",
 };
 
 // ---------------------------------------------------------------- transport
@@ -937,7 +949,7 @@ function reviewText() { return el("review-comment").value.trim(); }
 function sideNumber(row, side) { return side === "old" ? row.old_line : row.new_line; }
 
 async function sendDecision(decision) {
-  if (state.isDeciding || state.submitted) return false;
+  if (state.isDeciding || isClosed()) return false;
   const annotations = [];
   if (decision !== "cancelled") {
     // Approval carries only resolved threads, as non-blocking nits. Feedback
@@ -952,9 +964,11 @@ async function sendDecision(decision) {
     if (decision === "request-changes") annotations.push(...questionsAsComments());
   }
   const payload = {decision: decision, annotations: annotations};
+  const {turn} = draft;
   state.isDeciding = true;
   try {
-    const response = await postAction(boot.url + boot.decisionUrl, JSON.stringify(payload), {credentials: "omit"});
+    const response = await sendChange(boot.decisionUrl, JSON.stringify(payload));
+    if (response.status === 423) return false;
     if (!response.ok) {
       let detail = response.status + " " + response.statusText;
       try { detail = (await response.json()).error || detail; } catch (ignored) {}
@@ -962,11 +976,12 @@ async function sendDecision(decision) {
       return false;
     }
   } catch {
+    if (turn !== draft.turn) return false;
     state.isUnsure = true;
     say("No answer came back, so your decision is maybe sent. Look in For you: a decided review is no longer there.", "error");
     return false;
   } finally {
-    state.isDeciding = false;
+    if (turn === draft.turn) state.isDeciding = false;
   }
   state.submitted = true;
   dropDraft();
@@ -984,6 +999,7 @@ function showOverlay(title, more) {
 
 function leave(said) {
   el("overlay").hidden = false;
+  if (offerUnsent()) return;
   // Browsers close only tabs that a script or the OS opened with a single
   // history entry; any other tab ignores this and keeps the overlay.
   window.close();
@@ -1030,27 +1046,52 @@ async function followDecision(words, annotations) {
 }
 
 function keepComments(annotations) {
-  if (!annotations.length) return;
-  const text = annotations.map((note) => (note.target.repository ? note.target.repository + "/" : "") + threadLocation(note.target) + "\n" + note.text).join("\n\n");
-  el("overlay-comments").textContent = text;
+  const text = [...annotations.map((note) => (note.target.repository ? note.target.repository + "/" : "") + threadLocation(note.target) + "\n" + note.text), ...unsentWords()].join("\n\n");
+  if (!text) return;
+  offerCopy(text, el("overlay-comments"), el("overlay-copy"));
   el("overlay-comments").hidden = el("overlay-copy").hidden = false;
-  el("overlay-copy").onclick = async () => {
+}
+
+function offerUnsent() {
+  if (!unsentWords().length) return false;
+  el("overlay-more").textContent = "These words are not in the decision. Copy them to keep them.";
+  el("overlay-more").hidden = false;
+  keepComments([]);
+  return true;
+}
+
+function offerCopy(text, block, button) {
+  block.textContent = text;
+  button.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text);
-      el("overlay-copy").textContent = "Copied";
+      button.textContent = "Copied";
     } catch {
-      getSelection().selectAllChildren(el("overlay-comments"));
-      el("overlay-copy").textContent = "Not copied. Copy the selected text yourself.";
+      getSelection().selectAllChildren(block);
+      button.textContent = "Not copied. Copy the selected text yourself.";
     }
   };
 }
 
-// Every tab with this review shares the draft: a tab that knows nothing of an
-// open comment would approve without a word about it.
+function isClosed() { return state.submitted || state.paused; }
+
 const DRAFTS = "senpai-draft ";
 const DRAFT_DAYS = 7;
 const DECIDED = "decided";
 const draftKey = DRAFTS + boot.url;
+const DRAFT_PAUSE_MS = 400;
+const DRAFT_WAIT_MS = 5000;
+const PAUSED = "You opened this review in another place, so this page is paused.";
+const NOT_READ = "Your earlier comments could not be read, so this page is paused.";
+// A browser sends at most 64 KB for a page that closes, and a character can take 3 bytes.
+const MAX_KEEPALIVE_CHARS = 20000;
+const NOT_SAVED = "Your last words are not saved yet. senpai tries again when you type or come back to this page.";
+const TOO_LONG = "Your comments are too long to save. They are only on this page until you decide.";
+const NO_DRAFT = JSON.stringify({threads: [], comment: "", typed: null});
+const draft = {kept: NO_DRAFT, typed: null, timer: 0, lastSend: Promise.resolve(), unsent: [], turn: 0, number: 0, stamp: null, problem: "", isActivating: false};
+
+// Without https, some browsers have no crypto.randomUUID.
+function newId() { return crypto.getRandomValues(new Uint32Array(4)).join("-"); }
 
 // Without the menu, the address changes with each review or service, and
 // nothing would remove a lasting draft there.
@@ -1058,32 +1099,181 @@ function draftStore() {
   return document.querySelector(".rail") ? localStorage : sessionStorage;
 }
 
-function keepDraft() {
-  if (state.submitted) return;
-  try {
-    draftStore().setItem(draftKey, JSON.stringify({threads: state.threads, comment: el("review-comment").value, saved: Date.now()}));
-  } catch {}
+async function sendChange(address, body, options) {
+  const {turn} = draft;
+  const {number, ...more} = options || {};
+  const response = await postAction(boot.url + address + "?turn=" + turn + (number ? "&number=" + number : ""), body, {credentials: "omit", ...more});
+  if (response.status === 423 && turn === draft.turn) pausePage(PAUSED);
+  return response;
 }
 
-function readDraft(text) {
+function typedComment() {
+  if (draft.typed) return draft.typed;
+  const text = el("composer-text").value;
+  return state.pendingTarget?.scope === "line" && text.trim() ? {text, target: state.pendingTarget} : null;
+}
+
+function pageDraft() {
+  return {threads: state.threads, comment: el("review-comment").value, typed: typedComment()};
+}
+
+function keepDraft() {
+  if (state.submitted) return;
+  if (state.paused) return showUnsent();
+  storeDraft();
+  sendDraftSoon();
+}
+
+function storeDraft() {
+  const {kept, unsent, turn, number, stamp} = draft;
+  try { draftStore().setItem(draftKey, JSON.stringify({...pageDraft(), saved: Date.now(), kept, unsent, turn, number, stamp})); } catch {}
+}
+
+function sendDraftSoon() {
+  if (!boot.keepsDraft) return;
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(sendAfterLast, DRAFT_PAUSE_MS);
+}
+
+function sendAfterLast() {
+  return draft.lastSend = draft.lastSend.then(sendDraft);
+}
+
+async function sendDraft() {
+  const text = JSON.stringify(pageDraft());
+  if (!boot.keepsDraft || isClosed() || (text === draft.kept && !draft.problem)) return;
+  const number = draft.number += 1;
+  const stamp = [draft.turn, number];
+  storeDraft();
+  let problem = NOT_SAVED;
   try {
-    const {threads, comment} = JSON.parse(text);
-    const isWhole = typeof comment === "string" && threads.every((thread) =>
-      Number.isSafeInteger(thread.id) && typeof thread.text === "string" && typeof thread.target.scope === "string");
-    return isWhole ? {threads, comment} : null;
+    const response = await sendChange("api/draft", text, {number, signal: AbortSignal.timeout(DRAFT_WAIT_MS), keepalive: text.length < MAX_KEEPALIVE_CHARS});
+    if (response.ok) {
+      problem = "";
+      Object.assign(draft, {kept: text, stamp});
+    } else if (response.status === 413) problem = TOO_LONG;
+    else if (response.status !== 423) learnIfPaused();
+  } catch {}
+  if (state.submitted) return;
+  draft.problem = problem;
+  if (state.paused) showUnsent();
+  else storeDraft();
+  renderFooter();
+}
+
+async function activate() {
+  if (!boot.keepsDraft || draft.isActivating) return;
+  draft.isActivating = true;
+  el("review-comment").readOnly = true;
+  state.paused ||= NOT_READ;
+  if (document.prerendering) await new Promise((resolve) => document.addEventListener("prerenderingchange", resolve, {once: true}));
+  await draft.lastSend;
+  try {
+    const response = await postAction(boot.url + "api/activate", "{}", {credentials: "omit", signal: AbortSignal.timeout(DRAFT_WAIT_MS)});
+    if (!response.ok) {
+      learnIfPaused();
+      throw new Error("activate " + response.status);
+    }
+    const {turn, stamp, draft: kept} = await response.json();
+    if (state.submitted) return;
+    const isOwnNewer = wroteLast(stamp) && (draft.problem || JSON.stringify(pageDraft()) !== draft.kept);
+    Object.assign(draft, {turn, stamp, problem: ""});
+    Object.assign(state, {paused: "", isDeciding: false});
+    el("review-comment").readOnly = false;
+    takeDraft(readDraft(kept) || JSON.parse(NO_DRAFT), isOwnNewer);
+    if (talk.data) pauseIfElsewhere(talk.data);
+  } catch { pausePage(NOT_READ); }
+  draft.isActivating = false;
+}
+
+// The answer to an own send can be lost, so its number counts too.
+function wroteLast(stamp) {
+  return JSON.stringify(stamp) === JSON.stringify(draft.stamp) || (stamp?.[0] === draft.turn && stamp[1] <= draft.number);
+}
+
+function pausePage(why) {
+  if (state.submitted) return false;
+  clearTimeout(draft.timer);
+  state.paused = why;
+  state.dragging = false;
+  closeDialog();
+  showUnsent();
+  renderFooter();
+  return false;
+}
+
+function takeDraft(kept, isOwnNewer) {
+  const own = pageDraft();
+  const [before, text, ownText] = [draft.kept, JSON.stringify(kept), JSON.stringify(own)];
+  draft.kept = text;
+  if (isOwnNewer) sendAfterLast();
+  else if (ownText !== text) {
+    const unsaved = wordsNotIn(JSON.parse(before), own);
+    draft.unsent.push(...wordsNotIn(kept, own).filter((words) => unsaved.includes(words)), ...(kept.typed ? questionWords(typedBoxes().filter(({thread}) => !thread)) : []));
+    showDraft(kept);
+  }
+  storeDraft();
+  showUnsent();
+  renderFooter();
+}
+
+function wordsNotIn(kept, {threads, comment, typed}) {
+  const isKept = ({id, text}) => kept.threads.some((other) => other.id === id && other.text === text);
+  const isTypedKept = typed && [kept.typed, ...kept.threads].some((other) => other?.text.startsWith(typed.text.trim()) && JSON.stringify(other.target) === JSON.stringify(typed.target));
+  const lines = [...threads.filter((thread) => !isKept(thread)), ...(typed && !isTypedKept ? [typed] : [])];
+  return [...lines.map(({target, text}) => threadLocation(target) + "\n" + text), ...([kept.comment.trim(), ""].includes(comment.trim()) ? [] : [comment.trim()])];
+}
+
+function unsentWords() {
+  return [...draft.unsent, ...(state.paused ? [...wordsNotIn(JSON.parse(draft.kept), pageDraft()), ...questionWords(typedBoxes())] : [])];
+}
+
+function showUnsent() {
+  const text = unsentWords().join("\n\n");
+  el("unsent").hidden = !text;
+  el("unsent-discard").hidden = Boolean(state.paused);
+  if (el("unsent-words").textContent === text) return;
+  el("unsent-copy").textContent = "Copy";
+  offerCopy(text, el("unsent-words"), el("unsent-copy"));
+}
+
+function showDraft({threads, comment, typed}) {
+  state.threads = threads;
+  draft.typed = typed;
+  el("review-comment").value = comment;
+  showAllLines(el("review-comment"));
+  if (!state.data) return;
+  showThreads();
+  showTyped();
+}
+
+function showTyped() {
+  const typed = draft.typed;
+  draft.typed = null;
+  if (JSON.stringify(typed) === JSON.stringify(typedComment())) return;
+  if (!typed) return hideComposer();
+  openComposer(typed.target);
+  el("composer-text").value = typed.text;
+}
+
+function readDraft(found) {
+  const isComment = (comment) => typeof comment.text === "string" && typeof comment.target.scope === "string";
+  try {
+    const {threads, comment, typed} = found;
+    const isWhole = typeof comment === "string" && threads.every((thread) => typeof thread.id === "string" && isComment(thread)) && (!typed || isComment(typed));
+    return isWhole ? {threads, comment, typed: typed || null} : null;
   } catch { return null; }
 }
 
-function useDraft(text) {
-  const draft = readDraft(text);
-  if (!draft) return;
-  state.threads = draft.threads;
-  state.nextThreadId = 1 + Math.max(0, ...draft.threads.map((thread) => thread.id));
-  el("review-comment").value = draft.comment;
-}
-
 function restoreDraft() {
-  try { useDraft(draftStore().getItem(draftKey)); } catch {}
+  try {
+    const stored = JSON.parse(draftStore().getItem(draftKey));
+    const found = readDraft(stored);
+    if (!found) return;
+    const {kept = NO_DRAFT, unsent = [], turn = 0, number = 0, stamp = null} = stored;
+    Object.assign(draft, {kept, unsent, turn, number, stamp});
+    showDraft(found);
+  } catch {}
 }
 
 function dropDraft() {
@@ -1094,19 +1284,12 @@ function dropDraft() {
 }
 
 function onDraftChange(event) {
-  if (event.key !== draftKey || !event.newValue || state.submitted) return;
-  if (event.newValue === DECIDED) {
-    state.submitted = true;
-    closeDialog();
-    el("overlay").hidden = false;
-    return;
-  }
-  useDraft(event.newValue);
-  if (state.dialog) {
-    closeDialog();
-    say("The comments changed in another tab. Read them, then decide again.", "warn");
-  }
-  if (state.data) showThreads();
+  if (event.key !== draftKey || event.newValue !== DECIDED || state.submitted) return;
+  state.submitted = true;
+  state.paused ||= PAUSED;
+  closeDialog();
+  el("overlay").hidden = false;
+  offerUnsent();
 }
 
 function dropOldDrafts() {
@@ -1910,9 +2093,9 @@ function onDiffKey(event) {
 }
 
 function onSelectionEnter(event) {
-  if (event.key !== "Enter" || !state.selection) return false;
+  if (event.key !== "Enter" || !state.selection || isClosed()) return false;
   if (boot.mode === "document" && event.target.closest?.(".doc-table-scroll,button,a,summary")) return false;
-  if (boot.mode !== "document" && (state.submitted || state.dialog || !el("composer").hidden ||
+  if (boot.mode !== "document" && (state.dialog || !el("composer").hidden ||
       event.target !== el("diff") || event.ctrlKey || event.metaKey || event.altKey)) return false;
   event.preventDefault();
   showComposer();
@@ -2439,7 +2622,7 @@ function renderMarkdownDiff(file, fileIndex, only) {
         node.title = "Comment on " + side + " lines " + range.start_line + "-" + range.end_line;
       }
       node.addEventListener("click", (event) => {
-        if (state.submitted || event.target.closest("a")) return;
+        if (isClosed() || event.target.closest("a")) return;
         state.selection = {fileIndex: fileIndex, side: side, from: item.from, to: item.to};
         showComposer();
       });
@@ -2812,7 +2995,7 @@ function jumpToRange(start, end) {
 }
 
 function onDocumentPress(event, block) {
-  if (state.submitted) return;
+  if (isClosed()) return;
   const current = state.selection;
   if (event.shiftKey && current && current.mode === "document" && current.fileIndex === block.start) {
     current.to = block.end;
@@ -2980,16 +3163,14 @@ function renderFooter() {
   el("banner-text").textContent = unresolved
     ? countOf(unresolved, "open comment") + ". Approve works after you resolve, delete or keep " + (unresolved === 1 ? "it as a note." : "them as notes.")
     : "";
-  // Feedback is never blocked: the open comments are the point of it.
-  el("changes").disabled = false;
-  el("approve").disabled = false;
+  for (const id of ["approve", "changes", "cancel"]) el(id).disabled = !state.data;
   renderQuestionLimits();
 }
 
 // ----------------------------------------------------------------- selection
 
 function onRowPress(event, fileIndex, index, line, explicitSide) {
-  if (state.submitted || (event.button !== undefined && event.button !== 0)) return;
+  if (isClosed() || (event.button !== undefined && event.button !== 0)) return;
   const sideCell = event.target.classList.contains("ln") ? event.target.dataset.side : null;
   const side = explicitSide || sideCell || (line.new_line !== null ? "new" : "old");
   if (sideNumber(line, side) === null) return;
@@ -3052,8 +3233,11 @@ function showComposer() {
 }
 
 function hideComposer() {
+  const wasTyped = typedComment();
   state.pendingTarget = null;
   el("composer").hidden = true;
+  if (wasTyped) keepDraft();
+  showUnsavedNotice();
 }
 
 function refreshThreads() {
@@ -3072,7 +3256,7 @@ function saveComment() {
   const text = el("composer-text").value.trim();
   if (!text) { say("A comment needs text.", "warn"); return; }
   if (!state.pendingTarget) { hideComposer(); return; }
-  state.threads.push({id: state.nextThreadId++, resolved: false, text: text, target: state.pendingTarget});
+  state.threads.push({id: newId(), resolved: false, text: text, target: state.pendingTarget});
   hideComposer();
   state.selection = null;
   paintSelection();
@@ -3106,8 +3290,19 @@ function closeDialog() {
   el("backdrop").hidden = true;
 }
 
+function hasTextInBox() {
+  const [box] = typedBoxes();
+  if (!box) return false;
+  if (box.thread) goToQuestion(box.thread);
+  (box.thread ? box.field : el("composer")).scrollIntoView({block: "center"});
+  box.field.focus({preventScroll: true});
+  say(!box.isQuestion ? "Your comment is not added yet. Add it or cancel it, then decide."
+    : "Your question is not asked yet. Ask it or " + (box.thread ? "delete" : "cancel") + " it, then decide.", "warn");
+  return true;
+}
+
 function approve() {
-  if (state.submitted || isApprovalOff() || askToWait(approveWithComments)) return;
+  if (isClosed() || isApprovalOff() || hasTextInBox() || askToWait(approveWithComments)) return;
   approveWithComments();
 }
 
@@ -3145,7 +3340,7 @@ function confirmApprove() {
 }
 
 function requestChanges() {
-  if (state.submitted) return;
+  if (isClosed() || hasTextInBox()) return;
   // Unresolved comments ARE the feedback the author has to act on, so they
   // never block sending it. Only approval is gated by them.
   const comments = state.threads.length + (reviewText() ? 1 : 0);
@@ -3162,13 +3357,14 @@ function requestChanges() {
 }
 
 function cancelReview() {
-  if (state.submitted) return;
-  const threads = state.threads.length;
-  const review = reviewText() ? 1 : 0;
-  if (!threads && !review) { sendDecision("cancelled"); return; }
+  if (isClosed()) return;
+  const typed = typedBoxes();
+  const questions = typed.filter(({isQuestion}) => isQuestion).length;
+  const comments = state.threads.length + (reviewText() ? 1 : 0) + typed.length - questions;
+  if (!comments && !questions) { sendDecision("cancelled"); return; }
   openDialog(
     "Cancel the review?",
-    countOf(threads + review, "comment") + " will be lost, and nothing is approved.",
+    [comments && countOf(comments, "comment"), questions && countOf(questions, "question")].filter(Boolean).join(" and ") + " will be lost, and nothing is approved.",
     [
       {label: "Back", run: () => {}},
       {label: "Cancel the review", primary: true, run: () => { sendDecision("cancelled"); }},
@@ -3178,7 +3374,7 @@ function cancelReview() {
 // --------------------------------------------------------------------- wiring
 
 el("diff").addEventListener("mousedown", (event) => {
-  if (state.submitted || boot.mode === "document") return;
+  if (isClosed() || boot.mode === "document") return;
   if (event.target.closest(".row") && !event.target.closest(".row[data-row]")) {
     state.selection = null;
     state.dragging = false;
@@ -3205,7 +3401,7 @@ el("diff").addEventListener("mouseup", (event) => {
     state.dragging = false;
     return;
   }
-  if (state.submitted || !state.selection) return;
+  if (isClosed() || !state.selection) return;
   if (boot.mode !== "document" && !state.dragging) return;
   state.dragging = false;
   showComposer();
@@ -3289,15 +3485,21 @@ el("discard").addEventListener("click", () => {
   refreshThreads();
   say("Open comments discarded.", "");
 });
+el("unsent-discard").addEventListener("click", () => {
+  draft.unsent = [];
+  storeDraft();
+  showUnsent();
+});
 el("banner-resolve").addEventListener("click", () => {
   unresolvedThreads().forEach((t) => { t.resolved = true; });
   refreshThreads();
   say("The comments are notes now. You can approve.", "");
 });
 el("composer-save").addEventListener("click", saveComment);
-el("composer-cancel").addEventListener("click", () => { hideComposer(); });
+el("composer-cancel").addEventListener("click", () => { hideComposer(); say(""); });
+el("composer-text").addEventListener("input", () => { keepDraft(); showUnsavedNotice(); });
 el("composer-text").addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { event.preventDefault(); hideComposer(); }
+  if (event.key === "Escape") { event.preventDefault(); hideComposer(); say(""); }
 });
 el("review-comment").addEventListener("input", () => { keepDraft(); renderFooter(); });
 
@@ -3315,7 +3517,7 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !state.paused) {
     state.dragging = false;
     if (!el("composer").hidden) { hideComposer(); return; }
     if (state.selection) { state.selection = null; paintSelection(); return; }
@@ -3329,7 +3531,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("beforeunload", (event) => {
-  if (!state.submitted && (!el("composer").hidden && el("composer-text").value.trim() || hasTypedQuestion())) event.preventDefault();
+  if (!state.submitted && (typedBoxes().length || draft.problem || unsentWords().length)) event.preventDefault();
 });
 
 // The browser can show the old page again after Back, and that page is ended.
@@ -3340,6 +3542,7 @@ window.addEventListener("pagehide", () => {
   // A closed window is a withdrawn review, but a reload also ends the page: the
   // server withdraws the review only if this is still the newest page.
   if (state.submitted) return;
+  sendDraft();
   state.submitted = true;
   try {
     navigator.sendBeacon(boot.url + "api/closing?page=" + boot.page);
@@ -3347,10 +3550,12 @@ window.addEventListener("pagehide", () => {
 });
 
 window.addEventListener("storage", onDraftChange);
+document.addEventListener("visibilitychange", sendAfterLast);
+for (const event of ["focus", "online"]) window.addEventListener(event, sendAfterLast);
 
 dropOldDrafts();
 restoreDraft();
-loadReview().then((data) => {
+Promise.all([loadReview(), activate()]).then(([data]) => {
   state.data = data;
   // Open every file: a reviewer should see the whole change, not hunt for it.
   state.expanded = new Set([]);
@@ -3358,6 +3563,7 @@ loadReview().then((data) => {
   render();
   document.body.dataset.ready = "1";
   startQuestions();
+  showTyped();
 }).catch((error) => {
   say(error.message || String(error), "error");
 });

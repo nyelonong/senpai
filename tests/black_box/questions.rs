@@ -33,6 +33,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_document_review_takes_questions", a_document_review_takes_questions),
     ("a_box_and_a_part_of_a_guide_take_questions", a_box_and_a_part_of_a_guide_take_questions),
     ("waiting_for_a_question_leaves_the_processor_alone", waiting_for_a_question_leaves_the_processor_alone),
+    ("an_open_page_hears_that_another_one_continues", an_open_page_hears_that_another_one_continues),
     ("wrong_arguments_are_refused", wrong_arguments_are_refused),
 ];
 
@@ -619,6 +620,22 @@ fn waiting_for_a_question_leaves_the_processor_alone() {
     let woken = crate::inbox::context_switches(waits.id() as i32) - before;
     assert!(woken <= 2, "woken {woken} times in 5 s");
     stop(waits);
+}
+
+fn an_open_page_hears_that_another_one_continues() {
+    let talk = Talk::new();
+    let open = talk.review();
+    let activate = || open.post("activate", json!({})).json()["turn"].clone();
+    let first = activate();
+    let seen = open.questions()["revision"].clone();
+    let news = std::thread::scope(|scope| {
+        let waits = scope.spawn(|| get(&format!("{}api/questions?seen={seen}", open.url)).json());
+        std::thread::sleep(ONCE);
+        assert!(!waits.is_finished(), "a page that follows waits");
+        assert_eq!([first, activate()], [json!(1), json!(2)]);
+        waits.join().unwrap()
+    });
+    assert_eq!(news["turn"], json!(2));
 }
 
 fn wrong_arguments_are_refused() {
