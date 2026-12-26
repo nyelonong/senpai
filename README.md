@@ -32,9 +32,9 @@ Claude Code, Codex, Pi and Antigravity.
 - **Tasks.** `senpai open` shows what your agents work on and what waits for you. After
   `senpai install --agents`, it also lists the running agents of Claude Code, Pi and Antigravity.
 - **Documents.** The Markdown files in folders that you choose, with search.
-- **[Your phone](REFERENCE.md#add-your-phone)** (macOS). Scan a QR code, compare the number, click
-  **Allow** on the computer. The phone connects through your own Tailscale network. It asks for no
-  password, so whoever can use that phone can use senpai on it.
+- **[Your phone](REFERENCE.md#add-your-phone)**, when senpai runs on a Mac. Scan a QR code, compare
+  the number, click **Allow** on the Mac. The phone connects through your own Tailscale network. It
+  asks for no password, so whoever can use that phone can use senpai on it.
 
 ## 承認 What approve means
 
