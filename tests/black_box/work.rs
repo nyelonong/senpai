@@ -30,16 +30,13 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_relative_home_keeps_its_history", a_relative_home_keeps_its_history),
     ("names_that_are_one_file_on_this_disk_never_lose_content", names_that_are_one_file_on_this_disk_never_lose_content),
     ("a_work_keeps_the_main_folder_of_its_repository", a_work_keeps_the_main_folder_of_its_repository),
-    ("without_a_config_there_is_no_limit_and_no_question", without_a_config_there_is_no_limit_and_no_question),
-    ("a_work_over_the_limit_is_refused_and_names_the_active_ones", a_work_over_the_limit_is_refused_and_names_the_active_ones),
-    ("only_active_work_counts_and_resume_meets_the_same_limit", only_active_work_counts_and_resume_meets_the_same_limit),
+    ("without_a_config_a_close_asks_no_question", without_a_config_a_close_asks_no_question),
+    ("a_parked_work_keeps_its_reason_until_it_is_resumed", a_parked_work_keeps_its_reason_until_it_is_resumed),
     ("a_goal_is_reached_only_without_open_tasks", a_goal_is_reached_only_without_open_tasks),
     ("a_dropped_work_needs_its_reason", a_dropped_work_needs_its_reason),
     ("a_close_answers_each_question", a_close_answers_each_question),
     ("a_closed_work_takes_no_change_until_it_is_resumed", a_closed_work_takes_no_change_until_it_is_resumed),
     ("a_change_of_a_work_keeps_the_keys_that_a_person_added", a_change_of_a_work_keeps_the_keys_that_a_person_added),
-    ("parallel_new_works_never_pass_the_limit", parallel_new_works_never_pass_the_limit),
-    ("finished_work_without_a_goal_does_not_fill_the_limit", finished_work_without_a_goal_does_not_fill_the_limit),
     ("an_active_state_can_be_written_by_hand", an_active_state_can_be_written_by_hand),
     ("edits_of_a_person_reach_the_history_before_a_change", edits_of_a_person_reach_the_history_before_a_change),
     ("a_form_that_cannot_be_changed_safely_is_refused_without_a_log_entry", a_form_that_cannot_be_changed_safely_is_refused_without_a_log_entry),
@@ -521,7 +518,7 @@ fn a_work_keeps_the_main_folder_of_its_repository() {
     }
 }
 
-fn without_a_config_there_is_no_limit_and_no_question() {
+fn without_a_config_a_close_asks_no_question() {
     let desk = Desk::new();
     for title in ["Two", "Three", "Four", "Five"] {
         desk.ok(&["work", "new", title]);
@@ -534,22 +531,8 @@ fn without_a_config_there_is_no_limit_and_no_question() {
     desk.refused(&["work", "close", "three", "--outcome", "done", "--answer", "Nothing runs"], "expected 0, got 1");
 }
 
-fn a_work_over_the_limit_is_refused_and_names_the_active_ones() {
+fn a_parked_work_keeps_its_reason_until_it_is_resumed() {
     let desk = Desk::new();
-    desk.configure("work:\n  max_active: 2\n");
-    assert_eq!(desk.ok(&["work", "new", "Shop", "--goal", "A buyer can pay"]), json!({"work": "shop"}));
-    assert_eq!(desk.work("shop")["goal"], json!("A buyer can pay"));
-    desk.refused(&["work", "new", "Third"], "the limit is 2");
-    let done = run(&mut desk.command(&["work", "new", "Third"]));
-    for part in ["build-with-ai", "shop", "senpai work close", "senpai work park"] {
-        assert!(done.stderr.contains(part), "{part}: {}", done.stderr);
-    }
-    assert!(!desk.root().join("third").exists());
-}
-
-fn only_active_work_counts_and_resume_meets_the_same_limit() {
-    let desk = Desk::new();
-    desk.configure("work:\n  max_active: 1\n");
     desk.refused(&["work", "park", "build-with-ai"], "--note");
     desk.ok(&["work", "park", "build-with-ai", "--note", "Waits for a budget"]);
     let parked = desk.work("build-with-ai");
@@ -557,9 +540,6 @@ fn only_active_work_counts_and_resume_meets_the_same_limit() {
     let text = run(&mut desk.command(&["work", "list"])).stdout;
     assert!(text.contains("build-with-ai  Build with AI: 0 of 0 done, parked: Waits for a budget\n"), "{text}");
 
-    desk.ok(&["work", "new", "Shop"]);
-    desk.refused(&["work", "resume", "build-with-ai"], "the limit is 1");
-    desk.ok(&["work", "close", "shop", "--outcome", "done"]);
     desk.ok(&["work", "resume", "build-with-ai"]);
     let resumed = desk.work("build-with-ai");
     assert_eq!((&resumed["state"], &resumed["note"]), (&json!("active"), &Value::Null));
@@ -637,35 +617,6 @@ fn a_change_of_a_work_keeps_the_keys_that_a_person_added() {
     assert_eq!((text.matches("title:").count(), text.matches("goal:").count(), text.matches("note:").count()), (1, 1, 0), "{text}");
 }
 
-fn parallel_new_works_never_pass_the_limit() {
-    let desk = Desk::new();
-    desk.configure("work:\n  max_active: 4\n");
-    let writers: Vec<_> = (0..8).map(|n| spawn(&mut desk.command(&["work", "new", &format!("Work {n}")]))).collect();
-    let made = writers.into_iter().map(|child| finish(child, 60)).filter(|done| done.code == EXIT_OK).count();
-    assert_eq!(made, 3);
-    assert_eq!(desk.ok(&["work", "list", "--json"])["works"].as_array().unwrap().len(), 4);
-}
-
-fn finished_work_without_a_goal_does_not_fill_the_limit() {
-    let desk = Desk::new();
-    desk.ok(&["task", "add", "One", "--status", "done"]);
-    desk.configure("work:\n  max_active: 1\n");
-    desk.ok(&["work", "new", "Shop", "--goal", "A buyer can pay"]);
-    desk.ok(&["task", "add", "Card", "--status", "done", "--work", "shop"]);
-    desk.refused(&["work", "new", "Third"], "shop");
-    for args in [
-        &["task", "add", "Two", "--work", "build-with-ai"][..],
-        &["task", "set", "1", "--status", "todo", "--work", "build-with-ai"],
-        &["work", "set", "build-with-ai", "--goal", "It is live"],
-    ] {
-        desk.refused(args, "the limit is 1");
-    }
-    desk.ok(&["task", "add", "Two", "--status", "done", "--work", "build-with-ai"]);
-    desk.ok(&["work", "close", "shop", "--outcome", "done"]);
-    desk.ok(&["task", "add", "Three", "--work", "build-with-ai"]);
-    desk.refused(&["work", "new", "Third"], "build-with-ai");
-}
-
 fn an_active_state_can_be_written_by_hand() {
     let desk = Desk::new();
     let path = desk.file("work.yaml");
@@ -711,20 +662,16 @@ fn a_form_that_cannot_be_changed_safely_is_refused_without_a_log_entry() {
 
 fn no_place_for_a_config_means_no_rules() {
     let desk = Desk::new();
-    let mut command = desk.command(&["work", "new", "Shop"]);
+    let mut command = desk.command(&["work", "close", "build-with-ai", "--outcome", "done"]);
     command.env_remove("HOME").env_remove("XDG_CONFIG_HOME").env_remove(CONFIG_ENV);
     assert_eq!(run(&mut command).code, EXIT_OK);
-    desk.configure("work:\n  max_active: none\n");
-    desk.refused(&["work", "new", "Third"], "max_active");
 }
 
 fn a_damaged_task_blocks_no_new_work_and_no_drop() {
     let desk = Desk::new();
     desk.ok(&["task", "add", "One"]);
     write(&desk.file("tasks/1.yaml"), "status: todo\n");
-    desk.configure("work:\n  max_active: 2\n");
     desk.ok(&["work", "new", "Shop"]);
-    desk.refused(&["work", "new", "Third"], "its tasks cannot be read");
     let done = run(&mut desk.command(&["work", "close", "build-with-ai", "--outcome", "done"]));
     assert_eq!(done.code, EXIT_ERROR);
     assert_eq!(run(&mut desk.command(&["work", "close", "build-with-ai", "--outcome", "dropped", "--note", "Broken"])).code, EXIT_OK);

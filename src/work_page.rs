@@ -68,9 +68,6 @@ pub(crate) fn serve_works(request: tiny_http::Request, items: Value, phones: Opt
         answer.insert("documents", documents::has_folders().into());
     }
     if let Ok(rules) = work_rules() {
-        if let Some(max) = rules.max_active {
-            answer.insert("max_active", max.into());
-        }
         if !rules.close_questions.is_empty() {
             answer.insert("close_questions", rules.close_questions.iter().map(|question| question.as_str().into()).collect::<Vec<Value>>().into());
         }

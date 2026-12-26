@@ -98,8 +98,6 @@ senpai work set shop-checkout --goal "A buyer can pay by card or transfer"
   `--next` when it is parked, tell the user what is not finished, and stop.
 - Never run `work resume` by yourself, also not when a command says that the work is closed.
 - Leave the tasks as they are when you park a work, and do not continue them until it is resumed.
-- When a command is refused because too many works are active, show the user that list and ask
-  which one to close or park. Do not choose, and do not hide the new work in another one.
 - When `close` asks questions, get each `--answer` from the user or from a check that you ran.
   Never guess one.
 

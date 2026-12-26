@@ -9,8 +9,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_change_that_was_not_saved_leaves_no_entry", a_change_that_was_not_saved_leaves_no_entry),
     ("a_damaged_config_stops_only_what_needs_it", a_damaged_config_stops_only_what_needs_it),
     ("the_page_follows_the_rules_of_the_command", the_page_follows_the_rules_of_the_command),
-    ("a_full_limit_parks_one_and_resumes_the_other_or_changes_nothing", a_full_limit_parks_one_and_resumes_the_other_or_changes_nothing),
-    ("changes_at_once_never_pass_the_limit", changes_at_once_never_pass_the_limit),
+    ("changes_at_once_are_all_saved", changes_at_once_are_all_saved),
     ("a_work_that_changed_in_the_meantime_is_not_overwritten", a_work_that_changed_in_the_meantime_is_not_overwritten),
     ("a_late_copy_of_a_change_does_not_act_again", a_late_copy_of_a_change_does_not_act_again),
     ("a_change_that_is_not_understood_changes_nothing", a_change_that_is_not_understood_changes_nothing),
@@ -65,6 +64,14 @@ fn a_change_that_was_not_saved_leaves_no_entry() {
     set_mode(&desk.file("log.jsonl"), 0o400);
     desk.refused(&["work", "park", id, "--note", "Holiday"], "nothing is changed");
     set_mode(&desk.file("log.jsonl"), 0o600);
+    #[cfg(target_os = "macos")]
+    {
+        let lock = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(desk.file("work.yaml")).status().unwrap().success());
+        lock("uchg");
+        let done = run(&mut desk.command(&["work", "park", id, "--note", "Holiday"]));
+        lock("nouchg");
+        assert!(done.code == EXIT_ERROR && done.stderr.contains("nothing is changed"), "{done:?}");
+    }
     assert_eq!((log(&desk, id), read(&desk.file("work.yaml"))), (vec!["Started".to_string()], before));
     let left = std::fs::read_dir(desk.root().join(id)).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
     assert_eq!(left.filter(|name| name.starts_with('.')).count(), 0);
@@ -72,10 +79,10 @@ fn a_change_that_was_not_saved_leaves_no_entry() {
 
 fn a_damaged_config_stops_only_what_needs_it() {
     let desk = Desk::new();
-    desk.configure("work:\n  max_active: none\n");
+    desk.configure("work:\n  close_questions: none\n");
     desk.ok(&["work", "park", "build-with-ai", "--note", "Holiday"]);
-    desk.refused(&["work", "resume", "build-with-ai"], "max_active");
-    desk.refused(&["work", "close", "build-with-ai", "--outcome", "done"], "max_active");
+    desk.ok(&["work", "resume", "build-with-ai"]);
+    desk.refused(&["work", "close", "build-with-ai", "--outcome", "done"], "close_questions");
 }
 
 const ID: &str = "build-with-ai";
@@ -166,51 +173,7 @@ fn the_page_follows_the_rules_of_the_command() {
     assert_eq!((&last["text"], &last["answers"]), (&json!("Closed as dropped: Too large"), &json!([{"question": "What still runs?", "answer": "The mail"}])));
 }
 
-fn a_full_limit_parks_one_and_resumes_the_other_or_changes_nothing() {
-    let page = Page::new();
-    let desk = page.desk();
-    desk.ok(&["work", "park", ID, "--note", "Holiday"]);
-    desk.ok(&["work", "new", "Shop"]);
-    desk.ok(&["work", "new", "Stock"]);
-    desk.configure("work:\n  max_active: 2\n");
-    let resume = json!({"work": ID, "from": "parked", "to": "active"});
-    let full = page.refused(resume.clone(), 409);
-    assert_eq!((&full["limit"], &full["active"]), (&json!(2), &json!(["shop", "stock"])));
-    let swap = |first: Value| json!({"work": ID, "from": "parked", "to": "active", "first": first});
-    page.refused(swap(json!({"work": "shop", "note": " "})), 400);
-    page.refused(swap(json!({"work": ID, "note": "Other work first"})), 409);
-    page.refused(swap(json!({"work": "no-such-work", "note": "Other work first"})), 500);
-
-    set_mode(&desk.root().join(ID), 0o500);
-    let failed = page.refused(swap(json!({"work": "shop", "note": "Other work first"})), 500);
-    set_mode(&desk.root().join(ID), 0o700);
-    assert!(failed["error"].as_str().unwrap().starts_with("Nothing is changed"), "{failed}");
-    let shop = || (page.state("shop"), page.state(ID), log(desk, "shop"), log(desk, ID).len());
-    assert_eq!(shop(), ("active".into(), "parked".into(), vec![], 1));
-    set_mode(&desk.file("log.jsonl"), 0o400);
-    page.refused(swap(json!({"work": "shop", "note": "Other work first"})), 500);
-    set_mode(&desk.file("log.jsonl"), 0o600);
-    assert_eq!(shop(), ("active".into(), "parked".into(), vec![], 1));
-    #[cfg(target_os = "macos")]
-    {
-        let lock = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(desk.file("work.yaml")).status().unwrap().success());
-        lock("uchg");
-        let failed = page.send(&swap(json!({"work": "shop", "note": "Other work first"})));
-        lock("nouchg");
-        assert!(failed.status == 500 && failed.text().contains("Nothing is changed"), "{}", failed.text());
-        assert_eq!(shop(), ("active".into(), "parked".into(), vec![], 1), "the first one is active again");
-    }
-
-    page.ok(swap(json!({"work": "shop", "note": "Other work first"})));
-    assert_eq!((page.state("shop"), page.state(ID), page.state("stock")), ("parked".into(), "active".into(), "active".into()));
-    assert_eq!(desk.work("shop")["note"], json!("Other work first"));
-    assert_eq!(log(desk, "shop"), ["Parked: Other work first"]);
-    let count: usize = git(&desk.root(), &["rev-list", "--count", "HEAD"]).trim().parse().unwrap();
-    page.ok(json!({"work": "shop", "from": "parked", "to": "active", "first": {"work": "stock", "note": "Other work first"}}));
-    assert_eq!(git(&desk.root(), &["rev-list", "--count", "HEAD"]).trim().parse::<usize>().unwrap(), count + 1, "both are one step of the history");
-}
-
-fn changes_at_once_never_pass_the_limit() {
+fn changes_at_once_are_all_saved() {
     let page = Page::new();
     let desk = page.desk();
     let ids: Vec<String> = (1..=6).map(|n| format!("shop-{n}")).collect();
@@ -218,7 +181,6 @@ fn changes_at_once_never_pass_the_limit() {
         desk.ok(&["work", "new", id]);
         desk.ok(&["work", "park", id, "--note", "Later"]);
     }
-    desk.configure("work:\n  max_active: 3\n");
     let commands: Vec<_> = ids[..3].iter().map(|id| spawn(&mut desk.command(&["work", "resume", id]))).collect();
     let sent: Vec<u16> = std::thread::scope(|scope| {
         let page = &page;
@@ -226,9 +188,9 @@ fn changes_at_once_never_pass_the_limit() {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
     });
     let made = commands.into_iter().map(|child| finish(child, 60)).filter(|done| done.code == EXIT_OK).count();
-    assert_eq!(made + sent.iter().filter(|status| **status == 204).count(), 2, "{sent:?}");
+    assert_eq!((made, &sent[..]), (3, &[204; 3][..]));
     let list = desk.ok(&["work", "list", "--json"]);
-    assert_eq!(list["works"].as_array().unwrap().iter().filter(|work| work["state"] == json!("active")).count(), 3);
+    assert_eq!(list["works"].as_array().unwrap().iter().filter(|work| work["state"] == json!("active")).count(), 7);
 }
 
 fn a_work_that_changed_in_the_meantime_is_not_overwritten() {
@@ -245,7 +207,6 @@ fn a_work_that_changed_in_the_meantime_is_not_overwritten() {
 fn a_late_copy_of_a_change_does_not_act_again() {
     let page = Page::new();
     let desk = page.desk();
-    desk.ok(&["work", "new", "Shop"]);
     let since = |id: &str| {
         let works = page.service.get("/api/works", Some(&page.key)).json()["works"].clone();
         works.as_array().unwrap().iter().find(|work| work["id"] == json!(id)).expect("the work")["since"].clone()
@@ -264,15 +225,6 @@ fn a_late_copy_of_a_change_does_not_act_again() {
     desk.ok(&["work", "log", "The bank called"]);
     page.ok(second_park);
     page.refused(resume, 409);
-
-    let swap = json!({"work": ID, "from": "parked", "since": since(ID), "to": "active", "first": {"work": "shop", "since": since("shop"), "note": "Other work first"}});
-    page.ok(swap.clone());
-    page.ok(with_since(park(ID), since(ID)));
-    page.ok(json!({"work": "shop", "from": "parked", "since": since("shop"), "to": "active"}));
-    page.refused(swap.clone(), 409);
-    let mut late_first = swap;
-    late_first["since"] = since(ID);
-    page.refused(late_first, 409);
 }
 
 fn a_change_that_is_not_understood_changes_nothing() {
@@ -281,7 +233,6 @@ fn a_change_that_is_not_understood_changes_nothing() {
     let bad = [
         ("work", json!("../shop")), ("work", json!(7)), ("to", json!("deleted")), ("note", json!("  ")), ("note", json!("two\nlines")), ("since", json!("now")),
         ("note", json!("long ".repeat(50))), ("answers", json!([["What still runs?"]])), ("from", Value::Null),
-        ("first", json!({"work": "shop", "note": "Other work first"})),
     ];
     for (key, value) in bad {
         let mut body = park(ID);
@@ -309,9 +260,9 @@ fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
     let page = Page::new();
     let desk = page.desk();
     let data = || page.service.get("/api/works", Some(&page.key)).json();
-    assert!(data().get("max_active").is_none() && data().get("close_questions").is_none());
-    desk.configure("work:\n  max_active: 3\n  close_questions:\n    - What still runs?\n");
-    assert_eq!((&data()["max_active"], &data()["close_questions"]), (&json!(3), &json!(["What still runs?"])));
+    assert!(data().get("close_questions").is_none());
+    desk.configure("work:\n  close_questions:\n    - What still runs?\n");
+    assert_eq!(data()["close_questions"], json!(["What still runs?"]));
     assert_eq!(data()["works"][0]["closing"], Value::Null);
     let answers = json!([{"question": "What still runs?", "answer": "The mail"}]);
     desk.ok(&["work", "close", ID, "--outcome", "done", "--answer", "The mail"]);
@@ -323,7 +274,7 @@ fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
     assert_eq!(data()["works"][0]["closing"], Value::Null, "too far back in the log");
     desk.ok(&["work", "resume", ID]);
     assert_eq!(data()["works"][0]["closing"], Value::Null);
-    desk.configure("work:\n  max_active: none\n");
+    desk.configure("work:\n  close_questions: none\n");
     assert_eq!(data()["works"][0]["state"], json!("active"), "a damaged config hides no work");
 }
 

@@ -95,10 +95,10 @@ function line(label, placeholder, value) {
 
 const lineOf = text => text ? text.value.trim().replace(/\s+/g, " ") : "";
 
-function stateForm(work, to, host, swap = null, notice = "") {
+function stateForm(work, to, host, notice = "") {
   const before = notice ? el("p", "notice", notice) : null;
   before?.setAttribute("role", "alert");
-  const cancel = quietButton(swap ? "Back" : "Cancel", swap ? () => limitStep(swap.work, swap.limit, swap.active, host) : host.close);
+  const cancel = quietButton("Cancel", host.close);
   const other = next => button(STATES[next].verb + " it", () => host.turnTo(next));
   const left = work.tasks.filter(isLeft);
   if (to === "done" && left.length) {
@@ -115,7 +115,6 @@ function stateForm(work, to, host, swap = null, notice = "") {
   }
 
   const {verb, busy, said} = STATES[to];
-  const label = swap ? "Park and resume" : verb;
   const key = "state " + work.id + " " + to;
   const draft = readDraft(key);
   let option = PARK_REASONS.includes(draft?.option) ? draft.option : null;
@@ -132,27 +131,23 @@ function stateForm(work, to, host, swap = null, notice = "") {
   const reason = () => [option, lineOf(note)].filter(Boolean).join(": ");
   let isSending = false;
 
-  const send = button(label, async () => {
+  const send = button(verb, async () => {
     isSending = true;
     show("");
-    const body = swap ? {work: swap.work.id, from: swap.work.state, since: swap.work.since, to: "active", first: {work: work.id, since: work.since, note: reason()}}
-      : {work: work.id, from: work.state, since: work.since, to, note: reason(), answers: questions.map((question, i) => [question, lineOf(fields[i])])};
-    const answer = await changeState(body);
+    const answer = await changeState({work: work.id, from: work.state, since: work.since, to, note: reason(), answers: questions.map((question, i) => [question, lineOf(fields[i])])});
     isSending = false;
     if (!answer.problem) {
       keepDraft(key, null);
       host.close();
-      toast(swap ? work.title + " is parked, " + swap.work.title + " is active." : work.title + said);
+      toast(work.title + said);
       return drawWork();
     }
     if (!host.isOpen()) return toast(capital(answer.problem));
     show(capital(answer.problem));
-    if (!answer.reason && !answer.limit) return;
+    if (!answer.reason) return;
     await refresh();
     const now = workOf(work.id);
-    const next = swap && workOf(swap.work.id);
-    if (next && next.state !== "active" && answer.limit) return limitStep(next, answer.limit, answer.active, host);
-    if (now && !swap && waysOut(now).concat(isReady(now) ? "done" : []).includes(to)) return stateForm(now, to, host, null, REFUSED[answer.reason]);
+    if (now && waysOut(now).concat(isReady(now) ? "done" : []).includes(to)) return stateForm(now, to, host, REFUSED[answer.reason]);
     host.close();
     toast(capital(answer.problem));
   });
@@ -164,7 +159,7 @@ function stateForm(work, to, host, swap = null, notice = "") {
     error.textContent = most > MOST_CHARS ? "Keep it to " + MOST_CHARS + " characters. This is " + (most - MOST_CHARS) + " too long." : problem;
     for (const node of [...picks, ...texts, cancel]) node.disabled = isSending;
     send.disabled = isSending || most > MOST_CHARS || Boolean(note && !reason()) || fields.some(field => !lineOf(field));
-    send.textContent = isSending ? busy : label;
+    send.textContent = isSending ? busy : verb;
   }
   function change() {
     const answers = Object.fromEntries(questions.map((question, i) => [question, fields[i].value]));
@@ -173,7 +168,7 @@ function stateForm(work, to, host, swap = null, notice = "") {
   }
   texts.forEach(node => node.addEventListener("input", change));
   show("");
-  host.show(swap ? "Park " + work.title + ", and resume " + swap.work.title + "?" : verb + " " + work.title + "?", [before, lead(work, to), stateFacts(work, to),
+  host.show(verb + " " + work.title + "?", [before, lead(work, to), stateFacts(work, to),
     picks.length ? el("div", "answers", ...picks) : null, note && questions.length ? el("label", "", "Why does it stop?") : null, note,
     ...questions.flatMap((question, i) => [el("label", "", question), fields[i]]), error, el("div", "choices", cancel, send)]);
 }
@@ -184,20 +179,6 @@ function taskLink(work, task, host, ...parts) {
   const node = link("", "#" + work.id + "/" + task.id, ...parts);
   node.addEventListener("click", host.close);
   return node;
-}
-
-function limitStep(work, limit, active, host) {
-  const others = active.map(workOf).filter(Boolean);
-  const tooMany = active.length - limit + 1;
-  const rows = others.map(other => {
-    const park = button("Park", () => stateForm(other, "parked", host, tooMany > 1 ? null : {work, limit, active}));
-    park.setAttribute("aria-label", "Park " + other.title);
-    return el("li", "", el("span", "", other.title), el("span", "", stateSummary(other).text), park);
-  });
-  const verb = work.state === "parked" ? "resume" : "reopen";
-  host.show(active.length + (active.length === 1 ? " work is" : " works are") + " active, and " + (tooMany > 1 ? "your limit is " + limit : "that is your limit"),
-    [el("p", "", "To " + verb + " " + work.title + ", park " + (tooMany > 1 ? tooMany + " of them first." : active.length === 1 ? "this one." : "one of them.")), facts(rows, "works"),
-      el("div", "choices", quietButton("Cancel", host.close))]);
 }
 
 function stateBox(id, cameFrom) {
@@ -232,16 +213,9 @@ function stateBox(id, cameFrom) {
 }
 
 async function resume(work, node) {
-  const active = works.works.filter(isOpen).map(other => other.id);
-  const box = () => stateBox(work.id, "resume");
-  if (works.max_active && active.length >= works.max_active) return limitStep(work, works.max_active, active, box());
   node.disabled = true;
   const answer = await changeState({work: work.id, from: work.state, since: work.since, to: "active"});
   node.disabled = false;
-  if (answer.limit) {
-    await refresh();
-    return limitStep(work, answer.limit, answer.active, box());
-  }
   toast(answer.problem ? capital(answer.problem) : work.title + " is active again.");
   drawWork();
 }

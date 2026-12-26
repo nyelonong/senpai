@@ -39,7 +39,6 @@ pub struct Check {
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkRules {
-    pub max_active: Option<usize>,
     pub close_questions: Vec<String>,
 }
 
@@ -393,9 +392,7 @@ fn parse_checks(checks: &Value, directory: &Path, label: &str) -> std::result::R
 }
 
 fn parse_work(work: &Object) -> std::result::Result<WorkRules, String> {
-    let limit = |value: &Value| value.as_int().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
     Ok(WorkRules {
-        max_active: work.get("max_active").map(|value| limit(value).ok_or("work.max_active must be a number from 1")).transpose()?,
         close_questions: work.get("close_questions").map_or(Ok(Vec::new()), |value| texts(value, "work.close_questions"))?,
     })
 }
@@ -602,13 +599,20 @@ mod tests {
 
     #[test]
     fn work_rules_belong_to_the_global_config() {
-        let text = "work:\n  max_active: 3\n  close_questions:\n    - What still runs?\n";
+        let text = "work:\n  close_questions:\n    - What still runs?\n";
         let rules = parsed(text, ConfigKind::Global).unwrap().work;
-        assert_eq!((rules.max_active, rules.close_questions), (Some(3), vec!["What still runs?".to_string()]));
-        assert_eq!(parsed("trusted_roots: []\n", ConfigKind::Global).unwrap().work.max_active, None);
+        assert_eq!(rules.close_questions, ["What still runs?"]);
         assert!(parsed(text, ConfigKind::Project).unwrap_err().contains("only in the global config"));
-        for bad in ["work: 3\n", "work:\n  max_active: 0\n", "work:\n  max_active: three\n", "work:\n  close_questions: Why?\n", "work:\n  limit: 3\n"] {
+        for bad in ["work: 3\n", "work:\n  close_questions: Why?\n", "work:\n  limit: 3\n"] {
             assert!(parsed(bad, ConfigKind::Global).unwrap_err().contains("work"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_config_from_before_the_limit_on_works_was_removed_still_works() {
+        for value in ["3", "0", "none", "[]"] {
+            let text = format!("work:\n  max_active: {value}\n  close_questions:\n    - What still runs?\n");
+            assert_eq!(parsed(&text, ConfigKind::Global).unwrap().work.close_questions, ["What still runs?"], "{value}");
         }
     }
 

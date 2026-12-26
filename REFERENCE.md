@@ -685,22 +685,16 @@ senpai starts no agent: when none waits for the answer, the page shows the words
   `dropped` needs a `--note`. A closed work takes no changes. `log.jsonl` keeps each park, resume and
   close with its reason.
 - [The page](#park-finish-and-drop-on-the-page) can do the same, with the same rules.
-- `work.max_active` in the global config limits the active works, and `work.close_questions`
-  asks for one `--answer` each when a work closes. The answers are in `log.jsonl`. Both are
-  refused in a `.workbench.yaml`.
-- Without a config nothing is limited. To keep fewer things open, add rules to the global config:
+- `work.close_questions` in the global config asks for one `--answer` each when a work closes. The
+  answers are in `log.jsonl`. It is refused in a `.workbench.yaml`, and without it nothing is asked:
 
   ```yaml
   # ~/.config/senpai/config.yaml
   work:
-    max_active: 3
     close_questions:
       - What still runs, and who owns it?
   ```
 
-  Once `max_active` works are active, `work new` and `work resume` are refused with a list of them.
-  A work without a goal stops counting when all its tasks are done. An open task makes it count again,
-  so that is refused too when there is no room.
 - `work.yaml` can hold keys of your own. senpai keeps them, and refuses a change that it
   cannot make without touching them.
 - An attachment can be up to 20 MiB, and its content stays in the history.
@@ -815,7 +809,7 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
 | **Park** | `work park` | A reason. Choose one, write one, or both |
 | **Finish** | `work close --outcome done` | No open task, no answer that waits for an agent, and the answers to `work.close_questions` |
 | **Drop** | `work close --outcome dropped` | A reason, no answer that waits for an agent, and the same answers |
-| **Resume**, **Reopen** | `work resume` | Room below `work.max_active`. When there is none, choose a work to park first, in one step |
+| **Resume**, **Reopen** | `work resume` | Nothing |
 
 - The buttons are at [the fixed address](#an-address-that-stays-the-same) and on
   [a phone](#the-page-for-phones) that you added. At an address with a token there are none.
@@ -823,10 +817,7 @@ A click on the title of a work shows **Park**, **Finish** and **Drop**. A work w
   services that run in its repositories. The page stops no service: use
   [**Running**](#the-programs-that-run-now).
 - When the work changed after you opened the box, senpai changes nothing and says so. A failed write
-  also leaves everything as it was, also when one work is parked to resume another.
-- Those two works are two files, the parked one first. When senpai is killed or the computer stops between
-  them, the first work is parked and the other one is not active yet. Press **Resume** or **Reopen**
-  again: there is room for it now. Its log then has that entry twice.
+  also leaves everything as it was.
 - Your typed text stays while the page updates, and also when you close the box, until you close the tab.
 - An answer to a closing question is under the title of the closed work.
 

@@ -2750,32 +2750,14 @@ test('a work that another one parked or closed meanwhile is not said to be done'
   assert.deepEqual([page.boxes.length, page.said], [0, ['Shop changed in the meantime and is closed now, so nothing is changed.']]);
 });
 
-test('a full limit shows the active works, and parks one to resume the other', async () => {
-  const data = inShop({max_active: 2});
-  const page = statePage(data, [{}]);
-  await page.context.resume(data.works[1], {});
-  assert.equal(page.title(), '2 works are active, and that is your limit');
-  assert.deepEqual(page.sent, []);
-  await page.press('Park Stock');
-  assert.equal(page.title(), 'Park Stock, and resume Gifts?');
-  await page.press('Back');
-  await page.press('Park Stock');
-  await page.press('Other work first');
-  await page.press('Park and resume');
-  assert.deepEqual(page.sent, [{work: 'gifts', from: 'parked', since: 40, to: 'active', first: {work: 'stock', since: null, note: 'Other work first'}}]);
-  assert.deepEqual([page.boxes.length, page.said], [0, ['Stock is parked, Gifts is active.']]);
-});
-
-test('a limit that only the service knows opens the same list, also when more than one is too many', async () => {
+test('a resume asks nothing, also beside other active works, and tells a refusal', async () => {
   const data = inShop();
-  const page = statePage(data, [{problem: 'x', limit: 1, active: ['shop', 'stock']}, {}]);
+  const page = statePage(data, [{}, {problem: 'Gifts changed in the meantime.', reason: 'moved'}]);
   await page.context.resume(data.works[1], {});
-  assert.equal(page.title(), '2 works are active, and your limit is 1');
-  assert.match(page.text(), /To resume Gifts, park 2 of them first\./);
-  await page.press('Park Shop');
-  await page.press('Now and then');
-  await page.press('Park');
-  assert.equal(page.sent[1].to, 'parked', 'one park alone makes no room, so it resumes nothing');
+  await page.context.resume(data.works[1], {});
+  const body = {work: 'gifts', from: 'parked', since: 40, to: 'active'};
+  assert.deepEqual(page.sent, [body, body]);
+  assert.deepEqual([page.boxes.length, page.said], [0, ['Gifts is active again.', 'Gifts changed in the meantime.']]);
 });
 
 test('a file on a phone opens inside senpai', () => {

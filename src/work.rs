@@ -43,9 +43,8 @@ Keep the tasks of each piece of work in senpai's private folder.
 --goal says in one line when the work is finished.
 --work defaults to SENPAI_WORK.
 
-The global config can hold rules; without them nothing is limited or asked:
+The global config can hold rules; without them nothing is asked:
   work:
-    max_active: 3                  no work starts or reopens once 3 are active
     close_questions:               close needs one --answer TEXT for each, in order
       - What still runs, and who owns it?
 ";
@@ -376,47 +375,8 @@ impl Store {
         Ok(work)
     }
 
-    pub(crate) fn no_room(&self, max_active: Option<usize>, without: &[&str]) -> Outcome<Option<NoRoom>> {
-        let Some(max) = max_active else { return Ok(None) };
-        let mut active = Vec::new();
-        for work in self.works()?.into_iter().filter(|work| work.state() == "active" && !without.contains(&work.id.as_str())) {
-            let line = match work.tasks() {
-                Ok(tasks) if work.is_over(tasks_left(&tasks)) => continue,
-                Ok(tasks) => work.list_line(&tasks),
-                Err(_) => format!("{}  {}: its tasks cannot be read\n", work.id, work.title),
-            };
-            active.push((work.id, line));
-        }
-        Ok((active.len() >= max).then_some(NoRoom { max, active }))
-    }
-
-    fn check_room(&self, max_active: Option<usize>) -> Outcome<()> {
-        self.no_room(max_active, &[])?.map_or(Ok(()), |no_room| Err(no_room.command_text()))
-    }
-
-    fn check_reopen(&self, work: &Work) -> Outcome<()> {
-        let is_finished = work.state() == "active" && work.tasks().is_ok_and(|tasks| work.is_over(tasks_left(&tasks)));
-        if is_finished { self.check_room(work_rules()?.max_active) } else { Ok(()) }
-    }
-
     fn works(&self) -> Outcome<Vec<Work>> {
         work_ids(&self.root)?.iter().map(|id| self.work(id)).collect()
-    }
-}
-
-pub(crate) struct NoRoom {
-    pub(crate) max: usize,
-    pub(crate) active: Vec<(String, String)>,
-}
-
-impl NoRoom {
-    pub(crate) fn command_text(&self) -> String {
-        let Self { max, active } = self;
-        let lines: String = active.iter().map(|(_, line)| line.as_str()).collect();
-        format!(
-            "{} works are active and the limit is {max}. Ask the person which one to close or park first:\n{lines}`senpai work close ID --outcome done`, `senpai work park ID --note TEXT`",
-            active.len()
-        )
     }
 }
 
@@ -480,7 +440,7 @@ impl Work {
         self.dir.join("log.jsonl")
     }
 
-    pub(crate) fn old_and_new_text(&self, keys: &[(&str, Option<&str>)]) -> Outcome<(String, String)> {
+    pub(crate) fn new_text(&self, keys: &[(&str, Option<&str>)]) -> Outcome<String> {
         let path = self.path_of_details();
         let old = fs::read_to_string(&path).map_err(|e| failed("read", &path, &e))?;
         let replaced = |line: &str| keys.iter().any(|(key, _)| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
@@ -505,7 +465,7 @@ impl Work {
             let names: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
             return Err(format!("unable to change {}: write {} there as plain `key: value` lines by hand first", path.display(), names.join(", ")));
         }
-        Ok((old, text))
+        Ok(text)
     }
 
     pub(crate) fn add_to_log(&self, entry: &Object) -> Outcome<()> {
@@ -740,7 +700,6 @@ fn work_new(argv: &[String]) -> Outcome<Reply> {
     let [title] = args.exactly(["TITLE"]).map_err(usage(WORK_USAGE))?;
     let title = one_line("title", title)?;
     let id = slug(&title).ok_or("the title needs at least one letter or digit from a-z or 0-9, and an id of at most 80 characters")?;
-    let rules = work_rules()?;
     let mut details = format!("title: {}\n", quoted(&title));
     if let Some(goal) = args.option("--goal") {
         details.push_str(&format!("goal: {}\n", quoted(&one_line("goal", goal)?)));
@@ -762,7 +721,6 @@ fn work_new(argv: &[String]) -> Outcome<Reply> {
     if dir.join("work.yaml").exists() {
         return Err(format!("the work {id:?} already exists"));
     }
-    store.check_room(rules.max_active)?;
     os::write_atomic(&dir.join("work.yaml"), details.as_bytes())?;
     store.record(&format!("work {id}"))?;
     Ok(Reply::Json(Value::Object(Object::new().with("work", id))))
@@ -787,8 +745,8 @@ fn saved(work: &Work, saved: Result<work_state::Saved, Refused>) -> Outcome<Repl
 
 fn change_state(id: &str, change: Change) -> Outcome<Reply> {
     let store = Store::open()?;
-    let changes = [(store.work(id)?, change)];
-    saved(&changes[0].0, work_state::make(&store, &changes))
+    let work = store.work(id)?;
+    saved(&work, work_state::make(&store, &work, &change))
 }
 
 fn work_set(argv: &[String]) -> Outcome<Reply> {
@@ -806,11 +764,8 @@ fn work_set(argv: &[String]) -> Outcome<Reply> {
     let store = Store::open()?;
     let keys: Vec<_> = texts.iter().map(|(key, text)| (*key, Some(text.as_str()))).collect();
     let work = store.work_to_change(id)?;
-    if args.option("--goal").is_some() {
-        store.check_reopen(&work)?;
-    }
     let planned = Planned::new(&work, &keys, None)?;
-    saved(&work, work_state::save(&store, vec![planned]))
+    saved(&work, work_state::save(&store, planned))
 }
 
 fn work_park(argv: &[String]) -> Outcome<Reply> {
@@ -911,9 +866,6 @@ fn task_add(argv: &[String]) -> Outcome<Reply> {
     let id = args.work()?;
     let store = Store::open()?;
     let work = store.work_to_change(&id)?;
-    if task.status != "done" {
-        store.check_reopen(&work)?;
-    }
     let task_id = work.ids()?.last().map_or(1, |last| last + 1);
     work.save(task_id, &mut task)?;
     question.save(&work, task_id, &task)?;
@@ -944,9 +896,6 @@ fn task_set(argv: &[String]) -> Outcome<Reply> {
         task.name = one_line("name", name)?;
     }
     if let Some(status) = args.option("--status") {
-        if status != "done" {
-            store.check_reopen(&work)?;
-        }
         task.status = status.to_string();
         task.waits = None;
         task.note = None;
