@@ -1303,6 +1303,8 @@ builds the release binaries and publishes them with their checksums
 - Owner-controlled code: [MIT](LICENSE).
 - Vendors retain their own MIT, ISC, BSD, Apache, dual MPL/Apache and OFL terms: [NOTICE](NOTICE).
 - Builds, hashes, existing modifications and version limits: [asset provenance](assets/PROVENANCE.md).
-- The film (`media/`) is not MIT-licensed. Its music is "anime" by PuyoPuyoMegaFan1234, an AI-generated track used
-  under the [Pixabay Content License](https://pixabay.com/service/license-summary/); its sky, senpai and robot art was
-  generated for this project with Google's Gemini image models. Share the film as it is; don't extract or reuse its music.
+- The film in the README is not MIT-licensed. Its music is "anime" by PuyoPuyoMegaFan1234, an AI-generated track used
+  under the [Pixabay Content License](https://pixabay.com/service/license-summary/); the pictures of Senpai and of the
+  hand with the stamp were generated for this project with Google's Gemini image tools. Everything else in it is drawn
+  by code and rendered with [Bloodshot](https://github.com/anomalyco/bloodshot). Share the film as it is; don't
+  extract or reuse its music.

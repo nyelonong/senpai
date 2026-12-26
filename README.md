@@ -9,6 +9,8 @@ senpai runs on your computer. It has no cloud service and no account.
 
 </div>
 
+https://github.com/user-attachments/assets/8517ec63-3e57-4d79-9881-f47352fd8b06
+
 ## 始め方 Start
 
 ```sh
