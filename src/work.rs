@@ -11,7 +11,7 @@ use crate::config::{Config, WorkRules};
 use crate::json::{self, Object, Value};
 use crate::pystr::PyStr;
 use crate::question::{self, Answer, Question};
-use crate::work_state::{self, Change, Planned, Refused};
+use crate::work_state::{self, Change, Closer, Planned, Refused};
 use crate::{diag, inbox, os, yaml};
 
 pub(crate) const WORK_ENV: &str = "SENPAI_WORK";
@@ -785,10 +785,10 @@ fn work_close(argv: &[String]) -> Outcome<Reply> {
     let id = named_work(&args)?;
     let outcome = args.option("--outcome").ok_or("close needs --outcome done or --outcome dropped")?;
     let note = args.option("--note").map(|note| one_line("--note text", note));
-    let answers = args.all("--answer").to_vec();
+    let by = Closer::Command { answers: args.all("--answer").to_vec() };
     let change = match outcome {
-        "done" => Change::Finish { note: note.transpose()?, answers },
-        "dropped" => Change::Drop { reason: note.ok_or("the outcome dropped needs --note with the reason")??, answers },
+        "done" => Change::Finish { note: note.transpose()?, by },
+        "dropped" => Change::Drop { reason: note.ok_or("the outcome dropped needs --note with the reason")??, by },
         _ => return Err(format!("unknown outcome {outcome:?}; use one of done, dropped")),
     };
     change_state(id, change)

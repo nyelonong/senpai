@@ -14,7 +14,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_late_copy_of_a_change_does_not_act_again", a_late_copy_of_a_change_does_not_act_again),
     ("a_change_that_is_not_understood_changes_nothing", a_change_that_is_not_understood_changes_nothing),
     ("the_page_learns_that_a_change_was_not_saved", the_page_learns_that_a_change_was_not_saved),
-    ("the_page_gets_the_rules_of_the_config_and_the_closing_answers", the_page_gets_the_rules_of_the_config_and_the_closing_answers),
+    ("the_page_shows_the_closing_answers", the_page_shows_the_closing_answers),
     ("only_a_signed_in_browser_at_the_fixed_address_changes_a_work", only_a_signed_in_browser_at_the_fixed_address_changes_a_work),
     ("a_phone_changes_a_work_only_from_its_own_page", a_phone_changes_a_work_only_from_its_own_page),
 ];
@@ -136,8 +136,8 @@ fn the_page_follows_the_rules_of_the_command() {
     let desk = page.desk();
     desk.ok(&["task", "add", "Refunds", "--status", "waiting", "--waits", "me"]);
     let question = page.service.get("/api/works/build-with-ai/1", Some(&page.key)).json()["question"].clone();
-    let finish = json!({"work": ID, "from": "active", "to": "done", "answers": []});
-    let drop = json!({"work": ID, "from": "active", "to": "dropped", "note": "Too large", "answers": []});
+    let finish = json!({"work": ID, "from": "active", "to": "done"});
+    let drop = json!({"work": ID, "from": "active", "to": "dropped", "note": "Too large"});
     assert_eq!(page.refused(finish.clone(), 409)["reason"], json!("open"));
     let answer = json!({"work": ID, "task": 1, "question": question, "text": "By card"}).to_string();
     assert_eq!(page.service.call("POST", &page.service.host(), "/api/task-answer", Some(&page.key), &[], &answer).status, 204);
@@ -159,18 +159,15 @@ fn the_page_follows_the_rules_of_the_command() {
     desk.ok(&["task", "set", "1", "--status", "later"]);
 
     desk.configure("work:\n  close_questions:\n    - What still runs?\n");
-    assert_eq!(page.refused(finish.clone(), 409)["reason"], json!("questions"));
-    let answered = |body: &Value, question: &str, answer: &str| { let mut body = body.clone(); body["answers"] = json!([[question, answer]]); body };
-    assert_eq!(page.refused(answered(&finish, "What did it cost?", "Nothing"), 409)["reason"], json!("questions"));
-    assert!(page.refused(answered(&finish, "What still runs?", " "), 500)["error"].as_str().unwrap().contains("empty"));
-    page.ok(answered(&finish, "What still runs?", "Nothing"));
+    desk.refused(&["work", "close", ID, "--outcome", "done"], "What still runs?");
+    page.ok(finish);
     assert_eq!(desk.work(ID)["outcome"], json!("done"));
     page.ok(json!({"work": ID, "from": "closed", "to": "active"}));
-    page.ok(answered(&drop, "What still runs?", "The mail"));
+    page.ok(drop);
     assert_eq!((&desk.work(ID)["outcome"], &desk.work(ID)["note"]), (&json!("dropped"), &json!("Too large")));
     let entries = read_entries(&desk.file("log.jsonl"));
     let last = entries.last().unwrap();
-    assert_eq!((&last["text"], &last["answers"]), (&json!("Closed as dropped: Too large"), &json!([{"question": "What still runs?", "answer": "The mail"}])));
+    assert_eq!((&last["text"], last.get("answers")), (&json!("Closed as dropped: Too large"), None));
 }
 
 fn changes_at_once_are_all_saved() {
@@ -232,7 +229,7 @@ fn a_change_that_is_not_understood_changes_nothing() {
     page.refused(json!([]), 400);
     let bad = [
         ("work", json!("../shop")), ("work", json!(7)), ("to", json!("deleted")), ("note", json!("  ")), ("note", json!("two\nlines")), ("since", json!("now")),
-        ("note", json!("long ".repeat(50))), ("answers", json!([["What still runs?"]])), ("from", Value::Null),
+        ("note", json!("long ".repeat(50))), ("from", Value::Null),
     ];
     for (key, value) in bad {
         let mut body = park(ID);
@@ -256,13 +253,11 @@ fn the_page_learns_that_a_change_was_not_saved() {
     assert!(!desk.file("log.jsonl").exists());
 }
 
-fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
+fn the_page_shows_the_closing_answers() {
     let page = Page::new();
     let desk = page.desk();
     let data = || page.service.get("/api/works", Some(&page.key)).json();
-    assert!(data().get("close_questions").is_none());
     desk.configure("work:\n  close_questions:\n    - What still runs?\n");
-    assert_eq!(data()["close_questions"], json!(["What still runs?"]));
     assert_eq!(data()["works"][0]["closing"], Value::Null);
     let answers = json!([{"question": "What still runs?", "answer": "The mail"}]);
     desk.ok(&["work", "close", ID, "--outcome", "done", "--answer", "The mail"]);
@@ -276,6 +271,7 @@ fn the_page_gets_the_rules_of_the_config_and_the_closing_answers() {
     assert_eq!(data()["works"][0]["closing"], Value::Null);
     desk.configure("work:\n  close_questions: none\n");
     assert_eq!(data()["works"][0]["state"], json!("active"), "a damaged config hides no work");
+    page.ok(json!({"work": ID, "from": "active", "to": "done"}));
 }
 
 fn only_a_signed_in_browser_at_the_fixed_address_changes_a_work() {
@@ -316,6 +312,6 @@ fn a_phone_changes_a_work_only_from_its_own_page() {
     assert_eq!((again.status, state()), (409, json!("parked")), "{}", again.text());
     let resume = json!({"work": ID, "from": "parked", "to": "active"}).to_string();
     assert_eq!((phones.call(&cookie, "POST", path, &resume).status, state()), (204, json!("active")));
-    let closed = json!({"work": ID, "from": "active", "to": "done", "answers": []}).to_string();
+    let closed = json!({"work": ID, "from": "active", "to": "done"}).to_string();
     assert_eq!((phones.call(&cookie, "POST", path, &closed).status, state()), (204, json!("closed")));
 }

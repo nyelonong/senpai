@@ -9,7 +9,6 @@ const PARK_REASONS = ["Waits for somebody", "Other work first", "Now and then"];
 const REFUSED = {
   open: "A task opened in the meantime, so nothing is changed.",
   unread: "Your answer to a task is not read yet, so nothing is changed.",
-  questions: "The closing questions changed in the meantime, so nothing is changed.",
   moved: "This work changed in the meantime, so nothing is changed.",
 };
 
@@ -118,14 +117,11 @@ function stateForm(work, to, host, notice = "") {
   const key = "state " + work.id + " " + to;
   const draft = readDraft(key);
   let option = PARK_REASONS.includes(draft?.option) ? draft.option : null;
-  const questions = to === "parked" ? [] : works.close_questions || [];
-  const note = to === "done" ? null : line("Reason", to === "parked" ? "Add a note, or write your own reason" : questions.length ? "" : "Why does it stop?", draft?.note || "");
+  const note = to === "done" ? null : line("Reason", to === "parked" ? "Add a note, or write your own reason" : "Why does it stop?", draft?.note || "");
   const picks = to !== "parked" ? [] : PARK_REASONS.map(reason => button(reason, () => {
     option = option === reason ? null : reason;
     change();
   }));
-  const fields = questions.map(question => line(question, "", draft?.answers?.[question] || ""));
-  const texts = [note, ...fields].filter(Boolean);
   const error = el("p", "error");
   error.setAttribute("role", "alert");
   const reason = () => [option, lineOf(note)].filter(Boolean).join(": ");
@@ -134,7 +130,7 @@ function stateForm(work, to, host, notice = "") {
   const send = button(verb, async () => {
     isSending = true;
     show("");
-    const answer = await changeState({work: work.id, from: work.state, since: work.since, to, note: reason(), answers: questions.map((question, i) => [question, lineOf(fields[i])])});
+    const answer = await changeState({work: work.id, from: work.state, since: work.since, to, note: reason()});
     isSending = false;
     if (!answer.problem) {
       keepDraft(key, null);
@@ -154,23 +150,21 @@ function stateForm(work, to, host, notice = "") {
   send.className = to === "dropped" ? "danger" : "primary";
 
   function show(problem) {
-    const most = Math.max([...reason()].length, ...fields.map(field => [...lineOf(field)].length));
+    const length = [...reason()].length;
     picks.forEach((node, i) => node.setAttribute("aria-pressed", String(PARK_REASONS[i] === option)));
-    error.textContent = most > MOST_CHARS ? "Keep it to " + MOST_CHARS + " characters. This is " + (most - MOST_CHARS) + " too long." : problem;
-    for (const node of [...picks, ...texts, cancel]) node.disabled = isSending;
-    send.disabled = isSending || most > MOST_CHARS || Boolean(note && !reason()) || fields.some(field => !lineOf(field));
+    error.textContent = length > MOST_CHARS ? "Keep it to " + MOST_CHARS + " characters. This is " + (length - MOST_CHARS) + " too long." : problem;
+    for (const node of [...picks, note, cancel].filter(Boolean)) node.disabled = isSending;
+    send.disabled = isSending || length > MOST_CHARS || Boolean(note && !reason());
     send.textContent = isSending ? busy : verb;
   }
   function change() {
-    const answers = Object.fromEntries(questions.map((question, i) => [question, fields[i].value]));
-    keepDraft(key, {option, note: note?.value || "", answers});
+    keepDraft(key, {option, note: note.value});
     show("");
   }
-  texts.forEach(node => node.addEventListener("input", change));
+  note?.addEventListener("input", change);
   show("");
   host.show(verb + " " + work.title + "?", [before, lead(work, to), stateFacts(work, to),
-    picks.length ? el("div", "answers", ...picks) : null, note && questions.length ? el("label", "", "Why does it stop?") : null, note,
-    ...questions.flatMap((question, i) => [el("label", "", question), fields[i]]), error, el("div", "choices", cancel, send)]);
+    picks.length ? el("div", "answers", ...picks) : null, note, error, el("div", "choices", cancel, send)]);
 }
 
 const changeState = body => send("work-state", body);

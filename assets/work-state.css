@@ -16,8 +16,6 @@ dialog.state{width:min(480px,calc(100vw - 24px))}
 .state .answers{margin:0 0 10px}
 .state .answers button{min-height:36px;padding:6px 14px}
 .state textarea{min-height:46px}
-.state label{display:block;margin:0 0 6px;font-weight:600}
-.state textarea+label{margin-top:14px}
 .state .hand{margin:0 0 4px}
 .facts{margin:0 0 16px;padding:0;list-style:none;border-top:1px solid var(--line-soft)}
 .facts li,.facts a{display:flex;align-items:center;gap:12px;min-height:38px;color:inherit;text-decoration:none}

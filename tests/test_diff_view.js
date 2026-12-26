@@ -2680,7 +2680,7 @@ test('a park needs a reason, and a page that got no answer keeps the words', asy
   page.context.stateBox('shop', 'parked').turnTo('parked');
   assert.equal(page.inBox(node => node.tag === 'textarea')[0].value, ' the\tbank ');
   await page.press('Park');
-  const body = {work: 'shop', from: 'active', since: null, to: 'parked', note: 'Waits for somebody: the bank', answers: []};
+  const body = {work: 'shop', from: 'active', since: null, to: 'parked', note: 'Waits for somebody: the bank'};
   assert.deepEqual(page.sent, [body, body]);
   assert.deepEqual([page.boxes.length, page.said, page.drafts.size], [0, ['Shop is parked.'], 0]);
 });
@@ -2727,15 +2727,14 @@ test('a work with open tasks or an unread answer cannot finish, and says the way
   assert.deepEqual(page.sent, []);
 });
 
-test('a finish asks the closing questions, and a task that opens meanwhile stops it with the reason', async () => {
-  const data = inShop({close_questions: ['What still runs?']});
+test('a finish asks nothing, and a task that opens meanwhile stops it with the reason', async () => {
+  const data = inShop();
   data.works[0].tasks = [shopTask(1, 'done')];
   const page = statePage(data, [{problem: 'x', reason: 'open'}], {meanwhile: data => { data.works[0].tasks.push(shopTask(2, 'todo')); }});
   page.context.stateBox('shop', 'done').turnTo('done');
-  assert.equal(page.named('Finish').disabled, true);
-  page.write('Nothing');
+  assert.deepEqual(page.inBox(node => node.tag === 'textarea'), []);
   await page.press('Finish');
-  assert.deepEqual(page.sent[0].answers, [['What still runs?', 'Nothing']]);
+  assert.deepEqual(page.sent, [{work: 'shop', from: 'active', since: null, to: 'done', note: ''}]);
   assert.equal(page.title(), 'Shop is not finished yet');
   assert.match(page.text(), /A task opened in the meantime, so nothing is changed\./);
   assert.deepEqual(page.said, []);

@@ -13,9 +13,14 @@ use crate::work::{check_work_id, one_line, work_rules, Outcome, Store, Work, OPE
 
 pub(crate) enum Change {
     Park { reason: String },
-    Finish { note: Option<String>, answers: Vec<String> },
-    Drop { reason: String, answers: Vec<String> },
+    Finish { note: Option<String>, by: Closer },
+    Drop { reason: String, by: Closer },
     Resume,
+}
+
+pub(crate) enum Closer {
+    Command { answers: Vec<String> },
+    Page,
 }
 
 pub(crate) enum Refused {
@@ -65,7 +70,7 @@ impl Refused {
             Self::Closed | Self::AlreadyActive => (409, says("This work changed in the meantime, so nothing is changed.")),
             Self::OpenTasks(_) => conflict("open", "This work still has open tasks, so nothing is changed."),
             Self::UnreadAnswer(_) => conflict("unread", "No agent has read your answer yet, so nothing is changed."),
-            Self::Answers { .. } => conflict("questions", "The closing questions changed in the meantime, so nothing is changed."),
+            Self::Answers { .. } => (500, says("Nothing is changed. The closing questions have no answer.")),
             Self::Cannot(error) | Self::NotSaved(error) => (500, says(&format!("Nothing is changed. {error}"))),
         }
     }
@@ -119,11 +124,14 @@ fn plan<'a>(work: &'a Work, change: &Change) -> Result<Planned<'a>, Refused> {
     if was_closed && !matches!(change, Change::Resume) {
         return Err(Refused::Closed);
     }
-    let close = |outcome: &str, note: Option<&str>, answers: &[String]| {
+    let close = |outcome: &str, note: Option<&str>, by: &Closer| {
         if let Some(task) = unread_answer(work)? {
             return Err(Refused::UnreadAnswer(task));
         }
-        let answers = answered(&work_rules()?.close_questions, answers)?;
+        let answers = match by {
+            Closer::Command { answers } => answered(&work_rules()?.close_questions, answers)?,
+            Closer::Page => Vec::new(),
+        };
         let mut entry = entry(closed_as(outcome, note));
         if !answers.is_empty() {
             entry.insert("answers", Value::Array(answers));
@@ -134,14 +142,14 @@ fn plan<'a>(work: &'a Work, change: &Change) -> Result<Planned<'a>, Refused> {
         Change::Park { reason } => {
             Ok(Planned::new(work, &vec![("state", Some("parked")), ("note", Some(reason))], Some(entry(parked(reason))))?)
         }
-        Change::Finish { note, answers } => {
+        Change::Finish { note, by } => {
             let open = open_tasks(work)?;
             if !open.is_empty() {
                 return Err(Refused::OpenTasks(open));
             }
-            close("done", note.as_deref(), answers)
+            close("done", note.as_deref(), by)
         }
-        Change::Drop { reason, answers } => close("dropped", Some(reason), answers),
+        Change::Drop { reason, by } => close("dropped", Some(reason), by),
         Change::Resume => {
             if work.state() == "active" {
                 return Err(Refused::AlreadyActive);
@@ -270,7 +278,6 @@ struct Asked {
     /// The `last_state_change` that the person saw. A page from an earlier senpai does not send it.
     since: Option<Option<i128>>,
     change: Change,
-    questions: Option<Vec<String>>,
 }
 
 impl Asked {
@@ -285,37 +292,26 @@ impl Asked {
             Some(since) => Some(Some(since.as_int().ok_or("since must be a number of the list")?)),
         };
         let reason = || one_line("reason", &text("note").unwrap_or_default());
-        let pairs = sent.get("answers").and_then(Value::as_array).into_iter().flatten().map(|pair| match pair.as_array().map(|pair| pair.as_slice()) {
-            Some([question, answer]) => Some((question.as_pystr()?.display(), answer.as_pystr()?.display())),
-            _ => None,
-        });
-        let (questions, answers) = pairs.collect::<Option<Vec<_>>>().ok_or("each answer needs its question")?.into_iter().unzip();
-        let to = text("to").unwrap_or_default();
-        let change = match to.as_str() {
+        let change = match text("to").unwrap_or_default().as_str() {
             "active" => Change::Resume,
             "parked" => Change::Park { reason: reason()? },
-            "done" => Change::Finish { note: None, answers },
-            "dropped" => Change::Drop { reason: reason()?, answers },
+            "done" => Change::Finish { note: None, by: Closer::Page },
+            "dropped" => Change::Drop { reason: reason()?, by: Closer::Page },
             _ => return Err("the new state must be active, parked, done or dropped".into()),
         };
         let from = text("from").ok_or("name the state that the work has now")?;
-        Ok(Self { id, from, since, change, questions: ["done", "dropped"].contains(&to.as_str()).then_some(questions) })
+        Ok(Self { id, from, since, change })
     }
 }
 
 pub(crate) fn change_from_page(body: &[u8]) -> Result<(), PageRefusal> {
-    let Asked { id, from, since: seen, change, questions } = Asked::parse(body).map_err(|error| (400, says(&format!("Nothing is changed: {error}."))))?;
+    let Asked { id, from, since: seen, change } = Asked::parse(body).map_err(|error| (400, says(&format!("Nothing is changed: {error}."))))?;
     let failure = |error| Refused::Cannot(error).for_page();
     let store = Store::open_existing().map_err(failure)?.ok_or_else(|| (409, says("This work is not there any more.")))?;
     let work = store.work(&id).map_err(failure)?;
     let now = work.state();
     if now != from || seen.is_some_and(|seen| seen != last_state_change(&work)) {
         return Err((409, says(&format!("{} changed in the meantime and is {now} now, so nothing is changed.", work.title)).with("reason", "moved")));
-    }
-    if let Some(questions) = questions {
-        if questions != work_rules().map_err(failure)?.close_questions {
-            return Err(Refused::Answers { given: 0, questions }.for_page());
-        }
     }
     let saved = make(&store, &work, &change).map_err(Refused::for_page)?;
     if let Some(error) = saved.not_in_history {
