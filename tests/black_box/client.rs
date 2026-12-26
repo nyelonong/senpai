@@ -2404,9 +2404,7 @@ fn live_diagnostics_arrive_before_decision_and_cancellation_reaps_reviewer() {
     assert!(child.try_wait().expect("poll").is_none());
     let state = case.read_recovery("state.json");
     assert_eq!(state["state"], json!("reviewing"));
-    let reviewer_pid = case.read_recovery("process.json")["reviewer_pid"]
-        .as_i64()
-        .expect("reviewer_pid") as i32;
+    let reviewer_pid = wait_for(10.0, "the pid of the reviewer", || case.read_recovery("process.json")["reviewer_pid"].as_i64()) as i32;
     // SAFETY: plain signal delivery to a child this test started.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let mut child = guard.child.take().expect("child");

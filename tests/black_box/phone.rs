@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::address::ActivatedService;
@@ -142,10 +142,15 @@ esac
     }
 
     pub fn command<'a>(&self, desk: &Desk, args: &[&str]) -> &'a mut Command {
-        let path = format!("{}:/usr/bin:/bin", self.0.display());
         let command = Box::leak(Box::new(desk.command(args)));
-        command.env("PATH", path).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1")
+        command.env("PATH", path_with(&self.0)).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1")
     }
+}
+
+/// Without the fake one in `folder`, a real `tailscale` in `/usr/bin` could share the page of a test.
+pub fn path_with(folder: &Path) -> String {
+    let system = if folder.join("tailscale").exists() { ":/usr/bin:/bin" } else { "" };
+    format!("{}{system}", folder.display())
 }
 
 pub struct Phones {

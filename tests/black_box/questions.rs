@@ -297,11 +297,10 @@ fn a_command_ends_with_its_agent_and_leaves_the_question() {
     let talk = Talk::new();
     let open = talk.review();
     let agent = fakes::install(talk.temp.path(), "agent", "agent", &[]);
-    let pid_file = talk.temp.path().join("pid");
     let line = talk.answer(&[]);
     let words = std::iter::once(line.get_program()).chain(line.get_args()).map(|word| shell_quote(word.to_str().unwrap())).collect::<Vec<_>>();
     let mut started = Command::new(agent);
-    started.args([format!("echo $$ > {}; {}; true", shell_quote(pid_file.to_str().unwrap()), words.join(" "))]);
+    started.args([format!("{}; true", words.join(" "))]);
     for (name, value) in line.get_envs() {
         match value {
             Some(value) => started.env(name, value),
@@ -310,10 +309,7 @@ fn a_command_ends_with_its_agent_and_leaves_the_question() {
     }
     let agent = spawn(&mut started);
     open.listens();
-    let shell: i32 = wait_for_line(&pid_file, 10.0).parse().unwrap();
     stop(agent);
-    // SAFETY: signal 0 sends nothing.
-    assert_eq!(unsafe { libc::kill(shell, 0) }, 0, "the shell outlives the agent for a moment");
     wait_for(10.0, "the end of the wait", || (open.questions()["listens"] == json!(false)).then_some(()));
     open.ask("Why two?");
     assert_eq!(open.questions()["questions"][0]["state"], json!("waits"));

@@ -371,7 +371,7 @@ fn a_serve_without_a_socket_is_refused() {
 
 pub fn address(desk: &Desk, args: &[&str]) -> Run {
     let mut command = desk.command(&[&["address"], args].concat());
-    let path = format!("{}:/usr/bin:/bin", desk.tmp.path().join("tailscale").display());
+    let path = crate::phone::path_with(&desk.tmp.path().join("tailscale"));
     run(command.env("PATH", path).env("HOME", desk.tmp.path()).env(NO_BROWSER_ENV, "1"))
 }
 
