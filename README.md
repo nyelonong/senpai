@@ -7,10 +7,6 @@
 Review what your coding agents wrote, answer their questions, and follow their tasks.
 senpai runs on your computer. It has no cloud service and no account.
 
-https://github.com/user-attachments/assets/ca54d78c-e9fb-4deb-b499-7c11f3181977
-
-<sub>Sound on. No player? <a href="media/senpai-film.mp4">Download the film</a>, or see the <a href="media/senpai-film-poster.jpg">poster</a>.</sub>
-
 </div>
 
 ## 始め方 Start
