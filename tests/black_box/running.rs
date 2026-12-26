@@ -166,24 +166,49 @@ mod macos {
             Program::from(&said)
         }
 
-        fn start_agent(&self, folder: &Path, command: &str) -> Ended {
+        fn agent_program(&self) -> PathBuf {
             let claude = self.desk.tmp.path().join("claude");
             if !claude.exists() {
                 std::os::unix::fs::symlink("/bin/bash", &claude).unwrap();
             }
-            let mut agent = Command::new(claude);
+            claude
+        }
+
+        fn start_agent(&self, folder: &Path, command: &str) -> Ended {
+            let mut agent = Command::new(self.agent_program());
             agent.args(["-c", command, LISTEN]).current_dir(folder);
             Ended(spawn(isolate(&mut agent).env("SAID", self.said())))
         }
+
+        fn start_agent_in_a_terminal(&self, folder: &Path, command: &str) -> Ended {
+            let mut terminal = new_terminal(folder);
+            terminal.arg(self.agent_program()).args(["-c", command]);
+            Ended(spawn(&mut terminal))
+        }
+    }
+
+    /// Apart from the terminal of the test run, or `script` is a program of the project too.
+    fn new_terminal(folder: &Path) -> Command {
+        use std::os::unix::process::CommandExt;
+        let mut terminal = Command::new("/usr/bin/script");
+        isolate(&mut terminal).args(["-q", "/dev/null"]).current_dir(folder);
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            terminal.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        terminal
     }
 
     pub fn a_service_is_marked_when_its_terminal_closes() {
         let running = Running::new("");
         let shop = running.project("shop");
         let said = running.said();
-        let mut terminal = Command::new("/usr/bin/script");
-        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", r#"/usr/bin/perl -e "$0" & wait"#, LISTEN]).current_dir(&shop);
-        let terminal = Ended(spawn(isolate(&mut terminal).env("SAID", &said)));
+        let mut terminal = new_terminal(&shop);
+        terminal.args(["/bin/sh", "-c", r#"/usr/bin/perl -e "$0" & wait"#, LISTEN]);
+        let terminal = Ended(spawn(terminal.env("SAID", &said)));
         let service = Program::from(&said);
         let shown = running.only(&shop);
         assert_eq!((&shown["kind"], &shown["ports"], &shown["check"]), (&json!("service"), &json!([service.port]), &Value::Null), "{shown}");
@@ -276,10 +301,13 @@ mod macos {
         {
             let running = Running::new(config);
             let shop = running.project("shop");
-            let agent = running.start_agent(&shop, "/usr/bin/perl -e 'sleep 1 while getppid != 1'; :");
+            let _terminal = running.start_agent_in_a_terminal(&shop, "echo $$ > pid; /usr/bin/perl -e 'sleep 1 while getppid != 1'; :");
+            let agent = wait_for_line(&shop.join("pid"), 10.0).trim().parse::<i32>().unwrap();
             // Its child has the name of the agent too until it becomes `perl`.
-            let shown = wait_for(5.0, "the agent", || running.programs(&shop).into_iter().find(|program| pids(std::slice::from_ref(program)) == [agent.0.id() as i32]));
-            wait_for(5.0, "perl", || (running.programs(&shop).len() == 1).then_some(()));
+            let shown = wait_for(5.0, "the agent alone", || {
+                let mut shown = running.programs(&shop);
+                (pids(&shown) == [agent]).then(|| shown.remove(0))
+            });
             assert_eq!(shown["check"], Value::Null);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
             let report = json!({"agent": "claude", "session": "one", "askers": [], "folder": shop, "state": "done", "at": now - days * 86400, "target": null});

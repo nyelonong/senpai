@@ -108,7 +108,7 @@ fn socket_path() -> Result<PathBuf> {
 /// Identifies the installed binary, so a client never talks to a service
 /// built from different code.
 fn build_id() -> String {
-    let stamp = std::env::current_exe()
+    let stamp = os::own_program()
         .and_then(std::fs::metadata)
         .and_then(|m| m.modified())
         .ok()
@@ -158,7 +158,7 @@ fn spawn_service(dir: &std::path::Path) -> Result<()> {
 }
 
 pub(crate) fn spawn_apart(dir: &std::path::Path, prepare: impl FnOnce(&mut Command)) -> Result<()> {
-    let exe = std::env::current_exe().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
+    let exe = os::own_program().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
     let log_path = dir.join(LOG_FILE);
     let log = std::fs::OpenOptions::new()
         .create(true)

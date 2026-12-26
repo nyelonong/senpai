@@ -155,7 +155,7 @@ fn ask_help(program: &Path, subcommands: &[String], wait: Duration) -> Outcome<O
 }
 
 fn running_senpai() -> Option<PathBuf> {
-    std::env::current_exe().ok()
+    os::own_program().ok()
 }
 
 fn installed(tool: &str) -> Option<PathBuf> {

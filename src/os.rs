@@ -1,7 +1,7 @@
 //! The `os.path`, time and randomness helpers the Python client relied on,
 //! with the same results for the same inputs.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -347,6 +347,19 @@ pub fn is_program(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// The path of senpai itself. A service can still run after an update replaced
+/// its file, and then Linux adds a mark to the path of the old one.
+pub fn own_program() -> std::io::Result<PathBuf> {
+    Ok(without_mark_of_linux(std::env::current_exe()?))
+}
+
+fn without_mark_of_linux(path: PathBuf) -> PathBuf {
+    match path.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+        Some(replaced) if !path.exists() => PathBuf::from(OsStr::from_bytes(replaced)),
+        _ => path,
+    }
+}
+
 pub fn programs(name: &str) -> impl Iterator<Item = PathBuf> + '_ {
     let folders: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
     folders.into_iter().map(move |folder| folder.join(name)).filter(|path| is_program(path))
@@ -414,6 +427,14 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn senpai_finds_its_own_file_after_an_update() {
+        let own = own_program().unwrap();
+        let marked = PathBuf::from(format!("{} (deleted)", own.display()));
+        assert_eq!(without_mark_of_linux(marked), own);
+        assert_eq!(without_mark_of_linux(own.clone()), own);
+    }
 
     #[test]
     fn a_time_is_read_back_from_its_text() {

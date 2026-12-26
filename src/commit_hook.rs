@@ -162,7 +162,7 @@ impl HookFolder {
         let git = GitWith(variables);
         let file = path.join(PLAN);
         fs::write(&file, json::dumps(&plan.to_value(), json::DEFAULT)).map_err(failed(&file))?;
-        let senpai = std::env::current_exe().map_err(|e| Error::Other(format!("unable to locate senpai: {e}")))?;
+        let senpai = os::own_program().map_err(|e| Error::Other(format!("unable to locate senpai: {e}")))?;
         let names = files_in(os::os_path(&plan.hooks))?.into_iter().filter(|file| os::is_program(&file.path())).map(|file| file.file_name()).filter(|name| name != HOOK);
         for name in names.chain([HOOK.into()]) {
             let link = path.join(name);

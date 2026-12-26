@@ -68,7 +68,7 @@ pub fn resolve_timeout() -> Result<Option<u64>> {
 /// Turns a reviewer name or launcher path into argv.
 pub fn resolve_launcher_command(launcher: &str) -> Result<Vec<String>> {
     if launcher == HTML_REVIEWER {
-        let exe = std::env::current_exe().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
+        let exe = os::own_program().map_err(|e| Error::Launcher(format!("unable to locate senpai: {e}")))?;
         return Ok(vec![exe.to_string_lossy().into_owned(), "html-review".into()]);
     }
     if std::fs::metadata(launcher).map(|m| m.is_file()).unwrap_or(false) {

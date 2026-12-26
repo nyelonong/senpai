@@ -320,7 +320,7 @@ fn pi_place(home: &Path, action: Action) -> Result<Place, String> {
 }
 
 pub fn plan(home: &Path, action: Action) -> Result<Vec<Place>, String> {
-    let binary = std::env::current_exe().map_err(|e| format!("unable to locate the senpai binary: {e}"))?;
+    let binary = os::own_program().map_err(|e| format!("unable to locate the senpai binary: {e}"))?;
     let program = shell_word(&binary)?;
     let mut places = Vec::new();
     for path in claude_files(home) {

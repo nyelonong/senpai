@@ -299,7 +299,7 @@ fn remove_file(path: &Path) -> Result<(), String> {
 }
 
 fn desired_files(policy: &ReviewPolicy) -> Result<(String, String), String> {
-    let binary = std::env::current_exe().map_err(|e| format!("unable to locate the senpai binary: {e}"))?;
+    let binary = os::own_program().map_err(|e| format!("unable to locate the senpai binary: {e}"))?;
     Ok((format_gate_inc(&binary)?, format_senpai_inc(policy.global, &policy.roots)?))
 }
 

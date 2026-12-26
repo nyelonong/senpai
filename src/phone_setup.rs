@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::json::{self, Object, Value};
 use crate::phone::Phones;
 use crate::phone_ask::{self, Asks};
-use crate::{html, inbox, phone_page};
+use crate::{html, inbox, os, phone_page};
 
 const CHECK_LIMIT: Duration = Duration::from_secs(8);
 pub(crate) const REPORT_OP: &str = "phone-setup";
@@ -35,7 +35,7 @@ fn trouble(kind: &str, text: &str) -> Object {
 
 /// The commands of Tailscale can hang, and only a process can be ended.
 fn check(door: Option<u16>, port: Option<u16>) -> Object {
-    let Ok(exe) = std::env::current_exe() else { return trouble("other", "senpai did not find its own program.") };
+    let Ok(exe) = os::own_program() else { return trouble("other", "senpai did not find its own program.") };
     let mut command = Command::new(exe);
     command.args(["phone", "turn-on", "--check", &door.map_or("none".to_string(), |door| door.to_string())]).process_group(0);
     if let Some(port) = port {

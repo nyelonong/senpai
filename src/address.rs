@@ -299,7 +299,7 @@ impl Agent {
     }
 
     fn text(&self, port: u16, has_door: bool) -> Result<String> {
-        let exe = std::env::current_exe().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
+        let exe = os::own_program().map_err(|e| other(format!("unable to locate senpai: {e}")))?;
         let utf8 = |path: &Path| path.to_str().map(xml).ok_or_else(|| other(format!("the path is not UTF-8: {}", path.display())));
         let environment = environment(|name| std::env::var(name).ok());
         let socket = |host: IpAddr, port: u16| {
