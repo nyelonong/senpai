@@ -11,7 +11,7 @@ checksum. It has builds for macOS and Linux on ARM64 and x86_64. Run it again to
 the result with `senpai --version`. senpai needs Git and a local browser, not Node or Python.
 
 Set `SENPAI_INSTALL_DIR` to change the prebuilt binary's installation directory
-or `SENPAI_VERSION` to select a release tag, such as `v0.8.3`.
+or `SENPAI_VERSION` to select a release tag, such as `v0.9.0`.
 
 With Rust:
 
