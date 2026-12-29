@@ -32,6 +32,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_stopped_service_ends_the_wait_with_an_error", a_stopped_service_ends_the_wait_with_an_error),
     ("a_document_review_takes_questions", a_document_review_takes_questions),
     ("a_box_and_a_part_of_a_guide_take_questions", a_box_and_a_part_of_a_guide_take_questions),
+    ("a_box_of_a_story_takes_questions", a_box_of_a_story_takes_questions),
     ("waiting_for_a_question_leaves_the_processor_alone", waiting_for_a_question_leaves_the_processor_alone),
     ("an_open_page_hears_that_another_one_continues", an_open_page_hears_that_another_one_continues),
     ("wrong_arguments_are_refused", wrong_arguments_are_refused),
@@ -608,6 +609,23 @@ fn a_box_and_a_part_of_a_guide_take_questions() {
     let waits = open.listen(&["--question", "1", "--text", "To count."]);
     assert_eq!(open.post("ask", json!({"id": "b", "text": "Why now?", "about": {"scope": "section", "name": "How the shop sells"}})).status, 200);
     assert_eq!(heard(waits)["question"]["about"], json!({"scope": "section", "name": "How the shop sells"}));
+}
+
+fn a_box_of_a_story_takes_questions() {
+    let talk = Talk::new();
+    let repo = talk.repo.canonicalize().unwrap();
+    let scope = ["--criterion", "ship it", "--repo", repo.to_str().unwrap()];
+    let fingerprint = run(&mut talk.command(&[&["preflight"], &scope[..]].concat())).json()["fingerprint"].clone();
+    let guide = json!({"version": 3, "fingerprint": fingerprint, "title": "Two cups", "story": "Ana buys two cups.",
+        "boxes": [{"id": "till", "text": "The till prints 2",
+            "code": [{"repository": repo, "path": "a.py", "lines": [1, 2], "starts": "print", "text": "It prints."}]}]});
+    let file = talk.temp.path().join("guide.json");
+    write(&file, &guide.to_string());
+    let open = talk.opens(&[&["review"], &scope[..], &["--guide", file.to_str().unwrap()]].concat(), |_| ());
+    let waits = open.listen(&[]);
+    assert_eq!(open.post("ask", json!({"id": "a", "text": "Why?", "about": {"scope": "part", "name": "shelf"}})).status, 400);
+    assert_eq!(open.post("ask", json!({"id": "b", "text": "Why ask?", "about": {"scope": "part", "name": "till"}})).status, 200);
+    assert_eq!(heard(waits)["question"]["about"], json!({"scope": "part", "id": "till", "name": "The till prints 2"}));
 }
 
 fn waiting_for_a_question_leaves_the_processor_alone() {

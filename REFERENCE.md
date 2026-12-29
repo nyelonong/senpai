@@ -131,8 +131,9 @@ The command waits without a poll and prints one JSON line:
 
 ## Guided Diff
 
-A guide has one of two formats. [Version 2](#guide-version-2) opens on a guide whose parts are
-linked to lines of the change, with **All code** as the last tab. With version 1, or without a guide,
+A guide has one of three formats. [Version 3](#guide-version-3) opens on one sentence and one diagram, and a
+click on a box shows its code. [Version 2](#guide-version-2) opens on sections whose parts are
+linked to lines of the change. Both have **All code** as the last tab. With version 1, or without a guide,
 **Diff** is the default and **Guided** shows an overview, before/after cards,
 optional flow labels, a diagram, UI screenshots, and explained chapters beside
 the same real diffs. Comments, drafts, layout controls and approval checks are
@@ -208,7 +209,7 @@ Replace the fingerprint and repository root:
   the nearest changed line. Changed lines outside every step, and chapter files
   no step names, show as **Other lines**. 1–64 steps.
 - `flow`, `diagram`, `ui`, and chapter `steps` are optional. Total serialized size is
-  at most 48 KiB, for both versions. Text fields allow 8,000 characters, titles/flow labels 200;
+  at most 48 KiB, for every version. Text fields allow 8,000 characters, titles/flow labels 200;
   at most 128 chapters and 1–20 flow labels per side. Each chapter has at least one file.
 - File references use canonical repository roots and current diff paths (rename
   destinations), never old paths. Unknown or duplicate references fail locally;
@@ -225,7 +226,41 @@ Replace the fingerprint and repository root:
 
 ### Guide version 2
 
-The agent sends data and senpai draws it. `skills/senpai/SKILL.md` has a complete example.
+The agent sends data and senpai draws it. Replace the fingerprint and the repository root:
+
+```json
+{
+  "version": 2,
+  "fingerprint": "<fingerprint from status>",
+  "title": "A cup costs 14",
+  "summary": "The price is new, and a negative order now fails.",
+  "parts": [
+    {"id": "order", "name": "Order", "kind": "same", "note": "The number of cups that somebody asks for."},
+    {
+      "id": "total", "name": "Total", "kind": "changed", "note": "Works out the price of one order.",
+      "code": [{"repository": "/absolute/repo/root", "path": "src/example.py", "lines": [3, 6], "starts": "def total("}],
+      "says": [
+        {"text": "An order below zero stops here.", "lines": [4, 5], "starts": "if cups < 0"},
+        {"text": "Every other order pays 14 per cup.", "lines": [6, 6], "starts": "return cups"}
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "kind": "map", "name": "Overview", "title": "What changed", "summary": "One function decides the price.",
+      "boxes": ["order", "total"], "arrows": [{"from": "order", "to": "total"}]
+    },
+    {
+      "kind": "cases", "name": "Try it", "title": "Which orders pass?", "summary": "One question decides.",
+      "gates": ["total"],
+      "cases": [
+        {"name": "2 cups", "shows": "28"},
+        {"name": "-1 cups", "stops_at": "total", "shows": "ValueError", "note": "Nobody pays."}
+      ]
+    }
+  ]
+}
+```
 
 | Field | Content |
 | --- | --- |
@@ -262,6 +297,40 @@ Every section has `kind`, `name` (the tab, 24 characters), `title` (100) and `su
 senpai places the boxes of a map itself, from the arrows, with at most three in a row. **Before** hides the
 new parts and **After** the removed ones. A line of a snippet that is in the diff takes a comment, the
 same one as in All code. The arrow keys ← and → move between the tabs.
+
+### Guide version 3
+
+One sentence, one diagram, and the code behind each box. `skills/senpai/SKILL.md` has a complete example.
+
+| Field | Content |
+| --- | --- |
+| `version`, `fingerprint` | Integer `3`, and the scoped fingerprint from `status` |
+| `title`, `story` | At most 100 and 160 characters |
+| `boxes` | 1–7 boxes |
+| `arrows` | Optional: at most 12 `{"from", "to"}` between two boxes, with an optional `text` (60) |
+| `decide`, `existing` | Optional: the question for the reviewer, and what stays the same for old code (200 each) |
+| `language` | `en` (when left out) or `id`: the words that senpai adds to the guide |
+| `chapters` | Optional, as in version 1. They replace the groups of All code |
+| `ui` | Optional [screenshots](#before-and-after-ui-screenshots), below the code of the open box |
+
+A box has an `id` as in version 2, a `text` (60) and:
+
+- `kind`: `step` (when left out), `question` (a diamond) or `missing` (dashed, not built yet, and without code).
+- `code`, optional: at most 3 snippets of at most 12 lines, with `repository`, `path`, `lines`, `starts` and `side` as
+  in version 2. Each one needs a `text` (200). `mark`, optional, is `[start, end]` inside `lines` and lights these lines.
+
+senpai writes the Mermaid source itself, so a label is always plain text. The diagram runs from left to right, and
+from top to bottom on a phone or when it is too wide to read. The frame that draws it can tell the page only which
+box was clicked. When the diagram cannot be drawn, the boxes with code become buttons. A line of a snippet that is in
+the diff takes a comment.
+
+**Story** lists each file that existed before and that no box names, with the tests in a folded list. **All code** has one group for
+each box with code, then **Other changes**, then **Tests and test data**. A file is in the group of the first box that
+names it. senpai knows a test by its folder, such as `tests` or `testdata`, or by its name, such as `test_*` or `*.spec.*`.
+A file that moved into such a folder counts as code.
+
+**Story** shows only the title and the repository above the tabs, and a check of the agent that did not run or is out
+of date. The criterion, the Review brief and the pull request are above **All code**.
 
 ### Mermaid diagrams
 
@@ -301,7 +370,7 @@ and place matching local `before.png` and `after.png` in it. If no baseline can
 run, add `before_unavailable` with a reason and supply only `after.png`. For more
 than one scenario, make `ui` a list of 1 to 8 such objects and number the files
 from 1 in list order: `1-before.png`, `1-after.png`, `2-before.png` and so on; the
-Guided tab, or the first section of a version 2 guide, shows one comparison per scenario. Screenshots must be static PNGs of at
+Guided tab, the first section of a version 2 guide, or the Story of a version 3 guide shows one comparison per scenario. Screenshots must be static PNGs of at
 most 2 MiB each and 16 MiB in all, up to 4096 px per side and 8 million pixels,
 with equal dimensions for a pair. Use the same synthetic or redacted
 fixture data, viewport and interaction. The client checks the format and bounds;

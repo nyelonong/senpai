@@ -575,6 +575,26 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
 .hljs-name,.hljs-tag{color:var(--tok-tag)}
 .hljs-emphasis{font-style:italic} .hljs-strong{font-weight:700}
 .hljs-link{text-decoration:underline}
+#diff.story{background:var(--surface); padding:26px 24px 32px; scroll-padding:20px 0}
+#diff.story::after{display:none}
+body.story header>details{display:none}
+.story>article{max-width:1130px; margin:0 auto; font-size:16px; line-height:1.55}
+.story h2{font-size:24px; font-weight:700; letter-spacing:-.015em; line-height:1.3; margin:0 0 18px; overflow-wrap:anywhere}
+.story p{margin:0; max-width:75ch; overflow-wrap:anywhere}
+.story-diagram{ min-height:120px; margin:0 0 10px; padding:22px 16px; border:1px solid var(--line-soft); border-radius:16px; background:var(--sunken)}
+.story-diagram iframe{display:block; width:100%; height:0; border:0}
+.story-status,.story-hint{color:var(--muted); font-size:14.5px}
+.story-status:has(+iframe){position:absolute}
+.story-list{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}
+.story-list button{white-space:normal; text-align:left}
+.story .story-say{margin:16px 0 7px}
+.story-code>.guide-snippet{max-width:820px; margin:0}
+.story-code>.q-card.thread-card,.story-code>#composer.here{max-width:820px; margin:16px 0 0}
+.story-foot{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px 40px; margin-top:26px; align-items:start}
+.story-foot h3{font-size:16.5px; font-weight:650; margin:0 0 3px}
+.story-decide{padding:16px 20px; border-radius:16px; background:var(--accent-soft)}
+.story-files summary{width:fit-content; color:var(--muted); font-size:14.5px; cursor:pointer}
+.story-files .link{display:block; padding:2px 0; font:500 13px/1.6 var(--mono); text-align:left; white-space:normal; overflow-wrap:anywhere}
 @media(max-width:1100px){
   main{grid-template-columns:minmax(0,240px) minmax(0,1fr); gap:16px}
   footer{grid-template-columns:minmax(0,1fr)}
@@ -612,6 +632,12 @@ h3 .md-view{margin-left:auto; display:inline-flex; gap:4px}
   body.guide-section main{padding:0}
   body.guide-section #review-pane{border:0; border-radius:0; scroll-margin-top:60px}
   #diff.section{padding:12px 16px 20px}
+  #diff.story{padding:16px 16px 24px}
+  .story h2{font-size:21px}
+  .story-diagram{padding:14px 6px}
+  .story-code{scroll-margin:70px 0 200px}
+  .story-foot{grid-template-columns:minmax(0,1fr)}
+  .story-files :is(summary,.link){padding:9px 0}
   .guide-map{gap:34px 18px; padding:8px 12px; margin:0 -12px}
   .guide-box{padding:7px 9px}
   :is(.guide-versions,.guide-cases,.guide-walk) button,.guide-says button,.guide-knob{min-height:44px}
@@ -907,6 +933,7 @@ const state = {
   reviewView: "diff",
   reviewScroll: {},
   sections: [],
+  story: {open: null},
   reviewedChapters: new Set(),
   wrapLines: true,
   dragging: false,
@@ -1553,13 +1580,13 @@ function renderFiles() {
   const list = el("files");
   list.textContent = "";
   const guided = state.reviewView === "guided" && !!state.data?.guide;
-  el("sidebar-title").textContent = guided ? "Guide" : "Files";
+  el("sidebar-title").textContent = guided ? guideWords().guide : "Files";
   list.hidden = guided;
   el("guide-flow").hidden = !guided;
   if (guided) renderGuideFlow();
   const shown = visibleFiles();
   el("file-total").textContent = guided
-    ? state.data.guide.chapters.length + " chapter" + (state.data.guide.chapters.length === 1 ? "" : "s")
+    ? guideWords().chapters(state.data.guide.chapters.length)
     : state.filter.trim() ? shown.length + " / " + state.files.length : String(state.files.length);
   if (!state.files.length) {
     const empty = document.createElement("li");
@@ -1668,7 +1695,7 @@ function renderGuideFlow() {
     box.addEventListener("click", () => showGuideTarget(target));
     return box;
   };
-  host.appendChild(node("node main", guide.authored ? "The change" : "Every file", guide.summary, "overview"));
+  host.appendChild(node("node main", guide.authored ? guideWords().change : "Every file", guide.summary, "overview"));
   for (const unit of guideLayout()) {
     const arrow = document.createElement("div");
     arrow.className = "arrow";
@@ -1679,7 +1706,7 @@ function renderGuideFlow() {
     const box = node("node", (unit.index + 1) + ". " + unit.chapter.title, unit.chapter.summary, String(unit.index));
     const count = document.createElement("span");
     count.className = "count";
-    count.textContent = unit.files.length + " file" + (unit.files.length === 1 ? "" : "s");
+    count.textContent = guideWords().files(unit.files.length);
     box.firstChild.appendChild(count);
     if (!unit.files.length) { box.classList.add("filtered"); box.disabled = true; }
     if (!unit.steps.length) { host.append(arrow, box); continue; }
@@ -1688,7 +1715,7 @@ function renderGuideFlow() {
     const steps = document.createElement("div");
     steps.className = "guide-steps";
     for (const step of unit.steps) steps.appendChild(node("node step", step.title, step.note, step.key));
-    if (unit.rest.length) steps.appendChild(node("node step rest", "Other lines", "Changes in this chapter that no step covers", unit.index + ":rest"));
+    if (unit.rest.length) steps.appendChild(node("node step rest", guideWords().rest, guideWords().restNote, unit.index + ":rest"));
     group.append(box, steps);
     host.append(arrow, group);
   }
@@ -2212,7 +2239,7 @@ function renderGuideScreenshots(ui) {
 // which holds the token that can approve.
 const diagramFrames = new Map();
 
-function diagramFrame(diagram, onSize, onFailure) {
+function diagramFrame(diagram, onSize, onFailure, onBox) {
   const frame = document.createElement("iframe");
   frame.title = "Diagram: " + diagram.title;
   frame.setAttribute("sandbox", "allow-scripts");
@@ -2230,17 +2257,18 @@ function diagramFrame(diagram, onSize, onFailure) {
   }, {once: true});
   frame.src = "/senpai-diagram/";
   const timer = setTimeout(fail, 8000);
-  diagramFrames.set(frame, {fail, size: (size) => { clearTimeout(timer); onSize(size); }});
+  diagramFrames.set(frame, {fail, box: onBox, size: (size) => { clearTimeout(timer); onSize(size); }});
   return frame;
 }
 
 function onDiagramMessage(event) {
   if (event.origin !== "null" || event.data?.type !== "senpai-diagram") return;
-  for (const [frame, {fail, size}] of diagramFrames) {
+  for (const [frame, {fail, size, box}] of diagramFrames) {
     if (!frame.isConnected) { diagramFrames.delete(frame); continue; }
     if (event.source !== frame.contentWindow) continue;
-    const {error, height, width} = event.data;
+    const {error, height, width, box: clicked} = event.data;
     if (error === true) fail();
+    else if (clicked !== undefined) box?.(clicked);
     else if (Number.isSafeInteger(height) && height > 0) size({height, width});
     return;
   }
@@ -2274,10 +2302,10 @@ function renderGuideOverview(host) {
   overview.className = "guide-overview";
   overview.dataset.target = "overview";
   const title = document.createElement("h2");
-  title.textContent = "Overview";
+  title.textContent = guideWords().overview;
   const note = document.createElement("p");
   note.className = "guide-note";
-  note.textContent = guide.authored ? "Agent-authored explanation · Check the actual diff; this is not verified behavior." : "Directory grouping · No authored explanation";
+  note.textContent = guide.authored ? guideWords().authored : "Directory grouping · No authored explanation";
   const summary = document.createElement("p");
   summary.textContent = guide.summary;
   overview.append(title, note, summary);
@@ -2331,7 +2359,7 @@ function renderGuidedDiff(host, overview) {
     context.dataset.target = String(chapterIndex);
     const position = document.createElement("p");
     position.className = "guide-position";
-    position.textContent = "Chapter " + (chapterIndex + 1) + " of " + guide.chapters.length;
+    position.textContent = guideWords().position(chapterIndex + 1, guide.chapters.length);
     const title = document.createElement("h2");
     title.textContent = unit.chapter.title;
     const summary = document.createElement("p");
@@ -2346,7 +2374,7 @@ function renderGuidedDiff(host, overview) {
       if (checkbox.checked) state.reviewedChapters.add(chapterIndex); else state.reviewedChapters.delete(chapterIndex);
     });
     const label = document.createElement("span");
-    label.textContent = "Reviewed chapter (reading progress only)";
+    label.textContent = guideWords().reviewed;
     progress.append(checkbox, label);
     const list = document.createElement("div");
     list.className = "guide-files";
@@ -2365,9 +2393,9 @@ function renderGuidedDiff(host, overview) {
     }
     context.append(position, title, summary, progress, list);
     section.appendChild(context);
-    const parts = unit.steps.map(step => ({...step, where: state.files[step.fileIndex].path + " · lines " + step.lines[0] + "–" + step.lines[1]}));
+    const parts = unit.steps.map(step => ({...step, where: state.files[step.fileIndex].path + " · " + guideWords().lines + " " + step.lines[0] + "–" + step.lines[1]}));
     if (unit.steps.length && unit.rest.length) {
-      parts.push({key: chapterIndex + ":rest", title: "Other lines", note: "Changes in this chapter that no step covers.", pieces: unit.rest});
+      parts.push({key: chapterIndex + ":rest", title: guideWords().rest, note: guideWords().restNote + ".", pieces: unit.rest});
     }
     if (!unit.steps.length) {
       const body = document.createElement("div");
@@ -2398,7 +2426,7 @@ function renderGuidedDiff(host, overview) {
       else {
         const empty = document.createElement("p");
         empty.className = "empty";
-        empty.textContent = "No changed lines fall in this range.";
+        empty.textContent = guideWords().nothing;
         body.appendChild(empty);
       }
       step.append(head, body);
@@ -2423,14 +2451,16 @@ function renderDiff() {
   } else {
     host.textContent = "";
   }
-  host.className = isSectionView() ? "section" : state.reviewView === "guided" ? "guided" : "";
+  host.className = isStoryView() ? "story" : isSectionView() ? "section" : state.reviewView === "guided" ? "guided" : "";
   document.body.classList.toggle("guide-section", isSectionView());
+  if (isStory()) showStoryHead();
   host.tabIndex = 0;
   host.setAttribute("role", "tabpanel");
   host.setAttribute("aria-labelledby", "tab-" + state.reviewView);
   if (isSectionView()) {
     host.removeAttribute("aria-label");
-    renderGuideSection(host);
+    if (isStoryView()) renderStory(host);
+    else renderGuideSection(host);
     trackFile();
     return;
   }
@@ -3388,6 +3418,7 @@ el("diff").addEventListener("mousedown", (event) => {
 // of making the reader remember a second key.
 el("diff").addEventListener("scroll", () => { trackOutline(); trackFile(); trackChapter(); }, {passive: true});
 window.addEventListener("resize", () => { trackOutline(); trackFile(); trackChapter(); });
+narrowWindow().addEventListener("change", turnStoryDiagram);
 window.addEventListener("scroll", () => {
   // On a phone the window scrolls, not the pane, so a jump's lock is released
   // by the window's own scrolling.

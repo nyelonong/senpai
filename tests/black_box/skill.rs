@@ -219,24 +219,22 @@ fn the_skill_and_the_help_name_every_command() {
     }
 }
 
-fn guide_example(version: u8) -> String {
+fn guide_example(file: &str, version: u8) -> String {
     let version = format!("\"version\": {version}");
-    let text = read(&source().join("SKILL.md"));
+    let text = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join(file));
     let blocks: Vec<&str> = text
         .split("```json\n")
         .skip(1)
         .filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block))
         .filter(|block| block.contains(&version))
         .collect();
-    assert_eq!(blocks.len(), 1, "SKILL.md needs exactly one ```json guide example with {version}");
+    assert_eq!(blocks.len(), 1, "{file} needs exactly one ```json guide example with {version}");
     blocks[0].to_string()
 }
 
-/// Agents load the skill, not REFERENCE.md, so the skill's own example guide
-/// must be complete enough to pass preflight once its placeholders are filled.
 fn the_skills_guide_examples_pass_preflight() {
-    for version in [1, 2] {
-        preflight_example(&guide_example(version));
+    for (file, version) in [("skills/senpai/SKILL.md", 3), ("skills/senpai/SKILL.md", 1), ("REFERENCE.md", 2)] {
+        preflight_example(&guide_example(file, version));
     }
 }
 

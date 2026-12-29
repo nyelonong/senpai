@@ -298,6 +298,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("a_linked_guide_is_served_with_the_lines_that_it_names", a_linked_guide_is_served_with_the_lines_that_it_names),
     ("a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer", a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer),
+    ("a_story_guide_is_served_with_its_code_and_its_groups", a_story_guide_is_served_with_its_code_and_its_groups),
+    ("a_story_guide_that_nobody_can_follow_never_reaches_a_reviewer", a_story_guide_that_nobody_can_follow_never_reaches_a_reviewer),
     // RangeTests
     ("base_review_includes_committed_and_uncommitted_changes", base_review_includes_committed_and_uncommitted_changes),
     ("base_approval_verifies_only_with_the_same_base", base_approval_verifies_only_with_the_same_base),
@@ -2555,6 +2557,122 @@ fn a_linked_guide_with_a_wrong_line_never_reaches_a_reviewer() {
         assert_eq!(review.code, EXIT_ERROR, "{place}: {}", review.stderr);
         assert!(!url_file.exists(), "{place}: the guide reached the reviewer");
         assert_eq!(case.verify(&["--paths", "a.py"]).code, EXIT_NOT_APPROVED, "{place}");
+    }
+}
+
+const STORY_FILES: [&str; 5] = ["a.py", "menu.py", "mug.py", "tests/test_a.py", "till.py"];
+
+fn story_guide(case: &Case) -> Value {
+    for name in ["a.py", "menu.py", "tests/test_a.py", "till.py"] {
+        case.write(name, "print('one')\n");
+    }
+    case.commit("the old price");
+    case.write("a.py", "PRICE = 14\n\ndef total(cups):\n    if cups < 0:\n        raise ValueError\n    return cups * PRICE\n");
+    for name in ["menu.py", "mug.py", "tests/test_a.py", "till.py"] {
+        case.write(name, "print('two')\n");
+    }
+    let root = s(&case.root);
+    json!({
+        "version": 3, "fingerprint": case.fingerprint(None, Some(&STORY_FILES)),
+        "title": "Orders have a price", "story": "Ana orders 2 cups of coffee.",
+        "boxes": [
+            {"id": "timer", "text": "Nightly job, not built yet", "kind": "missing"},
+            {"id": "check", "text": "Is the number of cups above zero?", "kind": "question",
+             "code": [{"repository": root, "path": "a.py", "lines": [3, 6], "starts": "def total(", "mark": [4, 5], "text": "An order below zero stops here."}]},
+            {"id": "price", "text": "The till shows 28",
+             "code": [{"repository": root, "path": "a.py", "side": "before", "lines": [1, 1], "starts": "print(", "text": "It printed one."},
+                      {"repository": root, "path": "till.py", "lines": [1, 1], "starts": "print(", "text": "It prints two."}]},
+        ],
+        "arrows": [{"from": "timer", "to": "check"}, {"from": "check", "to": "price", "text": "yes: Ana"}],
+        "decide": "Is it right that an empty order is an error?",
+        "existing": "The old menu looks the same.",
+    })
+}
+
+fn story_request(case: &Case, guide: &Value) -> Value {
+    json!({"version": "1", "review_id": "story", "criterion": "ship it",
+           "repositories": [{"root": s(&case.root), "paths": STORY_FILES}], "guide": guide})
+}
+
+fn served_story(case: &Case, guide: &Value) -> Value {
+    let (process, url) = case.start_html(senpai(["review", "--json", &story_request(case, guide).to_string()]), &[]);
+    let payload = served(&url);
+    decide(&url, "cancelled");
+    process.communicate(30);
+    payload
+}
+
+fn a_story_guide_is_served_with_its_code_and_its_groups() {
+    let case = Case::new();
+    let mut guide = story_guide(&case);
+    let payload = served_story(&case, &guide);
+    let files = payload["repositories"][0]["files"].as_array().expect("files").clone();
+    let paths = |indices: &Value| -> Vec<String> {
+        indices.as_array().expect("indices").iter().map(|at| files[at.as_u64().expect("an index") as usize]["path"].as_str().expect("a path").into()).collect()
+    };
+    let shown = payload["guide"].clone();
+    assert_eq!((&shown["version"], &shown["language"], &shown["summary"]), (&json!(3), &json!("en"), &guide["story"]));
+    assert_eq!((&shown["arrows"], &shown["decide"], &shown["existing"]), (&guide["arrows"], &guide["decide"], &guide["existing"]));
+    assert_eq!(shown["parts"][0], json!({"id": "timer", "name": "Nightly job, not built yet", "kind": "missing", "code": []}));
+    assert_eq!(shown["parts"][1]["code"], json!([{"file_index": 0, "side": "after", "lines": [3, 6], "mark": [4, 5], "text": "An order below zero stops here.",
+        "rows": ["def total(cups):", "    if cups < 0:", "        raise ValueError", "    return cups * PRICE"]}]));
+    assert_eq!((&shown["parts"][2]["kind"], &shown["parts"][2]["code"][0]["rows"]), (&json!("step"), &json!(["print('one')"])));
+    assert_eq!(paths(&shown["existing_files"]), ["menu.py"], "a new file, a test and a file of a box are left out");
+    assert_eq!(paths(&shown["existing_tests"]), ["tests/test_a.py"], "a test that changes is named too");
+    let groups = |shown: &Value| -> Vec<(String, Vec<String>)> {
+        shown["chapters"].as_array().expect("chapters").iter().map(|one| (one["title"].as_str().expect("a title").into(), paths(&one["file_indices"]))).collect()
+    };
+    let group = |title: &str, names: &[&str]| (title.to_string(), names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    assert_eq!(groups(&shown), [
+        group("Is the number of cups above zero?", &["a.py"]),
+        group("The till shows 28", &["till.py"]),
+        group("Other changes", &["menu.py", "mug.py"]),
+        group("Tests and test data", &["tests/test_a.py"]),
+    ]);
+
+    git(&case.root, &["add", "-N", "mug.py"]);
+    guide["fingerprint"] = json!(case.fingerprint(None, Some(&STORY_FILES)));
+    let payload = served_story(&case, &guide);
+    assert_eq!(payload["repositories"][0]["files"][2]["status"], json!("added"), "git add -N keeps a new file new");
+    assert_eq!(paths(&payload["guide"]["existing_files"]), ["menu.py"]);
+
+    guide["language"] = json!("id");
+    guide["chapters"] = json!([{"title": "Kasir", "summary": "Harga satu cangkir", "files": [{"repository": s(&case.root), "path": "till.py"}]}]);
+    let shown = served_story(&case, &guide)["guide"].clone();
+    assert_eq!(groups(&shown), [group("Kasir", &["till.py"]), group("Perubahan lain", &["a.py", "menu.py", "mug.py", "tests/test_a.py"])]);
+}
+
+fn a_story_guide_that_nobody_can_follow_never_reaches_a_reviewer() {
+    let case = Case::new();
+    let guide = story_guide(&case);
+    let path = case.base.join("guide.json");
+    let preflight = |guide: &Value| {
+        write(&path, &guide.to_string());
+        case.run_client(
+            &["preflight", "--criterion", "ship it", "--repo", &s(&case.root), "--paths", &STORY_FILES.join(","), "--guide", &s(&path)],
+            &[(REVIEWER_ENV, Some("html"))],
+        )
+    };
+    let valid = preflight(&guide);
+    assert_eq!(valid.code, EXIT_OK, "{}", valid.stderr);
+    for (place, value, expected) in [
+        ("/boxes/1/code/0/starts", json!("def price("), "guide box check: line 3 of a.py is \"def total(cups):\", not \"def price(\""),
+        ("/boxes/1/code/0/starts", json!("if cups < 0"), "that text is on line 4"),
+        ("/boxes/2/code/1/path", json!("other.py"), "guide box price references a file outside the captured diff: other.py"),
+        ("/arrows/0/to", json!("shelf"), "guide arrow names a box that does not exist: \"shelf\""),
+    ] {
+        let mut guide = guide.clone();
+        *guide.pointer_mut(place).expect(place) = value;
+        let result = preflight(&guide);
+        assert_eq!((result.code, result.stdout.as_str()), (EXIT_ERROR, ""), "{place}: {}", result.stderr);
+        assert!(result.stderr.contains(expected), "{place}: {}", result.stderr);
+        let url_file = case.base.join("url-story");
+        let review = case.run_client(
+            &["review", "--json", &story_request(&case, &guide).to_string()],
+            &[(REVIEWER_ENV, Some("html")), (NO_BROWSER_ENV, Some("1")), (URL_FILE_ENV, Some(&s(&url_file)))],
+        );
+        assert_eq!(review.code, EXIT_ERROR, "{place}: {}", review.stderr);
+        assert!(!url_file.exists(), "{place}: the guide reached the reviewer");
     }
 }
 

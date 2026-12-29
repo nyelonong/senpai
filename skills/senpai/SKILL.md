@@ -206,75 +206,70 @@ names that file; run the check again for that file if the change is more than a 
 
 ## Guided diff view
 
-A guide helps the reviewer understand the change before they read the diff. Write one for every
+A guide shows the change as one sentence and one diagram, and the code behind each box of it. Write one for every
 diff review except a single small file, which opens as a plain diff. A small UI change with
 before/after screenshots is still worth a guide. A guide is a best-effort enhancement, not a
 prerequisite for human review.
 
-Use version 2. Its page opens on the first section; a click on a part shows the explanation beside
-its lines, and **All code** is the last tab. senpai compares each line you name with the change and
-refuses the guide when one is wrong.
+Use version 3. Its page opens on **Story**: the sentence, the diagram, then the question that you ask. A click on a
+box shows its code. **All code** has every changed file, in one group for each box.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "fingerprint": "<fingerprint from status>",
-  "title": "A cup costs 14",
-  "summary": "The price is new, and a negative order now fails.",
-  "parts": [
-    {"id": "order", "name": "Order", "kind": "same", "note": "The number of cups that somebody asks for."},
+  "language": "en",
+  "title": "Orders have a price",
+  "story": "Ana orders 2 cups of coffee, and the till shows 28.",
+  "boxes": [
+    {"id": "timer", "text": "Nightly report, not built yet", "kind": "missing"},
     {
-      "id": "total", "name": "Total", "kind": "changed", "note": "Works out the price of one order.",
-      "code": [{"repository": "/absolute/repo/root", "path": "src/example.py", "lines": [3, 6], "starts": "def total("}],
-      "says": [
-        {"text": "An order below zero stops here.", "lines": [4, 5], "starts": "if cups < 0"},
-        {"text": "Every other order pays 14 per cup.", "lines": [6, 6], "starts": "return cups"}
-      ]
+      "id": "check", "text": "Is the number of cups below zero?", "kind": "question",
+      "code": [{
+        "repository": "/absolute/repo/root", "path": "src/example.py", "lines": [3, 6], "starts": "def total(",
+        "mark": [4, 5], "text": "An order below zero stops here."
+      }]
+    },
+    {"id": "refuse", "text": "The order is refused"},
+    {
+      "id": "price", "text": "The till shows 28",
+      "code": [{
+        "repository": "/absolute/repo/root", "path": "src/example.py", "lines": [6, 6], "starts": "return cups",
+        "text": "2 cups at 14 each."
+      }]
     }
   ],
-  "sections": [
-    {
-      "kind": "map", "name": "Overview", "title": "What changed", "summary": "One function decides the price.",
-      "boxes": ["order", "total"], "arrows": [{"from": "order", "to": "total"}]
-    },
-    {
-      "kind": "cases", "name": "Try it", "title": "Which orders pass?", "summary": "One question decides.",
-      "gates": ["total"],
-      "cases": [
-        {"name": "2 cups", "shows": "28"},
-        {"name": "-1 cups", "stops_at": "total", "shows": "ValueError", "note": "Nobody pays."}
-      ]
-    }
-  ]
+  "arrows": [
+    {"from": "check", "to": "refuse", "text": "yes: -1 cups"},
+    {"from": "check", "to": "price", "text": "no: Ana, 2 cups"},
+    {"from": "price", "to": "timer"}
+  ],
+  "decide": "Is it right that an order of 0 cups is free?",
+  "existing": "Old orders keep their price."
 }
 ```
 
-- **Parts** are the things the reviewer must know: a function, a check, a file, a person. `kind` is
-  `new`, `changed`, `same` or `removed`. Each part must be in at least one section.
-- **`code`** names after-side lines, at most 60 in a row, of a file in the diff. Add
-  `"side": "before"` for lines that the change removed. `starts` is the beginning of the first line,
-  copied from the file. Read the file before you write the numbers.
-- **`says`** explains some of these lines in one sentence each. `code` is the index of the snippet
-  when the part has more than one.
-- Write the text in the language of the reviewer, in plain words, and say what the lines do for a
-  user of the program. Do not repeat the code in words.
+1. **Pick one example.** Take one user with a name and real values, for whom the new code does its work. Follow
+   only that example, from the `story` to the last box.
+2. **Keep the main path.** Write a box for each step that changes what the user gets, and one for the question that
+   decides. The limit is 7 boxes; the others stay in All code. An arrow out of a question says the answer and who takes it.
+3. **Choose the code of a box.** At most 3 snippets of at most 12 lines, each with one sentence in `text` that says
+   what these lines do for the example. `mark` lights the lines that matter. Read the file before you write the
+   numbers: `starts` is the beginning of the first line, and senpai refuses the guide when it differs.
+4. **Ask one thing in `decide`:** a choice that the user must confirm. Leave it out when there is none.
+5. **Say in `existing`** what stays the same for old code. senpai lists the old files that change and that no box names.
 
-Choose the sections that answer a question of the reviewer, the most important one first. One or two are often enough.
+`story` has at most 160 characters, `decide`, `existing` and the `text` of code 200, and a box or an arrow 60. `kind`
+is `step` (when left out), `question` or `missing`, for a step that is not built yet and has no code. Add
+`"side": "before"` for lines that the change removed. Write the text in the language of the user, in plain words
+without names from the code; `language` is `en` or `id`. `chapters` as in version 1 replaces the groups of All code, and `ui` adds screenshots.
 
-| Question | `kind` | Fields |
-| --- | --- | --- |
-| Which parts are there, and what is new? | `map` | `boxes` (at most 12), `arrows` |
-| Who does what, in what order? | `sequence` | 2–4 `actors`; `steps` with `from`, `to`, `text` and `part` |
-| What happens in this case? | `cases` | `gates` in order; `cases` with `name`, `shows` and, when a gate stops it, `stops_at` |
-| Why is it so, and where do I change it? | `reasons` | `reasons` with `part`, `instead` and `source`; `knobs` with `part`, `name` and `value` |
-
-`source` tells where a reason comes from: `commit`, `code`, `person`, or `guess` when you worked it out
-yourself. The page shows a guess as a guess. You can add `chapters` as below, to group the files in
-All code, and `ui` for screenshots. `REFERENCE.md` has every limit.
+Version 2 has parts, cases and reasons in more than one tab. Use it only when the user asks for it.
+[REFERENCE.md](https://github.com/nyelonong/senpai/blob/main/REFERENCE.md#guide-version-2) has its format.
 
 ### Version 1
 
-Version 1 still works. Use it when the change needs a diagram that version 2 does not have, such as
+Version 1 still works. Use it when the change needs a diagram that version 3 does not have, such as
 an ERD, a state machine or a rollout timeline. Its page opens **Diff** and offers **Guided** beside it.
 It needs `version` (integer `1`), `fingerprint` (the scoped one from
 `status`), `summary`, `before`, `after` and `chapters`; each chapter has a

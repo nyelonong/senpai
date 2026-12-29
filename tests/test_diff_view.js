@@ -1955,6 +1955,208 @@ test('a guide in the old format, or none, keeps the Diff and Guided tabs', () =>
   assert.deepEqual(plain(context.reviewViews()), ['diff', 'guided']);
 });
 
+const hostileLabels = ['a "quoted" [box] {x} |p| --> b9', '%%{init: {"securityLevel": "loose"}}%% click b0 "https://evil.test/x"', '**bold** `code` _x_', '1. item',
+  '<img src=x onerror=alert(1)> &amp; #35;', 'one\nb9["two"]\nstyle b0 fill:red', 'direction LR here', 'end', '\\ back $$x$$ fa:fa-user', '東京 é 👩‍🍳'];
+
+function storyPage(more = {}) {
+  const setup = page([line('meta', null, null, '@@ -3,2 +3,2 @@'), line('context', 3, 3, 'def total():'), line('remove', 4, null, '  old'), line('add', null, 4, '  new')]);
+  const {context, state, ui} = setup;
+  const told = [];
+  const frames = [];
+  context.document.createElementNS = (_, tag) => new Element(tag);
+  context.document.createElement = tag => {
+    const node = new Element(tag);
+    if (tag === 'iframe') { node.contentWindow = {postMessage: message => told.push(plain(message))}; frames.push(node); }
+    return node;
+  };
+  context.document.activeElement = null;
+  context.setTimeout = () => 0;
+  state.files.push({repository: '/repo', path: 'src/menu.js', status: 'modified', added: 1, removed: 0, lines: [line('add', null, 1, 'menu')]});
+  const snippet = {file_index: 0, side: 'after', lines: [2, 4], rows: ['# price', 'def total():', '  new'], text: '<b>No</b> cup, no price.', mark: [4, 4]};
+  state.data = {criterion: 'The price is right', repositories: [{root: '/work/shop', paths: ['src']}], guide: {version: 3, language: 'en', authored: true,
+    title: 'Orders have a price', summary: 'Ana orders 2 cups.',
+    parts: [{id: 'timer', name: 'Nightly job', kind: 'missing', code: []}, {id: 'check', name: 'Above zero?', kind: 'question', code: [snippet]}, {id: 'end', name: '28', kind: 'step', code: [{...snippet, mark: undefined, text: 'The price.'}]}],
+    arrows: [{from: 'timer', to: 'check'}, {from: 'check', to: 'end', text: 'yes: Ana'}],
+    decide: 'Is an empty order an error?', existing: 'The menu stays the same.', existing_files: [1], existing_tests: [],
+    chapters: [{title: 'Above zero?', summary: '', file_indices: [0]}, {title: 'Other changes', summary: '', file_indices: [1]}], ...more}};
+  state.sections = [];
+  state.story = {open: null};
+  ['review-tabs', 'review-pane', 'review-title', 'repo-names'].forEach(id => { ui[id] = new Element(); });
+  ui['review-tabs'].append(ui['tab-diff'], ui['tab-guided']);
+  ui['tab-diff'].before = (...tabs) => { tabs.forEach(tab => { ui[tab.id] = tab; }); ui['review-tabs'].children.unshift(...tabs); };
+  vm.runInContext(['const diagramFrames = new Map();', ...['diagramFrame', 'onDiagramMessage', 'reviewSummary', 'repositoryNames'].map(pageFunction), 'const NEWLINE = "\\n";'].join('\n'), context);
+  context.openLinkedGuide();
+  context.renderDiff();
+  const says = (data, from = {}) => context.onDiagramMessage({origin: 'null', source: frames.at(-1).contentWindow, data: {type: 'senpai-diagram', ...data}, ...from});
+  const loads = () => { frames.at(-1).listeners.load(); says({height: 300}); };
+  const pane = () => ui.diff.querySelector('.story-code').textContent;
+  return {...setup, told, frames, says, loads, pane};
+}
+
+test('a story opens on one sentence and one diagram, and names the old files that it leaves out', () => {
+  const {context, state, ui, loads, told, frames, pane} = storyPage();
+  assert.equal(state.reviewView, 'story');
+  assert.deepEqual(ui['review-tabs'].children.filter(tab => !tab.hidden).map(tab => tab.textContent), ['Story', 'All code']);
+  assert.deepEqual([ui['review-title'].textContent, ui['repo-names'].textContent], ['Diff review', 'shop']);
+  loads();
+  assert.deepEqual([told[0].type, told[0].diagram.kind, told[0].diagram.title], ['senpai-diagram', 'story', 'Ana orders 2 cups.']);
+  assert.equal(frames[0].style.height, '300px');
+  assert.equal(ui.diff.querySelectorAll('.row').length, 0, 'the code is closed at first');
+  assert.equal(pane(), 'Click a box to see its code.');
+  assert.match(ui.diff.textContent, /^Ana orders 2 cups\..*Your decisionIs an empty order an error\?.*Old code that also changesThe menu stays the same\.1 filesrc\/menu\.js$/);
+  ui.diff.querySelector('.story-files').querySelector('button').listeners.click();
+  assert.equal(state.reviewView, 'guided');
+  assert.deepEqual([ui['review-title'].textContent, ui['repo-names'].textContent], ['The price is right', 'shop, only src']);
+  assert.equal(ui.diff.querySelectorAll('.guide-chapter').length, 2);
+});
+
+test('a block with nothing to say is not on the story', () => {
+  const {ui} = storyPage({decide: undefined, existing: undefined, existing_files: []});
+  assert.equal(ui.diff.querySelectorAll('.story-foot').length, 0);
+  assert.match(storyPage({existing: undefined}).ui.diff.textContent, /Old code that also changes1 file/);
+  assert.match(storyPage({decide: undefined, existing: undefined, existing_files: [], existing_tests: [1]}).ui.diff.textContent, /Old code that also changes1 test filesrc\/menu\.js$/);
+});
+
+test('a click on a box shows its code, a second click hides it, and only its own frame can click', () => {
+  const {ui, state, says, loads, told, pane, context} = storyPage();
+  loads();
+  const rows = () => ui.diff.querySelectorAll('.row');
+  for (const box of ['b0', 'b9', 'check', 1, null, {id: 'b1'}, ['b1']]) {
+    says({box});
+    assert.equal(state.story.open, null, JSON.stringify(box));
+  }
+  says({box: 'b1'}, {origin: 'http://127.0.0.1'});
+  says({box: 'b1'}, {source: {}});
+  says({box: 'b1', type: 'other'});
+  assert.equal(state.story.open, null);
+  says({box: 'b1'});
+  assert.match(pane(), /^<b>No<\/b> cup, no price\./, 'the text is literal');
+  assert.deepEqual(rows().map(row => row.classes.has('lit')), [false, false, true]);
+  assert.deepEqual(told.at(-1), {type: 'senpai-diagram-boxes', open: 'b1', asked: {}});
+  rows()[2].listeners.mousedown({button: 0, target: rows()[2]});
+  assert.deepEqual(plain(context.selectionTarget()), {scope: 'line', repository: '/repo', path: 'src/example.js', side: 'new', start_line: 4, end_line: 4});
+  says({box: 'b2'});
+  assert.match(pane(), /^The price\./);
+  assert.ok(!ui.diff.querySelectorAll('.dim').length, 'without marked lines nothing is dimmed');
+  says({box: 'b2'});
+  assert.equal(rows().length, 0);
+  assert.equal(told.at(-1).open, null);
+  says({box: 'b1'});
+  context.setReviewView('guided');
+  context.setReviewView('story');
+  assert.equal(rows().length, 3, 'the open box stays open');
+});
+
+test('a diagram that cannot be drawn leaves the boxes as buttons', () => {
+  const {ui, says, loads, pane} = storyPage();
+  loads();
+  says({error: true});
+  const buttons = ui.diff.querySelector('.story-list').querySelectorAll('button');
+  assert.deepEqual(buttons.map(button => button.textContent), ['Above zero?', '28']);
+  buttons[1].listeners.click();
+  assert.match(pane(), /^The price\./);
+});
+
+test('the words around a story follow its language, and version 2 stays in English', () => {
+  const {context, ui, says, loads, pane} = storyPage({language: 'id'});
+  loads();
+  assert.deepEqual(ui['review-tabs'].children.filter(tab => !tab.hidden).map(tab => tab.textContent), ['Cerita', 'Semua kode']);
+  assert.equal(pane(), 'Klik kotak untuk melihat kodenya.');
+  assert.match(ui.diff.textContent, /Yang perlu diputuskan.*Kode lama yang ikut berubah/);
+  context.setReviewView('guided');
+  assert.match(ui.diff.textContent, /Bagian 1 dari 2/);
+  assert.doesNotMatch(ui.diff.textContent, /Chapter|Reviewed|Overview|Agent-authored/);
+  const second = linkedPage();
+  second.context.setReviewView('guided');
+  assert.match(second.ui.diff.textContent, /^Overview.*Agent-authored explanation.*Chapter 1 of \d+.*Reviewed chapter/);
+});
+
+test('a story turns its diagram when the window gets narrow, and keeps the open box', () => {
+  const {context, state, says, loads, told, frames, pane} = storyPage();
+  loads();
+  says({box: 'b2'});
+  context.matchMedia = () => ({matches: true});
+  context.turnStoryDiagram();
+  loads();
+  assert.equal(frames.length, 2);
+  assert.match(told.findLast(({diagram}) => diagram).diagram.source, /^flowchart TB/);
+  assert.equal(told.at(-1).open, 'b2');
+  assert.match(pane(), /^The price\./);
+  context.setReviewView('guided');
+  context.turnStoryDiagram();
+  assert.equal(frames.length, 2, 'All code has no diagram to turn');
+});
+
+test('a question about a box of a story stays at that box', async () => {
+  const setup = storyPage();
+  const {context, ui, take, posts, replies, press} = talkPage(setup);
+  const {says, loads, told, pane, state} = setup;
+  loads();
+  take(talkOf([asked(1, 'answered', {about: {scope: 'part', id: 'check', name: 'Above zero?'}}), asked(2, 'waits', {about: shopLine(4)})]));
+  assert.deepEqual(Object.keys(told.at(-1).asked), ['b1', 'b2'], 'a box shows that it has questions');
+  assert.equal(told.at(-1).asked.b1.text, '2 ?');
+  assert.doesNotMatch(pane(), /Question 1/);
+  press(ui['q-head'], '2 questions');
+  ui['q-list'].querySelector('tbody').children[0].listeners.click();
+  assert.equal(state.story.open, 'check');
+  assert.match(pane(), /Question 1Agent/);
+  const count = told.length;
+  context.showQuestions();
+  assert.equal(told.length, count, 'the frame hears only a change');
+  ui.diff.querySelector('.story-say').querySelector('.q-ask').listeners.click();
+  assert.equal(ui['composer-where'].textContent, 'About: Above zero?');
+  ui['composer-text'].value = 'Who is the buyer?';
+  replies.push({status: 200});
+  await context.askFromComposer();
+  assert.deepEqual(plain(posts[0][1].about), {scope: 'part', name: 'check'});
+});
+
+test('a label of a story cannot add a box, an arrow, a link or a directive', async () => {
+  const {context} = storyPage();
+  for (const isDown of [false, true]) for (const label of hostileLabels) {
+    const parts = [{id: 'end', name: label, kind: 'step', code: [{}]}, {id: 'x--o', name: label, kind: 'question', code: []}, {id: 'c', name: 'Later', kind: 'missing', code: []}];
+    const source = context.storySource({parts, arrows: [{from: 'end', to: 'x--o', text: label}, {from: 'x--o', to: 'c'}]}, isDown);
+    assert.equal(source.split('\n').length, 6, source);
+    const {svg, reason} = await diagramFrame().drawing(source, 900);
+    assert.equal(reason, undefined, label);
+    assert.deepEqual(namesOf(svg), ['b0', 'b1', 'b2'], label);
+    assert.deepEqual([...svg.matchAll(/class="node default ?([^"]*)"/g)].map(([, own]) => own), ['opens', '', 'missing'], label);
+    assert.equal(svg.match(/data-ast="e:/g).length, 2, label);
+    assert.equal(svg.match(/edge-pattern-dotted/g).length, 1, 'an arrow of a missing box is dotted');
+    assert.doesNotMatch(svg, /<(?:script|img|image|a|foreignObject)\b|<[^>]* on\w+\s*=/i, label);
+    const read = lettersOf(svg).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&').replace(/\s/g, '');
+    assert.ok(read.includes(label.replace(/\s/g, '')), `${label}: ${read}`);
+    const [first, last] = [nodeAt(svg, 'b0'), nodeAt(svg, 'b2')];
+    assert.ok(isDown ? first[1] < last[1] : first[0] < last[0], label);
+  }
+});
+
+test('a box of a story is a button for the mouse and the keyboard, and shows when it is open', () => {
+  const frame = diagramFrame();
+  const listeners = {};
+  Object.assign(frame.window, {addEventListener(name, run) { listeners[name] = run; }});
+  Object.assign(frame, {parent: {}, location: {origin: 'http://127.0.0.1'}});
+  frame.document.createElementNS = (_, tag) => new Element(tag);
+  const boxes = ['b1', 'b2'].map(id => Object.assign(new Element('g'), {dataset: {id}, getBBox: () => ({x: -9, y: -5, width: 18, height: 10})}));
+  boxes.forEach(box => { box.append(Object.assign(new Element('rect'), {getBBox: box.getBBox})); });
+  Object.assign(frame.parts.canvas, {querySelectorAll: () => boxes, removeAttribute() {}, firstChild: new Element('svg')});
+  const heard = [];
+  frame.openBoxes(message => heard.push(plain(message)));
+  const key = name => { let isKept = true; boxes[0].listeners.keydown({key: name, preventDefault() { isKept = false; }}); return isKept; };
+  boxes[1].listeners.click();
+  assert.deepEqual([key('Enter'), key(' '), key('Tab')], [false, false, true]);
+  assert.deepEqual(heard, [{box: 'b2'}, {box: 'b1'}, {box: 'b1'}]);
+  assert.deepEqual([boxes[0].attributes.role, boxes[0].attributes.tabindex, boxes[0].attributes['aria-expanded']], ['button', '0', 'false']);
+  const tell = (data, from = {}) => listeners.message({source: frame.parent, origin: 'http://127.0.0.1', data: {type: 'senpai-diagram-boxes', ...data}, ...from});
+  tell({open: 'b1', asked: {}}, {source: {}});
+  tell({open: 'b1', asked: {}}, {origin: 'https://evil.test'});
+  assert.equal(boxes[0].attributes['aria-expanded'], 'false');
+  tell({open: 'b1', asked: {b2: {text: '?', isNew: true}}});
+  assert.deepEqual(boxes.map(box => [box.attributes['aria-expanded'], box.classes.has('open'), box.querySelectorAll('.asked').length]), [['true', true, 0], ['false', false, 1]]);
+  tell({open: null, asked: {}});
+  assert.deepEqual(boxes.map(box => [box.attributes['aria-expanded'], box.querySelectorAll('.asked').length]), [['false', 0], ['false', 0]]);
+});
+
 const shopTask = (id, group, more = {}) => ({id, name: 'Task ' + id, group, ...more});
 const shopData = {
   waiting: 1,

@@ -396,6 +396,7 @@ function questionPlace(about) {
   if (about.scope === "line") return lineAnchor(about);
   if (about.scope === "review") return {anchor: questionStrip(host)};
   if (!isSectionView()) return null;
+  if (isStoryView()) return about.id === state.story.open ? {anchor: host.querySelector(".story-code").firstElementChild} : null;
   const {section, look} = currentSection();
   if (about.scope === "section") return section.title === about.name ? {anchor: host.querySelector(".guide-lead")} : null;
   return look.part === about.id ? {anchor: host.querySelector(".guide-pane").querySelector("p")} : null;
@@ -420,30 +421,44 @@ function askButton(about) {
   return button;
 }
 
+function offerAsk(place, about) {
+  const button = place.querySelector(".q-ask");
+  if (canAsk() && !button) place.append(askButton(about));
+  if (!canAsk()) button?.remove();
+}
+
+function threadsOf({id, code}) {
+  return talk.threads.filter(({about}) => about.scope === "part" ? about.id === id : about.scope === "line" && code.some((shown) => holdsLine(shown, about)));
+}
+
+function questionBadge(threads) {
+  if (!threads.length) return null;
+  return {text: threads.length > 1 ? threads.length + " ?" : "?", isNew: threads.some(({number}) => ownOf(number).isNew)};
+}
+
 function markSection(host) {
-  const {section, look} = currentSection();
-  const headings = [[host.querySelector(".guide-left"), {scope: "section", name: section.title}],
-    [host.querySelector(".guide-pane"), {scope: "part", id: look.part, name: guidePart(look.part).name}]];
-  for (const [side, about] of headings) {
-    const heading = side.querySelector("h2");
-    const button = heading.querySelector(".q-ask");
-    if (canAsk() && !button) heading.append(askButton(about));
-    if (!canAsk()) button?.remove();
+  if (isStoryView()) {
+    const part = guidePart(state.story.open);
+    if (part) offerAsk(host.querySelector(".story-say"), {scope: "part", id: part.id, name: part.name});
+    tellBoxes();
+    return;
   }
-  for (const {id, code} of state.data.guide.parts) {
-    const mine = talk.threads.filter(({about}) => about.scope === "part" ? about.id === id : about.scope === "line" && code.some((shown) => holdsLine(shown, about)));
-    for (const key of ["part-", "gate-"]) for (const box of host.querySelectorAll('[data-key="' + key + id + '"]')) markBox(box, mine);
+  const {section, look} = currentSection();
+  offerAsk(host.querySelector(".guide-left").querySelector("h2"), {scope: "section", name: section.title});
+  offerAsk(host.querySelector(".guide-pane").querySelector("h2"), {scope: "part", id: look.part, name: guidePart(look.part).name});
+  for (const part of state.data.guide.parts) {
+    for (const key of ["part-", "gate-"]) for (const box of host.querySelectorAll('[data-key="' + key + part.id + '"]')) markBox(box, threadsOf(part));
   }
 }
 
 function markBox(box, threads) {
   const badge = box.querySelector(".q-badge");
-  if (!threads.length) { badge?.remove(); return; }
-  const isNew = threads.some(({number}) => ownOf(number).isNew);
+  const shown = questionBadge(threads);
+  if (!shown) { badge?.remove(); return; }
   const node = badge || make("span", "");
-  node.className = "q-badge" + (isNew ? " new" : "");
-  node.textContent = threads.length > 1 ? threads.length + " ?" : "?";
-  node.title = isNew ? "New answer" : countOf(threads.length, "question");
+  node.className = "q-badge" + (shown.isNew ? " new" : "");
+  node.textContent = shown.text;
+  node.title = shown.isNew ? "New answer" : countOf(threads.length, "question");
   if (!badge) box.append(node);
 }
 
@@ -550,13 +565,19 @@ function showPlace(about) {
 }
 
 function showPart({id, kind}) {
+  if (isStory()) {
+    setReviewView("story");
+    openBox(id);
+    return;
+  }
   const {sections} = state.data.guide;
   const isHere = isSectionView() && partsOf(currentSection().section).includes(id);
   if (!isHere) setReviewView("section-" + sections.findIndex((section) => partsOf(section).includes(id)));
   choose((look) => ({part: id, key: null, ...(currentSection().section.kind === "map" ? {isAfter: isInVersion(kind, look.isAfter) ? look.isAfter : !look.isAfter} : {})}));
 }
 
-const isNarrow = () => matchMedia("(max-width:760px)").matches;
+const narrowWindow = () => matchMedia("(max-width:760px)");
+const isNarrow = () => narrowWindow().matches;
 
 const openQuestions = () => talk.data ? talk.data.questions.filter(isUnanswered) : [];
 const isApprovalOff = () => Boolean(talk.data && (talk.data.changed || talk.data.ended));

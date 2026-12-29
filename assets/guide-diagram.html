@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Guided review diagram</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--surface:#fff;--fg:#1b1e24;--muted:#5c636f;--line:#dfe2e8;--grid:#e2e5ea;--accent:#2c62d6;--on-accent:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#111317;--surface:#191c21;--fg:#e8eaee;--muted:#a3a9b4;--line:#343942;--grid:#2a2e36;--accent:#8fb0f7;--on-accent:#111317}}
+:root{color-scheme:light dark;--bg:#fff;--surface:#fff;--fg:#1b1e24;--muted:#5c636f;--line:#dfe2e8;--grid:#e2e5ea;--accent:#2c62d6;--on-accent:#fff;--raised:#f0f1f4;--sunken:#f6f7f9;--faint:#6f7683;--accent-soft:#e6ecf8}
+@media(prefers-color-scheme:dark){:root{--bg:#111317;--surface:#191c21;--fg:#e8eaee;--muted:#a3a9b4;--line:#343942;--grid:#2a2e36;--accent:#8fb0f7;--on-accent:#111317;--raised:#24282f;--sunken:#15181c;--faint:#8b919d;--accent-soft:#263350}}
 *{box-sizing:border-box}
 html{scrollbar-gutter:stable both-edges}
 body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,sans-serif}
 #canvas{overflow:auto;padding:12px;background-image:radial-gradient(var(--grid) 1px,transparent 1px);background-size:15px 15px;text-align:center}
 body.sketch{background:var(--surface)}
 body.sketch #canvas{background:none;padding:0 0 4px}
+body.story,body.story #canvas{background:var(--sunken);padding:0}
 #canvas>svg{display:block;min-width:calc(var(--diagram-width,480px)*.6);height:auto;margin:0 auto}
 #canvas .node>rect:first-child:not([rx]):not(:has(~[class^=row-rect])){rx:8px}
 #canvas :is(.cluster,.statediagram-cluster)>rect{rx:12px}
@@ -21,6 +22,25 @@ body.sketch #canvas{background:none;padding:0 0 4px}
 #canvas .edgeLabel>rect{stroke:none;clip-path:inset(0 7px)}
 #canvas .edgeLabel>text,#canvas .cluster-label{font-size:13px}
 #canvas .cluster-label{font-weight:600}
+body.story #canvas .node{--shape:var(--raised);--edge:var(--faint)}
+body.story #canvas .node>:is(rect,path){fill:var(--shape);stroke:var(--edge)}
+body.story #canvas .node>rect{rx:12px}
+body.story #canvas .node.missing{--shape:none}
+body.story #canvas .node.missing>:is(rect,path){stroke-dasharray:5 5}
+body.story #canvas .node.opens{cursor:pointer}
+body.story #canvas .node.opens:hover{--edge:var(--accent)}
+body.story #canvas .node.open{--shape:var(--accent-soft);--edge:var(--accent)}
+body.story #canvas .node.open>:is(rect,path){stroke-width:2px}
+body.story #canvas .node:focus{outline:none}
+body.story #canvas .node:focus-visible>:is(rect,path){stroke:var(--accent);stroke-width:3px}
+body.story #canvas text{fill:var(--fg);font-size:15px}
+body.story #canvas .edgePaths{stroke:var(--muted)}
+body.story #canvas .marker{fill:var(--muted)}
+body.story #canvas .edgeLabel>rect{fill:var(--sunken);clip-path:none}
+body.story #canvas .asked circle{fill:var(--sunken);stroke:var(--accent);stroke-width:1.5}
+body.story #canvas .asked text{fill:var(--accent);font-size:12.5px;font-weight:650;text-anchor:middle}
+body.story #canvas .asked.new circle{fill:var(--accent)}
+body.story #canvas .asked.new text{fill:var(--on-accent)}
 #canvas>pre{margin:0;text-align:left;white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace}
 #trace{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:7px 10px;border-top:1px solid var(--line);background:var(--surface)}
 #trace[hidden]{display:none}
@@ -57,7 +77,7 @@ const grammars = new Map([
   ["flowchart", flowGrammar], ["data-flow", flowGrammar], ["components", flowGrammar],
   ["swimlane", flowGrammar], ["trust-boundary", flowGrammar], ["sequence", sequenceGrammar],
   ["concurrency", sequenceGrammar], ["state-machine", ["stateDiagram", "stateDiagram-v2"]],
-  ["erd", ["erDiagram"]], ["rollout", ["timeline"]],
+  ["erd", ["erDiagram"]], ["rollout", ["timeline"]], ["story", flowGrammar],
 ]);
 
 function validText(value, limit) {
@@ -123,6 +143,51 @@ function controls(paths) {
   window.addEventListener("pagehide", stop, {once: true});
 }
 
+function markAsked(box, badge) {
+  box.querySelector(".asked")?.remove();
+  if (!badge) return;
+  const make = (tag, attributes) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+  };
+  const shape = box.firstElementChild;
+  const {x, y, width} = shape.getBBox();
+  const isDiamond = shape.tagName === "path";
+  const mark = make("g", {transform: `translate(${isDiamond ? 0 : x + width - 6},${y + 4})`});
+  mark.classList.add("asked");
+  mark.classList.toggle("new", badge.isNew);
+  const text = make("text", {y: 4.5});
+  text.textContent = badge.text;
+  mark.append(make("circle", {r: 11}), text);
+  box.append(mark);
+}
+
+function openBoxes(reply) {
+  const boxes = [...canvas.querySelectorAll(".node.opens[data-id]")];
+  canvas.removeAttribute("tabindex");
+  canvas.firstChild.setAttribute("role", "group");
+  for (const box of boxes) {
+    const {id} = box.dataset;
+    for (const [name, value] of Object.entries({role: "button", tabindex: "0", "aria-expanded": "false"})) box.setAttribute(name, value);
+    box.addEventListener("click", () => reply({box: id}));
+    box.addEventListener("keydown", event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      reply({box: id});
+    });
+  }
+  window.addEventListener("message", ({source, origin, data}) => {
+    if (source !== parent || origin !== location.origin || data?.type !== "senpai-diagram-boxes") return;
+    for (const box of boxes) {
+      const isOpen = box.dataset.id === data.open;
+      box.classList.toggle("open", isOpen);
+      box.setAttribute("aria-expanded", String(isOpen));
+      markAsked(box, data.asked[box.dataset.id]);
+    }
+  });
+}
+
 // Mermaid 13 drops each line that holds "direction LR", also in a label, and
 // reports nothing (github.com/mermaid-js/mermaid/issues/9460).
 const LOSES_DIRECTION = ["flowchart-v2", "flowchart-elk", "swimlane", "stateDiagram", "classDiagram", "er"];
@@ -148,7 +213,7 @@ function hasOnlyBold(text) {
   return text.includes("**") && !/[*`\\]|\b_|_\b/.test(rest);
 }
 
-function configure(text, maxEdges, isNarrow) {
+function configure(text, maxEdges, isNarrow, isStory) {
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const box = dark ? "#203558" : "#e4edfc";
   const border = dark ? "#61769b" : "#7395ce";
@@ -157,7 +222,7 @@ function configure(text, maxEdges, isNarrow) {
   const group = dark ? "#15181c" : "#fbfbfc";
   const behind = getComputedStyle(document.body).backgroundColor;
   const groupBorder = dark ? "#343942" : "#dfe2e8";
-  const labels = {wrappingWidth: isNarrow ? 140 : 200, minNodeWidth: 40};
+  const labels = {wrappingWidth: isNarrow || isStory ? 140 : 200, minNodeWidth: 40};
   const gaps = {nodeSpacing: isNarrow ? 24 : 32, rankSpacing: isNarrow ? 36 : 44};
   mermaid.initialize({startOnLoad: false, securityLevel: "stricter", maxEdges, markdownAlwaysOn: hasOnlyBold(text),
     theme: "base", flowchart: {...labels, ...gaps, padding: 24}, state: labels,
@@ -174,13 +239,13 @@ const READABLE_SCALE = .8;
 // The layered layout of Mermaid turns a diagram only below 640 px.
 const TURNS_BELOW = 640;
 
-async function drawing(source, room, isSketch) {
+async function drawing(source, room, isSketch, isStory) {
   const type = mermaid.detectType(source);
   const text = keepDirectionText(source, type);
   const maxEdges = !/^(flowchart|swimlane)/.test(type) ? Infinity : isSketch ? 500 : 80;
   const refused = {reason: "Not drawn: put “direction LR” (or TB, BT, RL) on a line of its own, or in a label with quotes."};
   const drawn = (isNarrow, availableWidth) => {
-    configure(text, maxEdges, isNarrow);
+    configure(text, maxEdges, isNarrow, isStory);
     return mermaid.render("guide-graph", text, {availableWidth});
   };
   try {
@@ -215,11 +280,12 @@ async function draw(event) {
     const {source, title, kind} = event.data.diagram;
     const starter = typeof source === "string" ? source.trimStart().split(/\s/, 1)[0] : "";
     const sketch = kind === "sketch";
-    if (sketch) document.body.classList.add("sketch");
+    const story = kind === "story";
+    if (sketch || story) document.body.classList.add(kind);
     else if (!validText(title, 160) || !grammars.get(kind)?.includes(starter) || source.length > 8192 ||
         new TextEncoder().encode(source).length > 8192 || source.includes("%%{")) throw new Error();
     const room = canvas.clientWidth - 2 * parseFloat(getComputedStyle(canvas).paddingLeft);
-    const {svg, width, reason} = await drawing(source, room, sketch);
+    const {svg, width, reason} = await drawing(source, room, sketch, story);
     if (reason) {
       const text = document.createElement("pre");
       text.textContent = `${reason}\n\n${source}`;
@@ -230,6 +296,7 @@ async function draw(event) {
       paintLabelsInGroups();
       canvas.firstChild.setAttribute("aria-label", title);
       canvas.style.setProperty("--diagram-width", `${width}px`);
+      if (story) openBoxes(reply);
     }
     const traces = event.data.diagram.traces;
     if (kind === "flowchart" && Array.isArray(traces) && traces.length <= 4) controls(traces);

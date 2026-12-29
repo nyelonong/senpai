@@ -276,6 +276,8 @@ fn status_for(entry: &StatusEntry) -> &'static str {
         "renamed"
     } else if entry.is_deleted() {
         "deleted"
+    } else if entry.mode_head == "000000" {
+        "added"
     } else {
         "modified"
     }
@@ -493,6 +495,7 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
     let identity = |file: &Object| (pystr_field(file, "repository"), pystr_field(file, "path"));
     let mut chapters = Vec::new();
     let mut result = Object::new().with("authored", guide.is_some());
+    let of_story = guide.and_then(|guide| crate::guide::story_chapters(guide, &files));
     match guide.filter(|guide| guide.get("chapters").is_some()) {
         Some(guide) => {
             let mut covered = vec![false; files.len()];
@@ -546,14 +549,16 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
             }
             let remaining: Vec<Value> = (0..files.len()).filter(|i| !covered[*i]).map(Value::from).collect();
             if !remaining.is_empty() {
+                let (title, summary) = crate::guide::other_changes(guide);
                 chapters.push(Value::Object(
                     Object::new()
-                        .with("title", "Other changes")
-                        .with("summary", "These files were not assigned to an authored chapter. Review them too.")
+                        .with("title", title)
+                        .with("summary", summary)
                         .with("file_indices", Value::Array(remaining)),
                 ));
             }
         }
+        None if of_story.is_some() => chapters = of_story.unwrap_or_default(),
         None => {
             let mut groups: Vec<((PyStr, PyStr), Vec<Value>)> = Vec::new();
             for (index, file) in files.iter().enumerate() {
@@ -589,12 +594,9 @@ fn build_guide(guide: Option<&Value>, repositories: &[Object]) -> Result<Value> 
     result.insert("chapters", Value::Array(chapters));
     match guide {
         Some(guide) if crate::guide::is_linked(guide) => {
-            for key in ["version", "title", "summary", "sections", "ui"] {
-                if let Some(value) = guide.get(key) {
-                    result.insert(key, value.clone());
-                }
+            for (key, value) in crate::guide::resolve(guide, &files)?.iter() {
+                result.insert(key.clone(), value.clone());
             }
-            result.insert("parts", crate::guide::resolve_parts(guide, &files)?);
         }
         Some(guide) => {
             for key in ["summary", "before", "after", "flow", "diagram", "ui"] {

@@ -5,6 +5,29 @@ const KIND_WORDS = {new: "new", changed: "changed", same: "unchanged", removed: 
 const GATE_WORDS = {pass: "yes", stop: "no", idle: "not reached"};
 const SOURCE_WORDS = {commit: "Written in the commit", code: "Read from the code", person: "A person decided this", guess: "The agent's guess"};
 const SVG = "http://www.w3.org/2000/svg";
+const GUIDE_WORDS = {
+  en: {
+    story: "Story", allCode: "All code", hint: "Click a box to see its code.", decide: "Your decision", existing: "Old code that also changes",
+    files: (count) => count + (count === 1 ? " file" : " files"), tests: (count) => count + (count === 1 ? " test file" : " test files"), drawing: "Loading diagram…",
+    notDrawn: "The diagram could not be drawn. Click a step to see its code.",
+    place: "Show this file in All code", before: " · before the change", unchanged: "This line is outside the change, so it takes no comment.",
+    guide: "Guide", chapters: (count) => count + (count === 1 ? " chapter" : " chapters"), change: "The change", overview: "Overview",
+    authored: "Agent-authored explanation · Check the actual diff; this is not verified behavior.",
+    position: (number, count) => "Chapter " + number + " of " + count, reviewed: "Reviewed chapter (reading progress only)",
+    lines: "lines", rest: "Other lines", restNote: "Changes in this chapter that no step covers", nothing: "No changed lines fall in this range.",
+  },
+  id: {
+    story: "Cerita", allCode: "Semua kode", hint: "Klik kotak untuk melihat kodenya.", decide: "Yang perlu diputuskan", existing: "Kode lama yang ikut berubah",
+    files: (count) => count + " file", tests: (count) => count + " file tes", drawing: "Memuat diagram…",
+    notDrawn: "Diagram tidak bisa digambar. Klik satu langkah untuk melihat kodenya.",
+    place: "Tampilkan file ini di Semua kode", before: " · sebelum perubahan", unchanged: "Baris ini di luar perubahan, jadi tidak bisa dikomentari.",
+    guide: "Panduan", chapters: (count) => count + " bagian", change: "Perubahannya", overview: "Ringkasan",
+    authored: "Penjelasan dari agent · Cek diff aslinya; ini bukan perilaku yang sudah dibuktikan.",
+    position: (number, count) => "Bagian " + number + " dari " + count, reviewed: "Bagian ini sudah dibaca (hanya penanda)",
+    lines: "baris", rest: "Baris lain", restNote: "Perubahan di bagian ini yang tidak masuk langkah mana pun", nothing: "Tidak ada baris yang berubah di rentang ini.",
+  },
+};
+const MAX_OPEN_FILES = 5;
 
 function forwardArrows(boxes, arrows) {
   const seen = new Map();
@@ -118,11 +141,15 @@ function isInVersion(kind, isAfter) {
   return kind !== (isAfter ? "removed" : "new");
 }
 
-function isLinked() { return state.data?.guide?.version === 2; }
-function isSectionView() { return state.reviewView.startsWith("section-"); }
+function isStory() { return state.data?.guide?.version === 3; }
+function isLinked() { return isStory() || state.data?.guide?.version === 2; }
+function isStoryView() { return state.reviewView === "story"; }
+function isSectionView() { return isStoryView() || state.reviewView.startsWith("section-"); }
 function codeView() { return isLinked() ? "guided" : "diff"; }
+function guideWords() { return GUIDE_WORDS[state.data?.guide?.language] || GUIDE_WORDS.en; }
 
 function reviewViews() {
+  if (isStory()) return ["story", "guided"];
   return isLinked() ? [...state.data.guide.sections.map((_, index) => "section-" + index), "guided"] : ["diff", "guided"];
 }
 
@@ -131,23 +158,26 @@ function guidePart(id) { return state.data.guide.parts.find((part) => part.id ==
 function openLinkedGuide() {
   if (!isLinked()) return;
   const {sections} = state.data.guide;
-  const tabs = sections.map(({name}, index) => {
+  const {story, allCode} = guideWords();
+  const names = isStory() ? [story, allCode] : [...sections.map(({name}) => name), allCode].map((name, index) => index + 1 + ". " + name);
+  const views = reviewViews().slice(0, -1);
+  const tabs = views.map((view, index) => {
     const tab = document.createElement("button");
-    tab.id = "tab-section-" + index;
-    tab.textContent = index + 1 + ". " + name;
+    tab.id = "tab-" + view;
+    tab.textContent = names[index];
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-controls", "diff");
     tab.setAttribute("aria-selected", index ? "false" : "true");
     tab.tabIndex = index ? -1 : 0;
-    tab.addEventListener("click", () => setReviewView("section-" + index));
+    tab.addEventListener("click", () => setReviewView(view));
     tab.addEventListener("keydown", onReviewTabKey);
     return tab;
   });
   el("tab-diff").before(...tabs);
   el("tab-diff").hidden = true;
-  el("tab-guided").textContent = sections.length + 1 + ". All code";
+  el("tab-guided").textContent = names[views.length];
   document.body.classList.add("linked");
-  state.reviewView = "section-0";
+  state.reviewView = views[0];
 }
 
 function stepGuide(step) {
@@ -417,8 +447,8 @@ function snippet(code, lit) {
     showFile(code.file_index);
     const first = snippetRows(file.lines, code).find(({index}) => index !== null);
     if (first) diffRow(code.file_index, first.index, side)?.scrollIntoView({block: "center"});
-  }, file.path + ":" + code.lines[0] + (side === "old" ? " · before the change" : ""));
-  place.title = "Show this file in All code";
+  }, file.path + ":" + code.lines[0] + (side === "old" ? guideWords().before : ""));
+  place.title = guideWords().place;
   return make("div", "guide-snippet", place, make("div", "rows" + (lit ? " dim" : ""), ...rows));
 }
 
@@ -428,8 +458,118 @@ function unchangedRow(file, number, text, side) {
   if (tokens) code.innerHTML = tokens;
   else code.textContent = text || " ";
   const row = make("div", "row context", make("span", "ln", String(number)), make("span", "sign"), code);
-  row.title = "This line is outside the change, so it takes no comment.";
+  row.title = guideWords().unchanged;
   return row;
+}
+
+const drawnId = (index) => "b" + index;
+
+// Every sign becomes a code, so a label cannot leave its quotes or start Markdown.
+const drawnLabel = (text) => '"' + text.replace(/\s+/g, " ").replace(/[^\p{L}\p{M}\p{N} ]/gu, (sign) => "#" + sign.codePointAt(0) + ";") + '"';
+
+function storySource({parts, arrows}, isDown) {
+  const at = new Map(parts.map(({id}, index) => [id, index]));
+  const boxes = parts.map(({name, kind, code}, index) => drawnId(index) +
+    (kind === "question" ? "{" + drawnLabel(name) + "}" : "[" + drawnLabel(name) + "]") + (code.length ? ":::opens" : kind === "missing" ? ":::missing" : ""));
+  const lines = arrows.map(({from, to, text}) => {
+    const isMissing = [from, to].some((id) => parts[at.get(id)].kind === "missing");
+    return drawnId(at.get(from)) + (isMissing ? " -.->" : " -->") + (text ? "|" + drawnLabel(text) + "| " : " ") + drawnId(at.get(to));
+  });
+  return ["flowchart " + (isDown ? "TB" : "LR"), ...boxes, ...lines].join("\n");
+}
+
+function renderStory(host) {
+  const {summary, ui, decide, existing, existing_files: files, existing_tests: tests} = state.data.guide;
+  const words = guideWords();
+  const story = make("article", "", make("h2", "", summary), storyDiagram(), make("div", "story-code"));
+  if (ui) story.append(renderGuideScreenshots(ui));
+  const foot = [];
+  if (decide) foot.push(make("div", "story-decide", make("h3", "", words.decide), make("p", "", decide)));
+  if (existing || files.length || tests.length) {
+    const old = make("div", "", make("h3", "", words.existing));
+    if (existing) old.append(make("p", "", existing));
+    if (files.length) old.append(fileList(files, words.files(files.length), files.length <= MAX_OPEN_FILES));
+    if (tests.length) old.append(fileList(tests, words.tests(tests.length), false));
+    foot.push(old);
+  }
+  if (foot.length) story.append(make("div", "story-foot", ...foot));
+  host.append(story);
+  drawStory();
+}
+
+function fileList(files, name, isOpen) {
+  const list = make("details", "story-files", make("summary", "", name),
+    ...files.map((index) => {
+      const link = clickable("link", () => showFile(index), state.files[index].path);
+      link.title = guideWords().place;
+      return link;
+    }));
+  list.open = isOpen;
+  return list;
+}
+
+function storyDiagram() {
+  const {guide} = state.data;
+  const status = make("p", "story-status", guideWords().drawing);
+  status.setAttribute("role", "status");
+  const frame = diagramFrame({kind: "story", title: guide.summary, source: storySource(guide, isNarrow())}, ({height}) => {
+    frame.style.height = height + "px";
+    status.hidden = true;
+    Object.assign(state.story, {isDrawn: true, height});
+    tellBoxes();
+  }, () => {
+    status.hidden = false;
+    status.textContent = guideWords().notDrawn;
+    status.after(make("div", "story-list", ...guide.parts.filter(({code}) => code.length).map(({id, name}) => clickable("", () => toggleBox(id), name))));
+  }, (box) => {
+    const part = guide.parts.find(({code}, index) => code.length && box === drawnId(index));
+    if (part) toggleBox(part.id);
+  });
+  frame.style.height = (state.story.height || 0) + "px";
+  Object.assign(state.story, {frame, isDrawn: false, told: ""});
+  return make("div", "story-diagram", status, frame);
+}
+
+function turnStoryDiagram() {
+  if (isStoryView()) el("diff").querySelector(".story-diagram").replaceWith(storyDiagram());
+}
+
+function toggleBox(id) { openBox(state.story.open === id ? null : id); }
+
+function openBox(id) {
+  state.story.open = id;
+  drawStory();
+  if (id) el("diff").querySelector(".story-code").scrollIntoView({block: "nearest"});
+}
+
+function drawStory() {
+  const part = guidePart(state.story.open);
+  const start = make("i", "");
+  start.hidden = true;
+  el("diff").querySelector(".story-code").replaceChildren(...(part
+    ? [start, ...part.code.flatMap((code) => [make("p", "story-say", code.text), snippet(code, code.mark)])]
+    : [make("p", "story-hint", guideWords().hint)]));
+  markThreadedRows();
+  paintSelection();
+}
+
+function tellBoxes() {
+  const {frame, isDrawn, open, told} = state.story;
+  if (!isDrawn || !frame.isConnected) return;
+  const {parts} = state.data.guide;
+  const index = parts.findIndex(({id}) => id === open);
+  const asked = Object.fromEntries(parts.map((part, at) => [drawnId(at), questionBadge(threadsOf(part))]).filter(([, badge]) => badge));
+  const message = {type: "senpai-diagram-boxes", open: index < 0 ? null : drawnId(index), asked};
+  if (JSON.stringify(message) === told) return;
+  state.story.told = JSON.stringify(message);
+  frame.contentWindow.postMessage(message, "*");
+}
+
+function showStoryHead() {
+  const {criterion, repositories} = state.data;
+  document.body.classList.toggle("story", isStoryView());
+  el("review-title").textContent = isStoryView() ? "Diff review" : reviewSummary(criterion);
+  el("repo-names").textContent = repositoryNames(isStoryView() ? repositories.map(({root}) => ({root})) : repositories);
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = {mapLayout, snippetRows, gateStates, isInVersion};
