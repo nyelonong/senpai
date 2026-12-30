@@ -30,6 +30,8 @@ Claude Code, Codex, Pi and Antigravity.
 - **Tasks.** `senpai open` shows what your agents work on and what waits for you. After
   `senpai install --agents`, it also lists the running agents of Claude Code, Pi and Antigravity.
 - **Documents.** The Markdown files in folders that you choose, with search.
+- **Pull requests.** Your open ones on GitHub, with their checks, comments and diff. senpai only
+  reads them, through the GitHub CLI `gh`.
 - **[Your phone](REFERENCE.md#add-your-phone)**, when senpai runs on a Mac. Scan a QR code, compare
   the number, click **Allow** on the Mac. The phone connects through your own Tailscale network. It
   asks for no password, so whoever can use that phone can use senpai on it.

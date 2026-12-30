@@ -18,6 +18,7 @@ use crate::commands::validate_guide_snapshot;
 use crate::documents;
 use crate::error::{os_error, Error, Result};
 use crate::git::{self, Git, SystemGit};
+use crate::github;
 use crate::json::{self, Object, Value};
 use crate::ledger::DECISIONS;
 use crate::markdown;
@@ -101,10 +102,11 @@ pub(crate) fn menu(base: &str, visitor: Visitor) -> String {
         Visitor::Computer => " data-empty",
     };
     format!(
-        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}<div id=\"rail-works\"></div></nav>",
+        "<nav class=\"rail\" aria-label=\"Pages\"><a class=\"find\" data-place=\"jump\" href=\"{base}#/jump\"><span>Jump to</span><kbd>⌘K</kbd></a>{}{}{}{}{}<div id=\"rail-works\"></div></nav>",
         link("you", "", "For you", ""),
         link("running", "/running", "Running", ""),
         link("documents", "/documents", "Documents", if documents::has_folders() { "" } else { until_there_are_folders }),
+        if github::is_ready() { link("pulls", "/pulls", "Pull requests", "") } else { String::new() },
         link("phones", "/phones", "Phones", until_there_are_phones),
     )
 }
@@ -207,7 +209,7 @@ pub struct DiffLine {
 }
 
 impl DiffLine {
-    fn payload(&self) -> Value {
+    pub(crate) fn payload(&self) -> Value {
         Value::Object(
             Object::new()
                 .with("type", self.kind)
@@ -843,14 +845,23 @@ fn boot(token: &str, mode: &str, page: u64, keeps_draft: bool) -> Value {
     Value::Object(boot)
 }
 
-fn render_page(boot: &Value, nonce: &str, menu: Option<&str>) -> String {
-    with_look(PAGE_TEMPLATE, "")
+fn render_page(boot: &Value, nonce: &str, menu: Option<&str>, asset_base: &str) -> String {
+    with_look(PAGE_TEMPLATE, asset_base)
         .replace("__SENPAI_MENU__", menu.unwrap_or_default())
         .replace("__SENPAI_NONCE__", nonce)
         .replace("__HTML_REVIEW_BOOT__", &json::dumps(boot, json::COMPACT))
         .replace("__HTML_DIFF_VIEW__", DIFF_VIEW)
         .replace("__HTML_GUIDE_VIEW__", GUIDE_VIEW)
         .replace("__HTML_QUESTIONS_VIEW__", QUESTIONS_VIEW)
+}
+
+pub(crate) fn serve_code_page_for_fragment(request: tiny_http::Request, visitor: Visitor) {
+    let nonce = os::token_urlsafe(24);
+    let boot = Object::new().with("url", "../").with("home", "../").with("mode", "diff").with("maxLines", MAX_RENDERED_LINES_PER_FILE).with("readOnly", true).with("keepsDraft", false);
+    let menu = format!("{}<a class=\"to-list\" href=\"../#/pulls\">‹ Pull request</a>", menu("../", visitor));
+    let body = render_page(&Value::Object(boot), &nonce, Some(&menu), "../").replacen("<body>", "<body class=\"read-only\">", 1);
+    let policy = visitor.policy(format!("{PAGE_POLICY}; frame-ancestors 'none'; script-src 'nonce-{nonce}'"));
+    respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -1349,7 +1360,7 @@ pub(crate) fn handle(session: &Arc<Session>, request: tiny_http::Request, has_me
         tiny_http::Method::Get => match route.as_deref() {
             Some("page") => {
                 let nonce = os::token_urlsafe(24);
-                let body = visitor.page(render_page(&session.boot(), &nonce, has_menu.then(|| review_menu(visitor)).as_deref())).into_bytes();
+                let body = visitor.page(render_page(&session.boot(), &nonce, has_menu.then(|| review_menu(visitor)).as_deref(), "")).into_bytes();
                 let images = if session.mode == "diff" { "; img-src 'self'" } else { "" };
                 let frames = if visitor == Visitor::Phone { "; frame-ancestors 'none'" } else { "" };
                 let policy = visitor.policy(format!("{PAGE_POLICY}{images}{frames}; script-src 'nonce-{nonce}'"));
@@ -1769,7 +1780,7 @@ mod tests {
 
     #[test]
     fn page_carries_boot_json_and_diff_logic() {
-        let page = render_page(&boot("tok", "document", 3, true), "once", None);
+        let page = render_page(&boot("tok", "document", 3, true), "once", None, "");
         assert!(page.contains(r#""url":"/tok/","page":3,"maxLines":1500,"mode":"document","reviewUrl":"api/doc""#));
         assert!(!["__HTML_DIFF_VIEW__", "__HTML_GUIDE_VIEW__", "__HTML_QUESTIONS_VIEW__", "__SENPAI_NONCE__"].iter().any(|name| page.contains(name)));
     }

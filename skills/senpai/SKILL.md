@@ -153,6 +153,9 @@ list. When it says that it cannot read a file, tell the user which one.
 look forgotten. The user can stop one there. A mark is no permission for you to stop it: ask
 the user first.
 
+**Pull requests** on the same page shows the user their open pull requests on GitHub, when `gh` is
+logged in. It only reads. For an approval, use `senpai review --pr`.
+
 # Lint
 
 Run these on your own work, before you call it done or open a review:

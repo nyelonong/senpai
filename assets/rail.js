@@ -2,7 +2,7 @@ const isDone = task => task.group === "done";
 const isAsking = agent => agent.state === "asking";
 const minutesSince = time => Math.max(0, Math.floor((Date.now() - new Date(time)) / 60000));
 const isOpen = work => !work.error && !work.over && work.state === "active";
-const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/documents": "documents", "/folders": "documents", "/phones": "phones", "/jump": "jump"};
+const places = {"": "you", "/item": "you", "/you": "you", "/works": "works", "/running": "running", "/documents": "documents", "/folders": "documents", "/phones": "phones", "/pulls": "pulls", "/jump": "jump"};
 
 function decoded(text) {
   try { return decodeURIComponent(text); } catch { return text; }
@@ -20,6 +20,8 @@ function pageRoute(hash) {
   const document = text.split("/").slice(2).filter(Boolean).map(name => "/" + decoded(name)).join("");
   if (name === "folders") return {place, folders: true};
   if (place === "documents" && document) return heading ? {place, document, heading: decoded(heading)} : {place, document};
+  const pull = text.split("/").slice(2);
+  if (name === "pulls" && pull.length === 3) return {place, pull: pull.map(decoded).join("/")};
   if (name === "item") return {place, item: first};
   return name === "you" && second ? {place, work: first, task: second} : {place};
 }
@@ -67,7 +69,7 @@ function forYou(data) {
 
 const waitingCount = data => forYou(data).reduce((sum, group) => sum + group.rows.length, 0);
 
-function jumpHits(data, words, inSketches = [], hasDocuments = false) {
+function jumpHits(data, words, inSketches = [], hasDocuments = false, hasPulls = false) {
   const wanted = words.trim().toLowerCase();
   const has = text => (text || "").toLowerCase().includes(wanted);
   const works = data.works.filter(work => !work.error);
@@ -77,6 +79,7 @@ function jumpHits(data, words, inSketches = [], hasDocuments = false) {
     ...data.items.map(item => itemRow(item, data.items)).map(row => ({to: row.pick, title: row.title, sub: row.sub})),
     {to: "#", title: "For you", sub: "What waits for you"}, {to: "#/running", title: "Running", sub: "Programs on this computer"},
     ...(hasDocuments ? [{to: "#/documents", title: "Documents", sub: "The last changed first"}] : []),
+    ...(hasPulls ? [{to: "#/pulls", title: "Pull requests", sub: "Yours that are still open"}] : []),
     ...(data.phones ? [{to: "#/phones", title: "Phones", sub: "What can open senpai"}] : []),
     ...works.map(work => ({to: "#" + work.id, title: work.title, sub: "Work", more: work.goal})), ...tasks,
   ];
@@ -108,6 +111,7 @@ const readData = url => readFrom(url, {headers: keyHeader()});
 
 const ICONS = {folder: "M4 6h6l2 2h8v11H4z", you: "M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z", works: "M4 6h16M4 12h16M4 18h10", running: "M4 13h4l2-7 4 13 2-6h4",
   documents: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5",
+  pulls: "M9.400 6A2.400 2.400 0 114.600 6 2.400 2.400 0 019.400 6zM9.400 18a2.400 2.400 0 11-4.800 0 2.400 2.400 0 014.800 0zM19.400 18a2.400 2.400 0 11-4.800 0 2.400 2.400 0 014.800 0zM7 8.400v7.200M17 15.600V10a4 4 0 00-4-4h-1.500M13.500 3.500L11 6l2.500 2.500",
   jump: "M11 5a6 6 0 100 12 6 6 0 000-12zM20 20l-4.500-4.500", clear: "M7 7l10 10M17 7L7 17",
   phones: "M8 3h8a1.500 1.500 0 011.500 1.500v15A1.500 1.500 0 0116 21H8a1.500 1.500 0 01-1.500-1.500v-15A1.500 1.500 0 018 3zM11 17.500h2"};
 

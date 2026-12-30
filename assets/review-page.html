@@ -33,6 +33,14 @@ html,body{height:100%}
   .to-list{display:none}
 }
 @media (max-width:1199px){.rail{display:none}}
+.read-only :is(footer,#threads-panel,#comments-toggle,#review-tabs,#review-brief,#q-head){display:none !important}
+.read-only .to-list{display:inline-block}
+.read-only:not([data-ready]) :is(.chips,#toolbar,#sidebar){display:none}
+.read-only:not([data-ready]) main{grid-template-columns:minmax(0,1fr)}
+.read-only:not([data-ready]) #review-pane{border:0; background:none}
+.read-only:not([data-ready]) #diff{padding:0; background:none; color:var(--muted)}
+.read-only .row:is(.add,.remove,.context),.read-only .row .ln{cursor:auto}
+.read-only .left{margin:0 24px 10px; color:var(--muted)}
 body{
   margin:0; background:var(--bg); color:var(--fg);
   font:14.5px/1.5 var(--font);
@@ -888,11 +896,11 @@ __SENPAI_MENU__
 </div>
 <div id="overlay" role="status" hidden><span id="overlay-title">Decision sent. You can close this tab.</span><p id="overlay-more" hidden></p><pre id="overlay-comments" tabindex="0" aria-label="Your comments" hidden></pre><button id="overlay-copy" type="button" hidden>Copy comments</button><a class="overlay-link" id="overlay-inbox" href="/" hidden>Back to For you</a></div>
 <script nonce="__SENPAI_NONCE__" type="application/json" id="boot">__HTML_REVIEW_BOOT__</script>
-<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it.min.js"></script>
-<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-task-lists.min.js"></script>
-<script nonce="__SENPAI_NONCE__" src="vendor/markdown-it-footnote.min.js"></script>
-<script nonce="__SENPAI_NONCE__" src="vendor/highlight.min.js"></script>
-<script nonce="__SENPAI_NONCE__" src="vendor/highlight-protobuf.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it-task-lists.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/markdown-it-footnote.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/highlight.min.js"></script>
+<script nonce="__SENPAI_NONCE__" src="__SENPAI_BASE__vendor/highlight-protobuf.min.js"></script>
 <script nonce="__SENPAI_NONCE__">
 __HTML_DIFF_VIEW__
 </script>
@@ -957,6 +965,49 @@ __SENPAI_SEND__
 __SENPAI_RAIL__
 
 const readReview = (path, signal) => readFrom(boot.url + path, {credentials: PHONE ? "same-origin" : "omit", signal});
+
+const HOME = boot.home || "/";
+const pullFromFragment = (hash) => hash.slice(1).split("/").map(decoded);
+
+function filesLeftOut(data) {
+  const left = data.left;
+  if (left === null) return "GitHub did not say how many files changed, so some can be missing here. Open the pull request on GitHub to be sure.";
+  return left ? countOf(left, "more file") + (left === 1 ? " is" : " are") + " only on GitHub, because GitHub sends no more here." : "";
+}
+
+async function showPullRequest() {
+  addEventListener("hashchange", () => location.reload());
+  const pull = pullFromFragment(location.hash);
+  document.querySelector(".to-list").href = HOME + "#/pulls/" + pull.map(encodeURIComponent).join("/");
+  el("review-title").textContent = "Pull request #" + (pull[2] || "?");
+  el("repo-names").textContent = pull[1] || "";
+  el("task-summary").textContent = "Loading the code from GitHub";
+  const why = document.createElement("p");
+  why.setAttribute("role", "status");
+  why.textContent = "This takes some seconds.";
+  el("diff").replaceChildren(why);
+  const answer = await readData(boot.url + "api/pulls/" + pull.map(encodeURIComponent).join("/") + "/files").catch(() => null);
+  const data = answer && await answer.json();
+  if (!answer?.ok) {
+    el("task-summary").textContent = "The code did not load";
+    const again = document.createElement("button");
+    again.textContent = "Try again";
+    again.addEventListener("click", () => location.reload());
+    why.textContent = data?.error || "The senpai service did not answer. " + (PHONE ? "Your computer can be asleep or off." : "Run senpai open, then try again.");
+    el("diff").replaceChildren(why, again);
+    return;
+  }
+  state.data = data;
+  render();
+  document.title = data.criterion + " · senpai";
+  document.body.dataset.ready = "1";
+  const leftOut = filesLeftOut(data);
+  if (!leftOut) return;
+  const note = document.createElement("p");
+  note.className = "left";
+  note.textContent = leftOut;
+  el("toolbar").after(note);
+}
 
 async function loadReview() {
   const response = await readReview(boot.reviewUrl);
@@ -1100,7 +1151,7 @@ function offerCopy(text, block, button) {
   };
 }
 
-function isClosed() { return state.submitted || state.paused; }
+function isClosed() { return boot.readOnly || state.submitted || state.paused; }
 
 const DRAFTS = "senpai-draft ";
 const DRAFT_DAYS = 7;
@@ -3458,13 +3509,13 @@ async function fillRail() {
   if (!rail || !hasRailRoom.matches) return;
   isRailFilled = true;
   try {
-    const answer = await readData("/api/works?page=" + (document.hidden ? "hidden" : "review"));
-    if (answer.ok) showRail(await answer.json(), "/", {place: "you"});
+    const answer = await readData(HOME + "api/works?page=" + (document.hidden ? "hidden" : "review"));
+    if (answer.ok) showRail(await answer.json(), HOME, {place: boot.readOnly ? "pulls" : "you"});
   } catch {}
 }
 
 function leaveRail() {
-  if (isRailFilled && !PHONE) fetch("/api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
+  if (isRailFilled && !PHONE) fetch(HOME + "api/closed", {cache: "no-store", keepalive: true, headers: keyHeader()}).catch(() => {});
   isRailFilled = false;
 }
 
@@ -3555,7 +3606,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (rail && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    location.assign("/#/jump");
+    location.assign(HOME + "#/jump");
     return;
   }
   if (!typing) onSelectionEnter(event);
@@ -3572,7 +3623,7 @@ window.addEventListener("pagehide", () => {
   leaveRail();
   // A closed window is a withdrawn review, but a reload also ends the page: the
   // server withdraws the review only if this is still the newest page.
-  if (state.submitted) return;
+  if (boot.readOnly || state.submitted) return;
   sendDraft();
   state.submitted = true;
   try {
@@ -3586,7 +3637,8 @@ for (const event of ["focus", "online"]) window.addEventListener(event, sendAfte
 
 dropOldDrafts();
 restoreDraft();
-Promise.all([loadReview(), activate()]).then(([data]) => {
+if (boot.readOnly) showPullRequest();
+else Promise.all([loadReview(), activate()]).then(([data]) => {
   state.data = data;
   // Open every file: a reviewer should see the whole change, not hunt for it.
   state.expanded = new Set([]);

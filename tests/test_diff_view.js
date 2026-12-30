@@ -2186,6 +2186,9 @@ test('an address of the page names one place', () => {
   for (const address of ['#/documents/home/ada/50%25%20off.md', '#/documents//home/ada/50%25 off.md']) {
     assert.deepEqual(pageRoute(address), {place: 'documents', document: '/home/ada/50% off.md'});
   }
+  assert.deepEqual(pageRoute('#/pulls'), {place: 'pulls'});
+  assert.deepEqual(pageRoute('#/pulls/ada/shop/12'), {place: 'pulls', pull: 'ada/shop/12'});
+  assert.deepEqual(pageRoute('#/pulls/ada/shop'), {place: 'pulls'});
   assert.equal(pageRoute('#/constructor').place, 'you');
 });
 
@@ -2215,6 +2218,7 @@ test('a jump finds names first and then the text', () => {
   assert.equal(to('').length, 8);
   assert.deepEqual(to('document'), []);
   assert.deepEqual(jumpHits(shopData, 'document', [], true).map(hit => hit.to), ['#/documents']);
+  assert.deepEqual([to('pull req'), jumpHits(shopData, 'pull req', [], false, true).map(hit => hit.to)], [[], ['#/pulls']]);
   assert.deepEqual(to('nothing like this'), []);
 });
 
@@ -2562,7 +2566,7 @@ test('a review reports itself only while its rail has room', async () => {
     const listen = target => ({addEventListener: (name, act) => { on[target + ' ' + name] = act; }});
     const room = {matches: hasRoom, ...listen('room')};
     const document = {hidden: false, ...listen('document')};
-    const context = vm.createContext({rail: {}, PHONE: false, readData: url => context.fetch(url), keyHeader: () => ({}), matchMedia: () => room, document,
+    const context = vm.createContext({rail: {}, boot: {}, HOME: '/', PHONE: false, readData: url => context.fetch(url), keyHeader: () => ({}), matchMedia: () => room, document,
       fetch: async address => { asked.push(address); return {ok: false}; },
       setTimeout: act => act(), setInterval: (act, ms) => { on.tick = act; on.every = ms; }});
     vm.runInContext(code, context);
@@ -4304,4 +4308,140 @@ test('a page that lost senpai says so, and heals without waiting for news', asyn
   assert.ok(texts.some(text => /Not connected.*cannot tell if the agent answered/.test(text)));
   assert.match(cards()[0].textContent, /No answer/);
   assert.equal(vm.runInContext('talk.data.ended', context), 'unknown');
+});
+
+function pullsPage(hash = '#/pulls', {hasMenuEntry = true} = {}) {
+  const asked = [], numbers = [], nodes = [], listeners = [], page = {reloads: 0};
+  const link = new Element('a');
+  const work = pageOf('work.html');
+  const part = name => work.match(new RegExp('(function|const) ' + name + '\\b[\\s\\S]*?\\n[}\\]];?\\n'))[0];
+  const context = vm.createContext({URL, Date, JSON, Math, Number, Object, String, Set, Promise, encodeURIComponent, PHONE: false, BASE: '/', QUIET_MINUTES: 1440, shown: {}, location: {hash, reload: () => { page.reloads++; }},
+    document: {createElement: tag => { const node = new Element(tag); nodes.push(node); return node; }, querySelector: () => hasMenuEntry ? link : null, addEventListener: (_, run) => listeners.push(run)},
+    route: () => pageRoute(context.location.hash), app: new Element('div'), finish() {}, chevron: () => new Element('span'), folder: path => path.split('/').pop(), getSelection: () => '',
+    draw: (host, parts) => host.replaceChildren(...parts.filter(Boolean)), showNumber: (entry, number) => { entry.querySelector('small'); numbers.push(number); }, DOMParser: class { parseFromString(tree) { return {body: tree}; } },
+    ask: path => new Promise((answer, lose) => asked.push({path, lose, answer: (body, status = 200) => answer({status, body: JSON.stringify(body)})}))});
+  vm.runInContext(['el', 'link', 'outside', 'heading', 'button', 'age', 'changedAgo'].map(part).join('') + pageOf('folders.js').match(/const many = .*\n/)[0] + pageOf('pulls.js'), context);
+  const settle = () => new Promise(resolve => setTimeout(resolve));
+  return Object.assign(page, {context, asked, numbers, nodes, settle, words: () => context.app.textContent, click: target => listeners.forEach(run => run({target})),
+    open: async to => { context.location.hash = to; context.showPulls(to, true); await settle(); }});
+}
+const daysAgo = days => new Date(Date.now() - days * 86400000 - 60000).toISOString();
+const shopPull = (number, days, more) => ({repository: 'ada/shop', number, title: 'Cups ' + number, head: 'count-cups', base: 'main', state: 'No review yet', bad: false, changed: daysAgo(days), ...more});
+
+test('pull requests load when a person opens them and at no other time', async () => {
+  const page = pullsPage();
+  await page.open('#/pulls');
+  assert.match(page.words(), /Loading from GitHub/);
+  assert.deepEqual([page.asked.map(({path}) => path), page.numbers], [['pulls'], []], 'the menu has no number before the list');
+  page.asked[0].answer({pulls: [shopPull(1, 1, {state: '1 check failed', bad: true}), shopPull(2, 40)], left: 0, unread: 0});
+  await page.settle();
+  assert.match(page.words(), /Cups 1shop #1count-cups → main.*yesterday.*more than 30 days1.*Cups 2/);
+  assert.deepEqual(page.numbers, [1], 'the number leaves out what is folded');
+  for (let tick = 0; tick < 3; tick++) page.context.app.querySelectorAll = () => [], page.context.showPulls('#/pulls', false);
+  assert.equal(page.asked.length, 1, 'the refresh of the page asks nothing');
+  page.click({closest: selector => selector.includes('pulls') && {}});
+  assert.equal(page.asked.length, 2, 'a click on the open menu entry loads again');
+  assert.match(page.words(), /Cups 1/, 'the old list stays until the new one is there');
+});
+
+test('a login that came after the page loads the page again, for the menu entry and the pictures', async () => {
+  const page = pullsPage('#/pulls', {hasMenuEntry: false});
+  await page.open('#/pulls');
+  page.asked[0].answer({error: 'gh is not logged in.'}, 502);
+  await page.settle();
+  page.nodes.findLast(node => node.textContent === 'Try again').listeners.click();
+  assert.deepEqual([page.reloads, page.asked.length], [1, 1]);
+  await page.open('#/pulls');
+  page.asked[1].answer({pulls: [shopPull(1, 1)], left: 0, unread: 0});
+  await page.settle();
+  assert.match(page.words(), /Cups 1/, 'a list without a menu entry is no endless loading');
+});
+
+test('what GitHub did not send is never shown as nothing', async () => {
+  const page = pullsPage();
+  const show = async (to, answer) => {
+    await page.open(to);
+    page.asked.at(-1).answer(answer);
+    await page.settle();
+    return page.words();
+  };
+  assert.match(await show('#/pulls', {pulls: [], left: 0, unread: 0}), /You have no open pull request/);
+  assert.match(await show('#/pulls', {pulls: [], left: null, unread: 0}), /^(?!.*You have no open).*did not say how many/);
+  assert.match(await show('#/pulls', {pulls: [], left: 0, unread: 2}), /^(?!.*You have no open).*did not let your login read 2 pull requests/);
+  const one = {title: 'Cups', state: 'Open', repository: 'ada/shop', number: 1, head: 'cups', base: 'main', changed: daysAgo(1), files: 1, html: {childNodes: []}, url: 'https://github.com/ada/shop/pull/1',
+    merge: {title: 'Can merge', lines: []}, conversation: [], conversationIsComplete: true, left: 0};
+  assert.match(await show('#/pulls/ada/shop/1', one), /No comments yet/);
+  assert.match(await show('#/pulls/ada/shop/1', {...one, conversationIsComplete: false}), /^(?!.*No comments yet).*did not send all the comments\. Read them on GitHub/);
+});
+
+test('backticks in a message of the service mark a command', () => {
+  const [before, command, after] = pullsPage().context.commandsAsCode('Run `gh auth login`, then try again.');
+  assert.deepEqual([before, command.tagName, command.textContent, after], ['Run ', 'CODE', 'gh auth login', ', then try again.']);
+});
+
+test('a late answer does not draw over another pull request', async () => {
+  const page = pullsPage();
+  await page.open('#/pulls/ada/shop/1');
+  await page.open('#/pulls/ada/shop/2');
+  assert.deepEqual(page.asked.map(({path}) => path), ['pulls/ada/shop/1', 'pulls/ada/shop/2']);
+  page.asked[1].answer({error: 'GitHub did not find it. Run `gh auth status`.'}, 404);
+  await page.settle();
+  page.asked[0].answer({title: 'Late'});
+  await page.settle();
+  assert.match(page.words(), /ada\/shop #2GitHub did not find it\. Run gh auth status\.Try again/);
+  assert.doesNotMatch(page.words(), /Late/);
+  await page.open('#/pulls/ada/shop/3');
+  page.asked[2].lose(new Error('lost'));
+  await page.settle();
+  assert.match(page.words(), /The senpai service did not answer/);
+});
+
+const html = (tag, attributes = {}, ...childNodes) => ({nodeType: 1, localName: tag, childNodes, getAttribute: name => attributes[name] ?? null});
+const words = data => ({nodeType: 3, data});
+const PRIVATE = 'https://private-user-images.githubusercontent.com/1/a.png?jwt=x';
+
+test('a text of another person brings only the listed elements and attributes', () => {
+  const page = pullsPage();
+  const safe = (...nodes) => page.context.cleanForeignHtml({childNodes: nodes});
+  const all = nodes => nodes.flatMap(node => typeof node === 'string' ? [] : [node, ...all(node.children || [])]).filter(node => node.tagName);
+  const bad = ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'template', 'form', 'button', 'link', 'meta', 'base', 'noscript', 'textarea', 'select'];
+  assert.deepEqual(plain(safe(...bad.map(tag => html(tag, {src: 'x'}, words('bad'))))), []);
+  const attacks = {onclick: 'x()', onerror: 'x()', style: 'position:fixed', id: 'detail', class: 'rail', name: 'x', srcdoc: 'x', 'data-place': 'you', formaction: 'x'};
+  const [box] = safe(html('div', attacks, html('custom-box', attacks, html('p', attacks, words('Text'))), html('td', {...attacks, colspan: '2', rowspan: '1 x'})));
+  assert.deepEqual(all([box]).map(node => [node.tagName, plain(node.attributes), node.className, node.id]), [['DIV', {}, '', undefined], ['P', {}, '', undefined], ['TD', {colspan: '2'}, '', undefined]]);
+  assert.equal(box.textContent, 'Text');
+  for (const href of ['javascript:x()', ' JavaScript:x()', 'java\nscript:x()', 'data:text/html,x', 'vbscript:x', 'file:///etc/passwd', '#top', '']) {
+    assert.deepEqual(plain(safe(html('a', {href}, words('here')))), ['here'], href);
+  }
+  const [link] = safe(html('a', {href: '/ada/shop/issues/3', target: '_self', onclick: 'x()'}, words('#3')));
+  assert.deepEqual([link.href, link.target, link.rel], ['https://github.com/ada/shop/issues/3', '_blank', 'noopener noreferrer']);
+});
+
+test('only a picture of GitHub loads, and a click enlarges it', () => {
+  const page = pullsPage();
+  const safe = (...nodes) => page.context.cleanForeignHtml({childNodes: nodes});
+  const [shot] = safe(html('a', {href: PRIVATE}, html('img', {src: PRIVATE, alt: 'Cups', onerror: 'x()'})));
+  assert.deepEqual([shot.tagName, shot.className, shot.children[0].src, shot.children[0].alt], ['BUTTON', 'shot', PRIVATE, 'Cups']);
+  assert.equal(typeof shot.listeners.click, 'function');
+  for (const src of ['https://example.com/a.png', 'http://user-images.githubusercontent.com/a.png', 'https://user-images.githubusercontent.com.example.com/a.png']) {
+    const [link] = safe(html('img', {src, alt: 'Cups'}));
+    assert.deepEqual([link.tagName, link.href, link.textContent], ['A', src, 'Picture: Cups'], src);
+  }
+  assert.deepEqual(plain(safe(html('img', {src: 'javascript:x()', alt: 'Cups'}), html('img', {src: 'https://github.githubassets.com/a.png', alt: ':cup:', class: 'emoji'}))), ['Cups', ':cup:']);
+  new Element('p').append(shot);
+  shot.children[0].listeners.error();
+  const [lost] = page.nodes.filter(node => node.className === 'lost');
+  assert.match(lost.textContent, /did not load\. Try again/);
+});
+
+test('the code page of a pull request takes no comment and no decision', () => {
+  const page = pageOf('review-page.html');
+  assert.equal(vm.runInNewContext(pageFunction('isClosed') + ';isClosed()', {boot: {readOnly: true}, state: {}}), true);
+  assert.match(page, /\.read-only :is\(footer,#threads-panel,#comments-toggle,[^{]*\)\{display:none !important\}/);
+  assert.deepEqual(plain(vm.runInNewContext(page.match(/const pullFromFragment = .*/)[0] + ';pullFromFragment("#ada/sh%2Dop/12")', {decoded: decodeURIComponent})), ['ada', 'sh-op', '12']);
+  const left = data => vm.runInNewContext(pageFunction('filesLeftOut') + ';filesLeftOut(data)', {data, countOf: (number, name) => number + ' ' + name + (number === 1 ? '' : 's')});
+  assert.equal(left({left: 0}), '');
+  assert.match(left({left: 2}), /^2 more files are only on GitHub/);
+  assert.match(left({left: null}), /did not say how many files changed/);
+  assert.match(page, /if \(boot\.readOnly\) showPullRequest\(\);\nelse Promise\.all\(/);
 });

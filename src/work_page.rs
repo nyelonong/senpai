@@ -11,7 +11,7 @@ use crate::pystr::PyStr;
 use crate::work::{check_work_id, failed, task_id, visible_names, work_ids, Outcome, Task, Work, LONG_SKETCH_LINES};
 use crate::running::Stopped;
 use crate::question::{self, Question};
-use crate::{agents, documents, html, inbox, keys, ledger, os, request, running, work_state};
+use crate::{agents, documents, github, html, inbox, keys, ledger, os, request, running, work_state};
 
 const PAGE: &str = include_str!("../assets/work.html");
 const LOGOS: &str = include_str!("../assets/logos.json");
@@ -24,6 +24,10 @@ const FOLDERS: &str = include_str!("../assets/folders.js");
 const FOLDERS_LOOK: &str = include_str!("../assets/folders.css");
 const LINKS: &str = include_str!("../assets/links.js");
 const LINKS_LOOK: &str = include_str!("../assets/links.css");
+const PULLS: &str = include_str!("../assets/pulls.js");
+const PULLS_LOOK: &str = include_str!("../assets/pulls.css");
+/// Where GitHub keeps the pictures of a description or a comment.
+const PICTURES: &str = "https://private-user-images.githubusercontent.com https://user-images.githubusercontent.com https://camo.githubusercontent.com";
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 pub(crate) const MAX_TEXT_BYTES: u64 = 1 << 20;
 const UNKNOWN_KIND: &str = "application/octet-stream";
@@ -41,8 +45,12 @@ pub(crate) fn serve_page(request: tiny_http::Request, base_path: &str, visitor: 
         html::Visitor::Computer => (ADD_PHONE, ADD_PHONE_STYLE),
         html::Visitor::Phone => ("", ""),
     };
-    let body = html::with_look(PAGE, base_path).replace("__SENPAI_ADD_PHONE_STYLE__\n", add_phone_style).replace("__SENPAI_ADD_PHONE__\n", add_phone).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_STATE__", STATE).replace("__SENPAI_STATE_LOOK__", STATE_LOOK).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LINKS__", LINKS).replace("__SENPAI_LINKS_LOOK__", LINKS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
-    let policy = visitor.policy(format!("{PAGE_POLICY}; script-src 'nonce-{nonce}'"));
+    let body = html::with_look(PAGE, base_path).replace("__SENPAI_ADD_PHONE_STYLE__\n", add_phone_style).replace("__SENPAI_ADD_PHONE__\n", add_phone).replace("__SENPAI_MENU__", &html::menu("", visitor)).replace("__SENPAI_FIND__", FIND).replace("__SENPAI_STATE__", STATE).replace("__SENPAI_STATE_LOOK__", STATE_LOOK).replace("__SENPAI_FOLDERS__", FOLDERS).replace("__SENPAI_FOLDERS_LOOK__", FOLDERS_LOOK).replace("__SENPAI_LINKS__", LINKS).replace("__SENPAI_LINKS_LOOK__", LINKS_LOOK).replace("__SENPAI_PULLS__", PULLS).replace("__SENPAI_PULLS_LOOK__", PULLS_LOOK).replace("__SENPAI_LOGOS__", LOGOS).replace("__SENPAI_NONCE__", &nonce);
+    let policy = match github::is_ready() {
+        true => PAGE_POLICY.replace("img-src 'self' data:", &format!("img-src 'self' data: {PICTURES}")),
+        false => PAGE_POLICY.into(),
+    };
+    let policy = visitor.policy(format!("{policy}; script-src 'nonce-{nonce}'"));
     html::respond_with_policy(request, 200, visitor.page(body).into_bytes(), "text/html; charset=utf-8", &policy);
 }
 

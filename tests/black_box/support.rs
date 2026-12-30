@@ -45,6 +45,8 @@ pub const SERVE_IDLE_ENV: &str = "SENPAI_SERVE_IDLE";
 pub const SURFACE_ENV: &str = "SENPAI_SURFACE";
 pub const TERMINAL_BROWSER_ENV: &str = "SENPAI_TERMINAL_BROWSER";
 pub const TAILSCALE_ENV: &str = "SENPAI_TAILSCALE";
+pub const GH_ENV: &str = "SENPAI_GH";
+pub const GH_LOGIN_ENV: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"];
 pub const CONFIG_ENV: &str = "SENPAI_CONFIG";
 pub const REX_ENV: [&str; 2] = ["REX_SESSION", "REX_BLOCK"];
 pub const TERN_ENV: &str = "TERN_PANE";
@@ -71,11 +73,11 @@ pub fn binary() -> PathBuf {
 
 /// The environment every started process gets on top of this one.
 pub fn isolate(command: &mut Command) -> &mut Command {
-    for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV]) {
+    for name in REX_ENV.iter().chain([&TERN_ENV, &SURFACE_ENV, &HOME_ENV, &REVIEWER_ENV]).chain(&GH_LOGIN_ENV) {
         command.env_remove(name);
     }
     command.env(INBOX_ENV, "0").env(TERMINAL_BROWSER_ENV, "none").env(NO_BROWSER_ENV, "1").env(CONFIG_ENV, "/dev/null");
-    command.env(TAILSCALE_ENV, "none");
+    command.env(TAILSCALE_ENV, "none").env(GH_ENV, "none");
     command.env(DOCKER_ENV, "unix:///nonexistent/docker.sock");
     for (name, value) in GIT_ENV {
         command.env(name, value);

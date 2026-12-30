@@ -32,6 +32,7 @@ use crate::phone;
 use crate::phone_ask::{self, Asks};
 use crate::phone_setup::{self, Setup};
 use crate::phone_page::{self, Visits};
+use crate::pulls;
 use crate::pystr::{py_strip, PyStr};
 use crate::result::ReviewResult;
 use crate::reviewer::{self, Starter, Woken};
@@ -450,49 +451,90 @@ fn surface(browser: bool, explicit_rex: Option<&str>) -> Surface {
 /// succeeded and what it printed. At the limit, a command that has a process
 /// group of its own ends with all that it started.
 pub(crate) fn run_helper(command: &mut Command, name: &str, limit: Duration) -> std::result::Result<(bool, Vec<u8>), String> {
-    let end = |child: u32| {
-        // SAFETY: nobody waited for the child yet, so no other process or group
-        // can have its id. Without a group of its own this only returns ESRCH.
-        unsafe {
-            libc::killpg(child as libc::pid_t, libc::SIGKILL);
-        }
-    };
-    run_within(command.stderr(Stdio::null()), name, limit, end).map(|(ok, output, _)| (ok, output))
+    run_within(command.stderr(Stdio::null()), name, limit, end_group).map(|(ok, output, _)| (ok, output)).map_err(|failure| failure.text(name))
 }
 
-/// Also returns the errors when `command` pipes them. At the limit, `end` gets
+pub(crate) fn end_group(child: u32) {
+    // SAFETY: nobody waited for the child yet, so no other process or group
+    // can have its id. Without a group of its own this only returns ESRCH.
+    unsafe {
+        libc::killpg(child as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+pub(crate) const MOST_OUTPUT: usize = 16_000_000;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum HelperFailure {
+    TooSlow,
+    TooLong,
+    Broken(String),
+}
+
+impl HelperFailure {
+    pub(crate) fn text(self, name: &str) -> String {
+        match self {
+            Self::TooSlow => format!("{name} did not answer"),
+            Self::TooLong => format!("{name} wrote more than {} MB", MOST_OUTPUT / 1_000_000),
+            Self::Broken(text) => text,
+        }
+    }
+}
+
+enum Stream {
+    Output,
+    Errors,
+}
+
+/// Also returns the errors when `command` pipes them. At a limit, `end` gets
 /// the id of the child before anybody waits for it.
-pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration, end: impl Fn(u32)) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
+pub(crate) fn run_within(command: &mut Command, name: &str, limit: Duration, end: impl Fn(u32)) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), HelperFailure> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("unable to run {name}: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| format!("{name} has no output"))?;
-    let stderr = child.stderr.take();
+        .map_err(|e| HelperFailure::Broken(format!("unable to run {name}: {e}")))?;
     let (sender, receiver) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let (mut buffer, mut errors) = (Vec::new(), Vec::new());
-        let _ = stdout.read_to_end(&mut buffer);
-        let _ = stderr.map(|mut stderr| stderr.read_to_end(&mut errors));
-        let _ = sender.send((buffer, errors));
-    });
+    let streams = [
+        child.stdout.take().map(|stream| (Stream::Output, Box::new(stream) as Box<dyn Read + Send>)),
+        child.stderr.take().map(|stream| (Stream::Errors, Box::new(stream) as Box<dyn Read + Send>)),
+    ];
+    let mut open = 0;
+    for (stream, from) in streams.into_iter().flatten() {
+        open += 1;
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = from.take(MOST_OUTPUT as u64 + 1).read_to_end(&mut text);
+            let _ = sender.send((stream, text));
+        });
+    }
     let deadline = Instant::now() + limit;
-    let gave_up = |child: &mut std::process::Child| {
+    let give_up = |child: &mut std::process::Child, failure: HelperFailure| {
         end(child.id());
         let _ = child.kill();
         let _ = child.wait();
-        Err(format!("{name} did not answer"))
+        Err(failure)
     };
     // A process that the helper leaves running can hold the output open. The
     // output comes first, because the id of the child is free after its status.
-    let Ok((output, errors)) = receiver.recv_timeout(limit) else { return gave_up(&mut child) };
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    for _ in 0..open {
+        let Ok((stream, text)) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { return give_up(&mut child, HelperFailure::TooSlow) };
+        if text.len() > MOST_OUTPUT {
+            return give_up(&mut child, HelperFailure::TooLong);
+        }
+        match stream {
+            Stream::Output => output = text,
+            Stream::Errors => errors = text,
+        }
+    }
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok((status.success(), output, errors)),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            Ok(None) => return gave_up(&mut child),
-            Err(error) => return Err(format!("unable to wait for {name}: {error}")),
+            Ok(None) => return give_up(&mut child, HelperFailure::TooSlow),
+            Err(error) => return Err(HelperFailure::Broken(format!("unable to wait for {name}: {error}"))),
         }
     }
 }
@@ -1683,6 +1725,17 @@ fn serve_pages(service: &Service, mut request: tiny_http::Request, parts: &[&str
         (tiny_http::Method::Get, ["api", "search"]) => {
             let words = html::query_value(&html::split_target(request.url()).1, "q").unwrap_or_default();
             html::respond_json(request, documents::search(&words, visitor));
+        }
+        (tiny_http::Method::Get, ["pulls", "code"]) => html::serve_code_page_for_fragment(request, visitor),
+        (tiny_http::Method::Get, ["api", "pulls", rest @ ..]) => {
+            service.keep_running();
+            let answer = match rest {
+                [] => pulls::list(),
+                [owner, name, number] => pulls::read(owner, name, number),
+                [owner, name, number, "files"] => pulls::read_diff(owner, name, number),
+                _ => return html::fail(request, 404, "not found"),
+            };
+            work_page::reply_text(request, answer);
         }
         (tiny_http::Method::Get, ["api", "closed"]) => {
             if visitor == Visitor::Computer {

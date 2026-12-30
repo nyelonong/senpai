@@ -75,6 +75,10 @@ impl Desk {
         if self.person().exists() {
             command.env("HOME", self.person());
         }
+        let gh = self.tmp.path().join("gh");
+        if gh.exists() {
+            command.env(GH_ENV, gh.join("gh")).env("GH_CONFIG_DIR", &gh);
+        }
         command
     }
 

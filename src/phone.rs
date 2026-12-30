@@ -348,7 +348,7 @@ fn refuse_used_name(list: &Phones, name: &str) -> Result<()> {
 fn tailscale(args: &[&str]) -> Result<String> {
     let program = os::programs("tailscale").next().ok_or_else(|| other("Tailscale is not installed on this computer: https://tailscale.com/download"))?;
     let name = format!("tailscale {}", args.join(" "));
-    let (ok, output, errors) = inbox::run_within(Command::new(program).args(args).stderr(Stdio::piped()), &name, TAILSCALE_LIMIT, process::end_tree).map_err(other)?;
+    let (ok, output, errors) = inbox::run_within(Command::new(program).args(args).stderr(Stdio::piped()), &name, TAILSCALE_LIMIT, process::end_tree).map_err(|failure| other(failure.text(&name)))?;
     if !ok {
         return Err(other(format!("{name} failed: {}", String::from_utf8_lossy(&errors).trim())));
     }

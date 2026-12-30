@@ -181,7 +181,59 @@ pub fn tern_ops(record: &Path) -> Vec<Value> {
     text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
 
+pub struct GhFolder(pub PathBuf);
+
+pub const GH_LIST: &str = "list";
+pub const GH_ONE: &str = "one";
+
+impl GhFolder {
+    pub fn files_page(page: &str) -> String {
+        format!("files-{page}")
+    }
+
+    pub fn answer(&self, name: &str) -> PathBuf {
+        self.0.join(format!("{name}.json"))
+    }
+
+    pub fn error(&self, name: &str) -> PathBuf {
+        self.0.join(format!("{name}.error"))
+    }
+
+    pub fn calls(&self) -> PathBuf {
+        self.0.join("calls")
+    }
+
+    pub fn hangs_while_present(&self) -> PathBuf {
+        self.0.join("hangs")
+    }
+}
+
+fn gh_api(args: &[String]) -> i32 {
+    let folder = GhFolder(PathBuf::from(var("FAKE_GH_API").expect("FAKE_GH_API")));
+    let mut calls = std::fs::File::options().create(true).append(true).open(folder.calls()).unwrap();
+    let one_write_per_call = format!("{}\n", json!(args));
+    calls.write_all(one_write_per_call.as_bytes()).unwrap();
+    while folder.hangs_while_present().exists() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if ["GH_DEBUG", "DEBUG"].iter().any(|name| !["", "0"].contains(&var(name).unwrap_or_default().as_str())) {
+        eprintln!("* Request to https://api.github.com");
+    }
+    let name = match args.iter().find_map(|arg| arg.split_once("/files?")) {
+        Some((_, query)) => GhFolder::files_page(query.rsplit("&page=").next().unwrap()),
+        None if args.iter().any(|arg| arg.contains("viewer")) => GH_LIST.into(),
+        None => GH_ONE.into(),
+    };
+    let (answer, error) = (std::fs::read_to_string(folder.answer(&name)).ok(), std::fs::read_to_string(folder.error(&name)).ok());
+    let _ = std::io::stdout().write_all(answer.as_deref().unwrap_or_default().as_bytes());
+    let _ = std::io::stderr().write_all(error.as_deref().unwrap_or_default().as_bytes());
+    i32::from(error.is_some() || answer.is_none())
+}
+
 fn gh(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("api") {
+        return gh_api(&args[1..]);
+    }
     if args.first().map(String::as_str) != Some("pr") || args.get(1).map(String::as_str) != Some("view") {
         eprintln!("fake gh only answers pr view, not {args:?}");
         return 2;

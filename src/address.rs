@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::json::Object;
 use crate::pystr::PyStr;
 use crate::snapshot::sha256_hex;
-use crate::{diag, html, inbox, os, phone, phone_page};
+use crate::{diag, github, html, inbox, os, phone, phone_page};
 
 const PORT_FILE: &str = "address";
 const LOGIN_FILE: &str = "login";
@@ -273,7 +273,7 @@ enum Door {
 fn environment(value: impl Fn(&str) -> Option<String>) -> String {
     let value = |name: &str| value(name).filter(|value| !value.is_empty());
     let home = value(inbox::HOME_ENV).map(|_| "HOME");
-    let names = [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV].into_iter().chain(home);
+    let names = [inbox::HOME_ENV, inbox::IDLE_ENV, phone_page::TAILSCALE_ENV, github::GH_ENV].into_iter().chain(home);
     names.filter_map(|name| Some(format!("<key>{name}</key><string>{}</string>", xml(&value(name)?)))).collect()
 }
 

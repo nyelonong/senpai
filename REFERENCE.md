@@ -819,6 +819,9 @@ of a small screen:
 - **Running** shows [the programs that run now](#the-programs-that-run-now).
 - **Documents** lists [your Markdown files](#documents), from the folders that you choose there. On a
   phone it opens from **Jump to**, once there is a folder.
+- **Pull requests** lists your open pull requests on GitHub and shows one with its checks, comments
+  and diff. It is there after `gh auth login`, asks GitHub only when you open it, and changes nothing
+  there. `SENPAI_GH` names another `gh`, or `none` to hide it. For an approval, use `senpai review --pr`.
 - **Phones** shows [the phones that have access](#the-phones-that-have-access). It is there only at the
   fixed address. On a phone, open it with **Jump to**.
 - **Jump to** finds a work, a task, a review or a question by its name, a task also by the words in

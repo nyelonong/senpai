@@ -1,12 +1,17 @@
 //! Reads a pull request through the GitHub CLI. senpai only reads here: it
 //! never fetches, comments on or approves anything on GitHub.
 
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use crate::error::{os_error, Error, Result};
 use crate::json::{self, Object, Value};
-use crate::os;
+use crate::inbox::HelperFailure;
 use crate::pystr::PyStr;
+use crate::{inbox, os, yaml};
 
 const FIELDS: &str = "number,url,title,body,baseRefName,baseRefOid,headRefName,headRefOid,commits";
 
@@ -131,9 +136,157 @@ pub fn parse(data: &[u8]) -> Result<PullRequest> {
     })
 }
 
+pub(crate) const GH_ENV: &str = "SENPAI_GH";
+/// A service of launchd has a PATH without these.
+const GH_FOLDERS: [&str; 8] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin", "/usr/bin", "/snap/bin"];
+const GH_FOLDERS_OF_USER: [&str; 4] = [".nix-profile/bin", ".local/state/nix/profile/bin", ".local/bin", "bin"];
+pub(crate) const API_LIMIT: Duration = Duration::from_secs(20);
+const MOST_CALLS: usize = 4;
+const WAIT_FOR_ROOM: Duration = Duration::from_secs(5);
+
+fn setting(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+fn program() -> Option<PathBuf> {
+    if let Some(path) = setting(GH_ENV) {
+        return Some(path).filter(|path| os::is_program(path));
+    }
+    let of_user = setting("HOME").into_iter().flat_map(|home| GH_FOLDERS_OF_USER.map(|folder| home.join(folder)));
+    let folders = GH_FOLDERS.iter().map(PathBuf::from).chain(of_user);
+    os::programs("gh").chain(folders.map(|folder| folder.join("gh"))).find(|path| os::is_program(path))
+}
+
+fn has_login() -> bool {
+    if setting("GH_TOKEN").or_else(|| setting("GITHUB_TOKEN")).is_some() {
+        return true;
+    }
+    let folder = setting("GH_CONFIG_DIR")
+        .or_else(|| Some(setting("XDG_CONFIG_HOME")?.join("gh")))
+        .or_else(|| Some(setting("HOME")?.join(".config/gh")));
+    folder.and_then(|folder| std::fs::read_to_string(folder.join("hosts.yml")).ok()).is_some_and(|hosts| has_user(&hosts))
+}
+
+fn has_user(hosts: &str) -> bool {
+    let user = |hosts: Value| hosts.get("github.com")?.get("user")?.as_pystr().map(|user| !user.is_empty());
+    yaml::parse(hosts).ok().and_then(user).unwrap_or(false)
+}
+
+pub(crate) fn is_ready() -> bool {
+    program().is_some() && has_login()
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Failure {
+    NoProgram,
+    NoLogin,
+    TooSlow,
+    TooLong,
+    TooManyCalls,
+    Said { output: Vec<u8>, errors: String },
+}
+
+static CALLS: Mutex<usize> = Mutex::new(0);
+static CALL_ENDED: Condvar = Condvar::new();
+
+struct RoomForCall;
+
+impl RoomForCall {
+    fn wait() -> Option<Self> {
+        let calls = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut calls, _) = CALL_ENDED.wait_timeout_while(calls, WAIT_FOR_ROOM, |calls| *calls >= MOST_CALLS).unwrap_or_else(PoisonError::into_inner);
+        if *calls >= MOST_CALLS {
+            return None;
+        }
+        *calls += 1;
+        Some(Self)
+    }
+}
+
+impl Drop for RoomForCall {
+    fn drop(&mut self) {
+        *CALLS.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        CALL_ENDED.notify_one();
+    }
+}
+
+pub(crate) fn api(args: &[&str], limit: Duration) -> std::result::Result<Vec<u8>, Failure> {
+    let program = program().ok_or(Failure::NoProgram)?;
+    if !has_login() {
+        return Err(Failure::NoLogin);
+    }
+    let _room = RoomForCall::wait().ok_or(Failure::TooManyCalls)?;
+    run_api(&program, args, limit)
+}
+
+fn run_api(program: &Path, args: &[&str], limit: Duration) -> std::result::Result<Vec<u8>, Failure> {
+    let mut command = Command::new(program);
+    command
+        .args(["api", "--hostname", "github.com"])
+        .args(args)
+        .env_remove("GH_REPO")
+        .env_remove("GH_HOST")
+        .envs([("GH_DEBUG", "0"), ("DEBUG", "0"), ("GH_PROMPT_DISABLED", "1"), ("NO_COLOR", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_TELEMETRY", "false")])
+        .stderr(Stdio::piped())
+        .process_group(0);
+    match inbox::run_within(&mut command, "gh", limit, inbox::end_group) {
+        Ok((true, output, _)) => Ok(output),
+        Ok((false, output, errors)) => Err(Failure::Said { output, errors: String::from_utf8_lossy(&errors).trim().to_string() }),
+        Err(HelperFailure::TooSlow) => Err(Failure::TooSlow),
+        Err(HelperFailure::TooLong) => Err(Failure::TooLong),
+        Err(HelperFailure::Broken(errors)) => Err(Failure::Said { output: Vec::new(), errors }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+
+    fn runs(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks if the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn run_until_the_child_ended(name: &str, script: &str, limit: Duration) -> std::result::Result<Vec<u8>, Failure> {
+        let folder = std::env::temp_dir().join(format!("senpai-gh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let gh = folder.join("gh");
+        std::fs::write(&gh, format!("#!/bin/sh\nsleep 30 & echo $! > \"${{0%/*}}/child\"\n{script}\n")).unwrap();
+        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let answer = run_api(&gh, &["graphql"], limit);
+        assert!(started.elapsed() < Duration::from_secs(15));
+        let child = std::fs::read_to_string(folder.join("child")).unwrap().trim().parse().unwrap();
+        let ends = Instant::now() + Duration::from_secs(5);
+        while runs(child) {
+            assert!(Instant::now() < ends, "what gh started ends with it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        answer
+    }
+
+    #[test]
+    fn a_gh_that_does_not_answer_ends_at_the_limit() {
+        assert_eq!(run_until_the_child_ended("slow", "wait", Duration::from_millis(700)), Err(Failure::TooSlow));
+    }
+
+    #[test]
+    fn a_gh_that_never_stops_writing_ends_at_the_limit_of_its_output() {
+        assert_eq!(run_until_the_child_ended("output", "exec yes", API_LIMIT), Err(Failure::TooLong));
+        assert_eq!(run_until_the_child_ended("errors", "exec yes >&2", API_LIMIT), Err(Failure::TooLong));
+    }
+
+    #[test]
+    fn a_login_is_a_user_of_github_com() {
+        let hosts = |user: &str| format!("github.com:\n    git_protocol: https\n    users:\n        ada:\n            oauth_token: x\n{user}");
+        assert!(has_user(&hosts("    user: ada\n")));
+        for text in [hosts("    user: \"\"\n"), hosts(""), "github.example.com:\n    user: ada\n".into(), String::new(), "{".into()] {
+            assert!(!has_user(&text), "{text}");
+        }
+    }
 
     fn sample(head: &str) -> String {
         format!(

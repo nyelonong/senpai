@@ -41,6 +41,7 @@ mod phone_ask;
 mod phone_page;
 mod phone_setup;
 mod process;
+mod pulls;
 mod pystr;
 mod question;
 mod recovery;
